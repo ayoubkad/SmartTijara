@@ -1,0 +1,77 @@
+spring:
+  application:
+    name: smarttijara-api-gateway
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+  data:
+    redis:
+      repositories:
+        enabled: false
+
+server:
+  shutdown: graceful
+  forward-headers-strategy: framework
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+
+smarttijara:
+  security:
+    public-routes:
+      - GET:/health
+      - GET:/actuator/health
+      - GET:/actuator/info
+      - GET:/actuator/health/liveness
+      - GET:/actuator/health/readiness
+    tenant-header-name: X-Tenant-ID
+    seller-header-name: X-Seller-ID
+    request-id-header-name: X-Request-ID
+    jwt:
+      secret: ${SMARTTIJARA_SECURITY_JWT_SECRET:change-me-with-at-least-32-bytes}
+      issuer: ${SMARTTIJARA_SECURITY_JWT_ISSUER:smarttijara}
+      seller-id-claim: seller_id
+      roles-claim: roles
+    cors:
+      cache-max-size: 10000
+      cache-ttl: 30m
+      allow-credentials: true
+      allowed-methods:
+        - GET
+        - POST
+        - PUT
+        - DELETE
+        - PATCH
+        - OPTIONS
+      allowed-headers:
+        - Authorization
+        - Content-Type
+        - X-Tenant-ID
+        - X-Seller-ID
+        - X-Request-ID
+      exposed-headers:
+        - X-Request-ID
+      max-age: 1h
+      static-origins: []
+  ratelimit:
+    redis:
+      plan-key-prefix: smarttijara:ratelimit:plan
+      counter-key-prefix: smarttijara:ratelimit:counter
+    free:
+      requests-per-hour: 1000
+    starter:
+      requests-per-hour: 5000
+    counter-ttl: 1h
+    plan-cache-ttl: 5m
+    plan-cache-max-size: 10000
