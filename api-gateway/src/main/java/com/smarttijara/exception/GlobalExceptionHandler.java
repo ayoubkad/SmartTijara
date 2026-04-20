@@ -1,0 +1,81 @@
+package com.smarttijara.exception;
+
+import com.smarttijara.security.RequestLoggingFilter;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@Slf4j
+@RestControllerAdvice
+@RequiredArgsConstructor
+public class GlobalExceptionHandler {
+
+    private final ApiProblemFactory apiProblemFactory;
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ProblemDetail> handleValidationException(MethodArgumentNotValidException exception,
+                                                                   HttpServletRequest request) {
+        return ResponseEntity.badRequest().body(apiProblemFactory.validation(exception, request));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ProblemDetail> handleException(Exception exception, HttpServletRequest request) {
+        ErrorMapping mapping = mapException(exception);
+
+        if (mapping.logLevel() == LogLevel.ERROR) {
+            log.error("Unhandled gateway error requestId={}", RequestLoggingFilter.getRequestId(request), exception);
+        } else if (mapping.logLevel() == LogLevel.WARN) {
+            log.warn("Client error requestId={}: {}", RequestLoggingFilter.getRequestId(request), mapping.detail());
+        }
+
+        return ResponseEntity.status(mapping.status())
+                .body(apiProblemFactory.create(mapping.status(), mapping.code(), mapping.detail(), request));
+    }
+
+    private static ErrorMapping mapException(Exception exception) {
+        if (exception instanceof AccessDeniedException) {
+            return new ErrorMapping(
+                    HttpStatus.FORBIDDEN,
+                    ApiErrorCode.ACCESS_DENIED,
+                    "You are not allowed to access this resource.",
+                    LogLevel.WARN
+            );
+        } else if (exception instanceof IllegalArgumentException iae) {
+            if (iae.getMessage() != null && !iae.getMessage().isBlank()) {
+                return new ErrorMapping(
+                        HttpStatus.BAD_REQUEST,
+                        ApiErrorCode.VALIDATION_ERROR,
+                        iae.getMessage(),
+                        LogLevel.WARN
+                );
+            }
+            return new ErrorMapping(
+                    HttpStatus.BAD_REQUEST,
+                    ApiErrorCode.VALIDATION_ERROR,
+                    "Invalid request.",
+                    LogLevel.WARN
+            );
+        } else {
+            return new ErrorMapping(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    ApiErrorCode.INTERNAL_ERROR,
+                    "Internal server error.",
+                    LogLevel.ERROR
+            );
+        }
+    }
+
+    private record ErrorMapping(HttpStatus status, ApiErrorCode code, String detail, LogLevel logLevel) {
+    }
+
+    private enum LogLevel {
+        WARN, ERROR
+    }
+}

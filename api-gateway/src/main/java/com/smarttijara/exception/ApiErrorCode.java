@@ -1,0 +1,12 @@
+package com.smarttijara.exception;
+
+public enum ApiErrorCode {
+    ACCESS_DENIED,
+    AUTH_INVALID_TOKEN,
+    AUTH_REQUIRED,
+    INTERNAL_ERROR,
+    RATE_LIMIT_BACKEND_UNAVAILABLE,
+    RATE_LIMIT_EXCEEDED,
+    TENANT_HEADER_MISMATCH,
+    VALIDATION_ERROR
+}
