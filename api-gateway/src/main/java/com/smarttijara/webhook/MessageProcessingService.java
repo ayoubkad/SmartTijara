@@ -1,10 +1,14 @@
 package com.smarttijara.webhook;
 
+import com.smarttijara.ai.AiModels;
+import com.smarttijara.ai.AiServiceClient;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -13,6 +17,11 @@ import org.springframework.util.StringUtils;
 @Service
 @RequiredArgsConstructor
 public class MessageProcessingService {
+
+    private static final Duration WEBHOOK_IDEMPOTENCE_TTL = Duration.ofHours(24);
+
+    private final StringRedisTemplate redisTemplate;
+    private final AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -44,17 +53,68 @@ public class MessageProcessingService {
                 }
 
                 String senderPhone = extractSenderPhone(remoteJid);
-                String messageText = extractMessageText(webhookMessage.message());
-                if (!StringUtils.hasText(senderPhone) || !StringUtils.hasText(messageText)) {
+                if (!StringUtils.hasText(senderPhone)) {
                     continue;
                 }
 
-                log.info(
-                        "incoming_whatsapp_message sellerId={} senderPhone={} messageText={}",
-                        sellerId,
-                        senderPhone,
-                        messageText
-                );
+                String messageId = webhookMessage.key().id();
+                if (!StringUtils.hasText(messageId)) {
+                    log.warn("Skipping whatsapp message without id sellerId={} senderPhone={}", sellerId, senderPhone);
+                    continue;
+                }
+
+                String redisKey = "smarttijara:webhook:processed:" + messageId;
+
+                try {
+                    Boolean isNewMessage = redisTemplate
+                            .opsForValue()
+                            .setIfAbsent(redisKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
+
+                    if (!Boolean.TRUE.equals(isNewMessage)) {
+                        log.warn(
+                                "Ignoring duplicate whatsapp message sellerId={} senderPhone={} messageId={}",
+                                sellerId,
+                                senderPhone,
+                                messageId
+                        );
+                        continue;
+                    }
+
+                    String messageText = extractMessageText(webhookMessage.message());
+                    if (!StringUtils.hasText(messageText)) {
+                        continue;
+                    }
+
+                    log.info(
+                            "incoming_whatsapp_message sellerId={} senderPhone={} messageText={}",
+                            sellerId,
+                            senderPhone,
+                            messageText
+                    );
+
+                    AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
+                            sellerId,
+                            senderPhone,
+                            messageText,
+                            "Seller"
+                    );
+                    AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
+
+                    log.info(
+                            "ai_chat_reply sellerId={} senderPhone={} agentReply={}",
+                            sellerId,
+                            senderPhone,
+                            chatResponse == null ? null : chatResponse.agentReply()
+                    );
+                } catch (Exception exception) {
+                    log.error(
+                            "Failed processing whatsapp message sellerId={} senderPhone={} messageId={}",
+                            sellerId,
+                            senderPhone,
+                            messageId,
+                            exception
+                    );
+                }
             }
         } finally {
             MDC.remove("sellerId");

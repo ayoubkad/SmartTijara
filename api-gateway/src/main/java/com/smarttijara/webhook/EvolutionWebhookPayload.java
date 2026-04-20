@@ -26,6 +26,7 @@ public record EvolutionWebhookPayload(
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record MessageKey(
+            String id,
             String remoteJid,
             Boolean fromMe
     ) {
