@@ -8,6 +8,11 @@ spring:
     driver-class-name: org.postgresql.Driver
   jpa:
     open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
   threads:
     virtual:
       enabled: true
@@ -50,7 +55,7 @@ smarttijara:
     seller-header-name: X-Seller-ID
     request-id-header-name: X-Request-ID
     jwt:
-      secret: ${SMARTTIJARA_SECURITY_JWT_SECRET:change-me-with-at-least-32-bytes}
+      secret: ${SMARTTIJARA_SECURITY_JWT_SECRET:change-me-with-at-least-32-bytes-long}
       issuer: ${SMARTTIJARA_SECURITY_JWT_ISSUER:smarttijara}
       seller-id-claim: seller_id
       roles-claim: roles
