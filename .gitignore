@@ -1,21 +1,57 @@
-# IDE
+DS_Store# =========================
+# 1. OS & IDE Specific
+# =========================
+.DS_Store
+.AppleDouble
+.LSOverride
 .idea/
+*.iml
+*.swp
 .vscode/
 
-# Python
-__pycache__/
-*.pyc
-.venv/
-
-# Node
-node_modules/
-.next/
-
-# Java/Go build artifacts
-target/
-bin/
-
-# Env and secrets
+# =========================
+# 2. Environment Variables & Secrets
+# =========================
 .env
 .env.*
+!.env.example
+*.pem
+*.key
 
+# =========================
+# 3. AI Service (Python / FastAPI)
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+env/
+.venv/
+pip-log.txt
+ai-service/chroma_data/   # تجاهل قاعدة بيانات المتجهات المحلية
+ai-service/models/        # تجاهل أوزان النماذج الضخمة إذا تم تحميلها محلياً
+
+# =========================
+# 4. API Gateway (Java/Spring Boot & Go)
+# =========================
+target/
+*.class
+*.jar
+*.war
+.mvn/
+# Go (للمستقبل)
+bin/
+obj/
+*.exe
+
+# =========================
+# 5. Web Widget & Dashboard (Node.js / Next.js)
+# =========================
+node_modules/
+npm-debug.log
+yarn-error.log
+.next/
+out/
+build/
+dist/
+.pnpm-store/
