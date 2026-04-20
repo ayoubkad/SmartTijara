@@ -19,6 +19,8 @@ import org.springframework.util.StringUtils;
 public class MessageProcessingService {
 
     private static final Duration WEBHOOK_IDEMPOTENCE_TTL = Duration.ofHours(24);
+    private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
+    private static final String DEFAULT_STORE_NAME = "المتجر";
 
     private final StringRedisTemplate redisTemplate;
     private final AiServiceClient aiServiceClient;
@@ -97,7 +99,7 @@ public class MessageProcessingService {
                             sellerId,
                             senderPhone,
                             messageText,
-                            "Seller"
+                            resolveStoreName(sellerId)
                     );
                     AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
 
@@ -160,5 +162,10 @@ public class MessageProcessingService {
         }
 
         return null;
+    }
+
+    private String resolveStoreName(UUID sellerId) {
+        String storeName = redisTemplate.opsForValue().get(SELLER_NAME_KEY_PREFIX + sellerId);
+        return StringUtils.hasText(storeName) ? storeName.trim() : DEFAULT_STORE_NAME;
     }
 }

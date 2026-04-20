@@ -2,7 +2,6 @@ version: '3.8'
 
 services:
 
-  # ── 1. PostgreSQL ──────────────────────────────────────────
   postgres:
     image: postgres:15-alpine
     container_name: smarttijara_postgres
@@ -22,7 +21,6 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── 2. Redis ───────────────────────────────────────────────
   redis:
     image: redis:7-alpine
     container_name: smarttijara_redis
@@ -38,7 +36,6 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── 3. ChromaDB ────────────────────────────────────────────
   chromadb:
     image: chromadb/chroma:latest
     container_name: smarttijara_chroma
@@ -59,7 +56,6 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── 4. FastAPI AI Microservice ─────────────────────────────
   fastapi:
     build:
       context: ./ai-service
@@ -71,12 +67,12 @@ services:
       CHROMA_HOST: chromadb
       CHROMA_PORT: 8000
       CHROMA_TOKEN: ${CHROMA_TOKEN}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       MLX_SERVER_URL: ${MLX_SERVER_URL}
     ports:
-      - "127.0.0.1:8001:8001"   # فقط localhost — Nginx يكون الواجهة
+      - "127.0.0.1:8001:8001"
     networks:
       - smarttijara_network
     depends_on:
@@ -85,22 +81,22 @@ services:
       redis:
         condition: service_healthy
 
-  # ── 5. Spring Boot ─────────────────────────────────────────
-  springboot:
+  api-gateway:
     build:
-      context: ./backend
+      context: ./api-gateway
       dockerfile: Dockerfile
-    container_name: smarttijara_spring
+    container_name: smarttijara_api_gateway
     restart: unless-stopped
     env_file: .env
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
-      SPRING_REDIS_HOST: redis
-      SPRING_REDIS_PORT: 6379
-      SPRING_REDIS_PASSWORD: ${REDIS_PASSWORD}
-      AI_SERVICE_URL: http://fastapi:8001
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://fastapi:8001}
+      EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8082}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
+      SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET}
+      SMARTTIJARA_SECURITY_JWT_ISSUER: ${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}
     ports:
       - "127.0.0.1:8080:8080"
     networks:
@@ -110,14 +106,14 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      fastapi:
+        condition: service_started
 
-# ── Volumes ────────────────────────────────────────────────
 volumes:
   postgres_data:
   redis_data:
   chroma_data:
 
-# ── Network ────────────────────────────────────────────────
 networks:
   smarttijara_network:
     driver: bridge
