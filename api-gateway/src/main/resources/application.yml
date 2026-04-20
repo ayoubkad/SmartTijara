@@ -76,3 +76,7 @@ smarttijara:
     counter-ttl: 1h
     plan-cache-ttl: 5m
     plan-cache-max-size: 10000
+  ai-service:
+    base-url: ${AI_SERVICE_URL:http://localhost:8000}
+    connect-timeout: 2s
+    read-timeout: 15s
