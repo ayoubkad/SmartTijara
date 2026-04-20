@@ -22,6 +22,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final AiServiceClient aiServiceClient;
+    private final EvolutionApiService evolutionApiService;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -106,9 +107,27 @@ public class MessageProcessingService {
                             senderPhone,
                             chatResponse == null ? null : chatResponse.agentReply()
                     );
+
+                    String agentReply = chatResponse == null ? null : chatResponse.agentReply();
+                    if (!StringUtils.hasText(agentReply)) {
+                        log.warn("Skipping outbound whatsapp reply with empty agent response sellerId={} senderPhone={}", sellerId, senderPhone);
+                        continue;
+                    }
+
+                    try {
+                        evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
+                    } catch (RuntimeException exception) {
+                        log.error(
+                                "Failed sending whatsapp reply sellerId={} senderPhone={} remoteJid={}",
+                                sellerId,
+                                senderPhone,
+                                remoteJid,
+                                exception
+                        );
+                    }
                 } catch (Exception exception) {
                     log.error(
-                            "Failed processing whatsapp message sellerId={} senderPhone={} messageId={}",
+                        "Failed processing whatsapp message sellerId={} senderPhone={} messageId={}",
                             sellerId,
                             senderPhone,
                             messageId,

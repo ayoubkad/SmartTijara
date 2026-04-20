@@ -1,0 +1,149 @@
+package com.smarttijara.webhook;
+
+import com.smarttijara.config.EvolutionApiProperties;
+import com.smarttijara.exception.EvolutionApiException;
+import com.smarttijara.exception.EvolutionInstanceNotFoundException;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.annotation.PostConstruct;
+import java.io.IOException;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.retry.annotation.Backoff;
+import org.springframework.retry.annotation.Recover;
+import org.springframework.retry.annotation.Retryable;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestClient;
+import org.springframework.data.redis.core.StringRedisTemplate;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class EvolutionApiService {
+
+    private static final String INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
+    private static final String SEND_TEXT_PATH = "/message/sendText/{instanceName}";
+    private static final String RATE_LIMITED_DETAIL = "RATE_LIMITED";
+
+    private final EvolutionApiProperties properties;
+    private final MeterRegistry meterRegistry;
+    private final StringRedisTemplate redisTemplate;
+
+    private RestClient restClient;
+
+    @PostConstruct
+    void initRestClient() {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(properties.connectTimeout())
+                .build();
+
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(properties.readTimeout());
+
+        this.restClient = RestClient.builder()
+                .baseUrl(properties.baseUrl())
+                .defaultHeader("apikey", properties.apiKey())
+                .requestFactory(requestFactory)
+                .build();
+    }
+
+    @Retryable(
+            retryFor = EvolutionApiException.class,
+            maxAttempts = 2,
+            backoff = @Backoff(delay = 500)
+    )
+    public void sendTextMessage(UUID sellerId, String remoteJid, String text) {
+        String instanceName = resolveInstanceName(sellerId);
+
+        restClient.post()
+                .uri(SEND_TEXT_PATH, instanceName)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new SendTextRequest(remoteJid, text))
+                .retrieve()
+                .onStatus(
+                        status -> status.value() == HttpStatus.BAD_REQUEST.value(),
+                        this::handleBadRequest
+                )
+                .onStatus(
+                        status -> status.value() == HttpStatus.NOT_FOUND.value(),
+                        this::handleInstanceNotFound
+                )
+                .onStatus(
+                        status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
+                        this::handleRateLimited
+                )
+                .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
+                .toBodilessEntity();
+    }
+
+    @Recover
+    public void recoverSendText(EvolutionApiException exception, UUID sellerId, String remoteJid, String text) {
+        meterRegistry.counter("gateway.evolution.send_failed").increment();
+        log.error(
+                "Final failure sending WhatsApp message via Evolution sellerId={} remoteJid={} status={} detail={}",
+                sellerId,
+                remoteJid,
+                exception.status(),
+                exception.detail(),
+                exception
+        );
+    }
+
+    private String resolveInstanceName(UUID sellerId) {
+        String instanceName = redisTemplate.opsForValue().get(INSTANCE_KEY_PREFIX + sellerId);
+        if (!StringUtils.hasText(instanceName)) {
+            throw new EvolutionInstanceNotFoundException(sellerId);
+        }
+        return instanceName;
+    }
+
+    private void handleBadRequest(HttpRequest request, ClientHttpResponse response) throws IOException {
+        throw new EvolutionApiException(
+                HttpStatus.BAD_REQUEST,
+                extractDetail(response, "INVALID_NUMBER")
+        );
+    }
+
+    private void handleInstanceNotFound(HttpRequest request, ClientHttpResponse response) throws IOException {
+        throw new EvolutionApiException(
+                HttpStatus.NOT_FOUND,
+                extractDetail(response, "INSTANCE_NOT_FOUND")
+        );
+    }
+
+    private void handleRateLimited(HttpRequest request, ClientHttpResponse response) {
+        throw new EvolutionApiException(HttpStatus.TOO_MANY_REQUESTS, RATE_LIMITED_DETAIL);
+    }
+
+    private void handleUnexpectedError(HttpRequest request, ClientHttpResponse response) throws IOException {
+        throw new EvolutionApiException(
+                response.getStatusCode(),
+                extractDetail(response, "Evolution API request failed.")
+        );
+    }
+
+    private String extractDetail(ClientHttpResponse response, String fallback) throws IOException {
+        byte[] body = response.getBody().readAllBytes();
+        if (body == null || body.length == 0) {
+            return fallback;
+        }
+
+        String detail = new String(body, StandardCharsets.UTF_8).trim();
+        return StringUtils.hasText(detail) ? detail : fallback;
+    }
+
+    private record SendTextRequest(
+            String number,
+            String text
+    ) {
+    }
+}
