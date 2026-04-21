@@ -51,6 +51,8 @@ smarttijara:
       - GET:/actuator/health/liveness
       - GET:/actuator/health/readiness
       - POST:/api/chat/webhook/**
+      - POST:/api/auth/register
+      - POST:/api/auth/login
     tenant-header-name: X-Tenant-ID
     seller-header-name: X-Seller-ID
     request-id-header-name: X-Request-ID

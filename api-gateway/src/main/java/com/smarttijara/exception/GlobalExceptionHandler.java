@@ -1,5 +1,7 @@
 package com.smarttijara.exception;
 
+import com.smarttijara.auth.RegistrationFailedException;
+import com.smarttijara.auth.SellerAlreadyExistsException;
 import com.smarttijara.security.RequestLoggingFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -8,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -46,6 +49,27 @@ public class GlobalExceptionHandler {
                     ApiErrorCode.ACCESS_DENIED,
                     "You are not allowed to access this resource.",
                     LogLevel.WARN
+            );
+        } else if (exception instanceof BadCredentialsException) {
+            return new ErrorMapping(
+                    HttpStatus.UNAUTHORIZED,
+                    ApiErrorCode.AUTH_BAD_CREDENTIALS,
+                    "Invalid email or password.",
+                    LogLevel.WARN
+            );
+        } else if (exception instanceof SellerAlreadyExistsException existsException) {
+            return new ErrorMapping(
+                    HttpStatus.CONFLICT,
+                    ApiErrorCode.AUTH_SELLER_EXISTS,
+                    existsException.getMessage(),
+                    LogLevel.WARN
+            );
+        } else if (exception instanceof RegistrationFailedException registrationFailedException) {
+            return new ErrorMapping(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    ApiErrorCode.AUTH_REGISTRATION_FAILED,
+                    registrationFailedException.getMessage(),
+                    LogLevel.ERROR
             );
         } else if (exception instanceof IllegalArgumentException iae) {
             if (iae.getMessage() != null && !iae.getMessage().isBlank()) {
