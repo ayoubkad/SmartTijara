@@ -3,6 +3,7 @@ package com.smarttijara.auth;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.config.EvolutionApiProperties;
+import com.smarttijara.event.OrphanedInstanceEvent;
 import com.smarttijara.exception.EvolutionApiException;
 import jakarta.annotation.PostConstruct;
 import java.io.IOException;
@@ -11,15 +12,20 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.retry.annotation.Backoff;
+import org.springframework.retry.annotation.Recover;
+import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 @Slf4j
@@ -33,6 +39,7 @@ public class EvolutionOnboardingClient {
 
     private final EvolutionApiProperties properties;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
     private RestClient restClient;
 
@@ -66,6 +73,11 @@ public class EvolutionOnboardingClient {
         return extractQrCode(responseBody);
     }
 
+    @Retryable(
+            retryFor = {EvolutionApiException.class, ResourceAccessException.class},
+            maxAttempts = 3,
+            backoff = @Backoff(delay = 2000, multiplier = 2.0)
+    )
     public void deleteInstance(String instanceName) {
         Assert.hasText(instanceName, "Instance name must not be blank");
 
@@ -77,6 +89,17 @@ public class EvolutionOnboardingClient {
                         this::handleDeleteError
                 )
                 .toBodilessEntity();
+    }
+
+    @Recover
+    public void recoverDeleteInstance(Exception ex, String instanceName) {
+        log.error(
+                "CRITICAL: ORPHANED_WHATSAPP_INSTANCE — manual cleanup required. instance={} error={}",
+                instanceName,
+                ex.getMessage()
+        );
+        eventPublisher.publishEvent(new OrphanedInstanceEvent(instanceName));
+        // Do NOT rethrow — compensation is best-effort.
     }
 
     private void handleCreateError(HttpRequest request, ClientHttpResponse response) throws IOException {

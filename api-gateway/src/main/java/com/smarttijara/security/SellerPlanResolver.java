@@ -2,6 +2,7 @@ package com.smarttijara.security;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.config.RateLimitProperties;
 import java.util.Locale;
 import java.util.UUID;
@@ -20,12 +21,15 @@ public class SellerPlanResolver {
 
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties rateLimitProperties;
+    private final SellerRepository sellerRepository;
     private final Cache<UUID, SellerPlan> sellerPlanCache;
 
     public SellerPlanResolver(StringRedisTemplate redisTemplate,
-                              RateLimitProperties rateLimitProperties) {
+                              RateLimitProperties rateLimitProperties,
+                              SellerRepository sellerRepository) {
         this.redisTemplate = redisTemplate;
         this.rateLimitProperties = rateLimitProperties;
+        this.sellerRepository = sellerRepository;
         this.sellerPlanCache = Caffeine.newBuilder()
                 .maximumSize(rateLimitProperties.planCacheMaxSize())
                 .expireAfterWrite(rateLimitProperties.planCacheTtl())
@@ -37,7 +41,7 @@ public class SellerPlanResolver {
      * Uses atomic Caffeine {@code get(key, loader)} to prevent thundering-herd on cache miss.
      */
     public SellerPlan resolve(UUID sellerId) {
-        return sellerPlanCache.get(sellerId, this::resolveFromRedis);
+        return sellerPlanCache.get(sellerId, this::resolveFromDb);
     }
 
     public void evict(UUID sellerId) {
@@ -52,13 +56,34 @@ public class SellerPlanResolver {
         };
     }
 
-    private SellerPlan resolveFromRedis(UUID sellerId) {
+    private SellerPlan resolveFromDb(UUID sellerId) {
         String planKey = "%s:%s".formatted(rateLimitProperties.redis().planKeyPrefix(), sellerId);
         String rawPlan = redisTemplate.opsForValue().get(planKey);
-        if (!StringUtils.hasText(rawPlan)) {
-            return SellerPlan.FREE;
+        if (StringUtils.hasText(rawPlan)) {
+            return SellerPlan.from(rawPlan);
         }
-        return SellerPlan.from(rawPlan);
+        return sellerRepository.findById(sellerId)
+                .map(seller -> {
+                    redisTemplate.opsForValue().set(
+                            planKey,
+                            seller.getPlan().name(),
+                            rateLimitProperties.planCacheTtl()
+                    );
+                    return seller.getPlan();
+                })
+                .orElse(SellerPlan.FREE);
+    }
+
+    public void updatePlan(UUID sellerId, SellerPlan plan) {
+        String planKey = "%s:%s".formatted(rateLimitProperties.redis().planKeyPrefix(), sellerId);
+        sellerRepository.findById(sellerId)
+                .ifPresent(seller -> {
+                    seller.setPlan(plan);
+                    sellerRepository.save(seller);
+                });
+        redisTemplate.opsForValue().set(planKey, plan.name(), rateLimitProperties.planCacheTtl());
+        sellerPlanCache.invalidate(sellerId);
+        log.info("seller_plan_updated sellerId={} plan={}", sellerId, plan);
     }
 
     public enum SellerPlan {

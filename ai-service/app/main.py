@@ -1,17 +1,20 @@
 import os
 import asyncio
 import json
-from collections import defaultdict
+import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
 from typing import Any, List, Optional
 
 import httpx
 import chromadb
+import redis.asyncio as aioredis
 from chromadb.api import ClientAPI
 from fastapi import FastAPI, HTTPException, Header
 from pydantic import BaseModel, Field, model_validator
+from redis.exceptions import RedisError
 from sentence_transformers import SentenceTransformer
+
+log = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
 # 1. APP + EXECUTOR
@@ -20,6 +23,11 @@ app = FastAPI(title="SmartTijara AI Service", version="1.1.0")
 
 # ThreadPoolExecutor لعزل CPU-bound embedding عن event loop
 _executor = ThreadPoolExecutor(max_workers=2)
+
+_redis: aioredis.Redis = aioredis.from_url(
+    os.getenv("REDIS_URL", "redis://localhost:6379"),
+    decode_responses=True
+)
 
 # ─────────────────────────────────────────────
 # 2. EMBEDDING MODEL
@@ -52,40 +60,36 @@ collection = chroma_client.get_or_create_collection(name="smart_tijara_products"
 MLX_URL = os.getenv("MLX_SERVER_URL", "http://127.0.0.1:8081/v1/chat/completions")
 
 # ─────────────────────────────────────────────
-# 4. SESSION STORE (in-memory → Redis لاحقاً)
+# 4. SESSION STORE (Redis-backed)
 # ─────────────────────────────────────────────
-class SessionStore:
-    """
-    يحفظ آخر 10 رسائل لكل جلسة.
-    TTL = 60 دقيقة من آخر نشاط.
-    """
-    def __init__(self, ttl_minutes: int = 60, max_turns: int = 10):
-        self._store: dict[str, list] = defaultdict(list)
-        self._last_activity: dict[str, datetime] = {}
-        self._ttl = timedelta(minutes=ttl_minutes)
-        self._max_turns = max_turns
+class RedisSessionStore:
+    def __init__(self, ttl_seconds: int = 86400, max_turns: int = 10) -> None:
+        self._ttl = ttl_seconds
+        self._max = max_turns * 2   # each turn = 2 entries (user + assistant)
 
-    def _is_expired(self, key: str) -> bool:
-        if key not in self._last_activity:
-            return True
-        return datetime.now() - self._last_activity[key] > self._ttl
-
-    def get(self, key: str) -> list:
-        if self._is_expired(key):
-            self._store.pop(key, None)
-            self._last_activity.pop(key, None)
+    async def get(self, key: str) -> list[dict]:
+        try:
+            raw: list[str] = await _redis.lrange(f"session:{key}", 0, self._max - 1)
+            return [json.loads(entry) for entry in raw]
+        except RedisError as exc:
+            log.warning("Redis session read failed key=%s: %s", key, exc)
             return []
-        return self._store[key][-self._max_turns:]
 
-    def append(self, key: str, role: str, content: str):
-        self._store[key].append({"role": role, "content": content})
-        self._last_activity[key] = datetime.now()
+    async def append(self, key: str, role: str, content: str) -> None:
+        try:
+            redis_key = f"session:{key}"
+            await _redis.rpush(redis_key, json.dumps({"role": role, "content": content}))
+            await _redis.expire(redis_key, self._ttl)
+        except RedisError as exc:
+            log.warning("Redis session write failed key=%s: %s", key, exc)
 
-    def clear(self, key: str):
-        self._store.pop(key, None)
-        self._last_activity.pop(key, None)
+    async def clear(self, key: str) -> None:
+        try:
+            await _redis.delete(f"session:{key}")
+        except RedisError as exc:
+            log.warning("Redis session clear failed key=%s: %s", key, exc)
 
-session_store = SessionStore()
+session_store = RedisSessionStore(ttl_seconds=86400, max_turns=10)
 
 # ─────────────────────────────────────────────
 # 5. PYDANTIC MODELS
@@ -184,7 +188,7 @@ async def chat_with_agent(req: ChatRequest):
     session_key = f"{req.seller_id}:{req.user_id}"
 
     # 1. جلب تاريخ المحادثة
-    history = session_store.get(session_key)
+    history = await session_store.get(session_key)
 
     # 2. RAG — بحث في منتجات البائع فقط
     search_req = SearchQuery(
@@ -248,13 +252,13 @@ async def chat_with_agent(req: ChatRequest):
             reply = reply.strip()
 
             # 7. حفظ في session
-            session_store.append(session_key, "user", req.message)
-            session_store.append(session_key, "assistant", reply)
+            await session_store.append(session_key, "user", req.message)
+            await session_store.append(session_key, "assistant", reply)
 
             return {
                 "agent_reply": reply,
                 "products_found": len(products),
-                "session_turns": len(session_store.get(session_key)) // 2,
+                "session_turns": len(await session_store.get(session_key)) // 2,
             }
 
         except httpx.TimeoutException:
@@ -266,7 +270,7 @@ async def chat_with_agent(req: ChatRequest):
 @app.delete("/chat/session/{seller_id}/{user_id}")
 async def clear_session(seller_id: str, user_id: str):
     """مسح جلسة محادثة (مثلاً عند بدء محادثة جديدة)"""
-    session_store.clear(f"{seller_id}:{user_id}")
+    await session_store.clear(f"{seller_id}:{user_id}")
     return {"status": "cleared"}
 
 
@@ -292,6 +296,12 @@ async def health():
             checks["llm"] = {"status": "ok" if r.status_code == 200 else "degraded"}
     except Exception:
         checks["llm"] = {"status": "unreachable"}
+
+    try:
+        await _redis.ping()
+        checks["redis"] = {"status": "ok"}
+    except RedisError as exc:
+        checks["redis"] = {"status": "error", "detail": str(exc)}
 
     overall = "ready" if all(v["status"] == "ok" for v in checks.values()) else "degraded"
     return {"status": overall, "checks": checks, "version": "1.1.0"}

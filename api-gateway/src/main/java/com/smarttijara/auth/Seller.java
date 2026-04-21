@@ -1,8 +1,11 @@
 package com.smarttijara.auth;
 
+import com.smarttijara.security.SellerPlanResolver.SellerPlan;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityListeners;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
@@ -41,6 +44,10 @@ public class Seller implements Persistable<UUID> {
 
     @Column(nullable = false)
     private String password;
+
+    @Column(nullable = false, length = 20)
+    @Enumerated(EnumType.STRING)
+    private SellerPlan plan = SellerPlan.FREE;
 
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)

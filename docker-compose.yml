@@ -3,7 +3,7 @@ version: '3.8'
 services:
 
   postgres:
-    image: postgres:15-alpine
+    image: postgres:15.7-alpine3.20
     container_name: smarttijara_postgres
     restart: unless-stopped
     env_file: .env
@@ -22,7 +22,7 @@ services:
       retries: 5
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.2.5-alpine3.20
     container_name: smarttijara_redis
     restart: unless-stopped
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
@@ -37,7 +37,7 @@ services:
       retries: 5
 
   chromadb:
-    image: chromadb/chroma:latest
+    image: chromadb/chroma:0.5.5
     container_name: smarttijara_chroma
     restart: unless-stopped
     environment:
@@ -70,6 +70,7 @@ services:
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       MLX_SERVER_URL: ${MLX_SERVER_URL}
     ports:
       - "127.0.0.1:8001:8001"

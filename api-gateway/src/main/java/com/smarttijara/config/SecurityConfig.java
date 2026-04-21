@@ -2,6 +2,7 @@ package com.smarttijara.config;
 
 import com.smarttijara.security.GatewayAccessDeniedHandler;
 import com.smarttijara.security.GatewayAuthenticationEntryPoint;
+import com.smarttijara.security.EvolutionWebhookSecurityFilter;
 import com.smarttijara.security.JwtAuthFilter;
 import com.smarttijara.security.PublicRouteMatcher;
 import com.smarttijara.security.RateLimitFilter;
@@ -34,6 +35,7 @@ public class SecurityConfig {
     private final PublicRouteMatcher publicRouteMatcher;
     private final GatewayAuthenticationEntryPoint gatewayAuthenticationEntryPoint;
     private final GatewayAccessDeniedHandler gatewayAccessDeniedHandler;
+    private final EvolutionWebhookSecurityFilter evolutionWebhookSecurityFilter;
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -72,6 +74,7 @@ public class SecurityConfig {
                         .requestMatchers(publicRouteMatcher.asArray()).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(requestLoggingFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(evolutionWebhookSecurityFilter, JwtAuthFilter.class)
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(tenantContextEnrichmentFilter, JwtAuthFilter.class)
                 .addFilterAfter(rateLimitFilter, TenantContextEnrichmentFilter.class);

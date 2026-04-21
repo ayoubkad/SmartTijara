@@ -1,5 +1,6 @@
 package com.smarttijara.auth;
 
+import com.smarttijara.config.RateLimitProperties;
 import com.smarttijara.security.JwtUtils;
 import java.util.Locale;
 import java.util.Set;
@@ -11,6 +12,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 @Slf4j
@@ -20,6 +23,7 @@ public class AuthService {
 
     private static final String INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
+    private static final String PLAN_KEY_PREFIX = "smarttijara:ratelimit:plan:";
     private static final String INSTANCE_PREFIX = "smarttijara-";
     private static final String DEFAULT_ROLE = "SELLER";
     private static final String INVALID_CREDENTIALS_MESSAGE = "Invalid email or password.";
@@ -29,6 +33,7 @@ public class AuthService {
     private final JwtUtils jwtUtils;
     private final EvolutionOnboardingClient evolutionClient;
     private final StringRedisTemplate redisTemplate;
+    private final RateLimitProperties rateLimitProperties;
 
     public AuthDTOs.RegisterResponse register(AuthDTOs.RegisterRequest request) {
         String email = normalizeEmail(request.email());
@@ -38,19 +43,30 @@ public class AuthService {
 
         UUID newSellerId = UUID.randomUUID();
         String instanceName = INSTANCE_PREFIX + newSellerId;
-        String qrCode = evolutionClient.createInstanceAndGetQr(instanceName);
 
         Seller seller = new Seller();
         seller.setId(newSellerId);
         seller.setName(request.name().trim());
         seller.setEmail(email);
         seller.setPassword(passwordEncoder.encode(request.password()));
-
         try {
-            sellerRepository.saveAndFlush(seller);
+            seller = saveSeller(seller);
         } catch (DataAccessException exception) {
-            compensateEvolutionInstance(instanceName, newSellerId, exception);
             throw new RegistrationFailedException("Registration failed while saving seller.", exception);
+        }
+
+        redisTemplate.opsForValue().set(
+                PLAN_KEY_PREFIX + newSellerId,
+                "FREE",
+                rateLimitProperties.planCacheTtl()
+        );
+
+        String qrCode;
+        try {
+            qrCode = evolutionClient.createInstanceAndGetQr(instanceName);
+        } catch (RuntimeException exception) {
+            log.error("WhatsApp provisioning failed sellerId={}", newSellerId, exception);
+            throw new RegistrationFailedException("WhatsApp provisioning failed.", exception);
         }
 
         redisTemplate.opsForValue().set(INSTANCE_KEY_PREFIX + newSellerId, instanceName);
@@ -73,19 +89,9 @@ public class AuthService {
         return new AuthDTOs.AuthResponse(token, seller.getId(), seller.getName());
     }
 
-    private void compensateEvolutionInstance(String instanceName, UUID sellerId, Exception originalException) {
-        try {
-            evolutionClient.deleteInstance(instanceName);
-            log.warn("Compensated Evolution instance after DB registration failure sellerId={}", sellerId);
-        } catch (RuntimeException cleanupException) {
-            originalException.addSuppressed(cleanupException);
-            log.error(
-                    "Failed to compensate Evolution instance after DB registration failure sellerId={} instanceName={}",
-                    sellerId,
-                    instanceName,
-                    cleanupException
-            );
-        }
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    private Seller saveSeller(Seller seller) {
+        return sellerRepository.saveAndFlush(seller);
     }
 
     private static String normalizeEmail(String email) {

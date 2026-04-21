@@ -11,6 +11,7 @@ import org.springframework.validation.annotation.Validated;
 public record EvolutionApiProperties(
         @NotBlank String baseUrl,
         @NotBlank String apiKey,
+        @NotBlank String webhookSecret,
         @DurationMin(millis = 1) Duration connectTimeout,
         @DurationMin(millis = 1) Duration readTimeout
 ) {

@@ -6,13 +6,11 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpRequest;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Recover;
 import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.Assert;
@@ -31,9 +29,14 @@ public class AiServiceClient {
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    @SuppressWarnings("unused")
+    private final AiServiceRecoveryHandler recoveryHandler;
 
-    public AiServiceClient(AiServiceProperties properties, ObjectMapper objectMapper) {
+    public AiServiceClient(AiServiceProperties properties,
+                           ObjectMapper objectMapper,
+                           AiServiceRecoveryHandler recoveryHandler) {
         this.objectMapper = objectMapper;
+        this.recoveryHandler = recoveryHandler;
 
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(properties.connectTimeout())
@@ -84,40 +87,14 @@ public class AiServiceClient {
             return restClient.post()
                     .uri(CHAT_PATH)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(request)
-                    .retrieve()
-                    .onStatus(HttpStatusCode::is4xxClientError, this::handleClientError)
-                    .onStatus(HttpStatusCode::is5xxServerError, this::handleServerError)
-                    .body(AiModels.ChatResponse.class);
+                .body(request)
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::handleClientError)
+                .onStatus(HttpStatusCode::is5xxServerError, this::handleServerError)
+                .body(AiModels.ChatResponse.class);
         } finally {
             log.info("AI Chat completed in {} ms", elapsedMillis(startedAtNanos));
         }
-    }
-
-    @Recover
-    public AiModels.IngestResponse recoverIngest(HttpServerErrorException exception, AiModels.IngestRequest request) {
-        throw toAiServiceException(exception);
-    }
-
-    @Recover
-    public AiModels.IngestResponse recoverIngest(ResourceAccessException exception, AiModels.IngestRequest request) {
-        throw new AiServiceException(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                "AI service is unreachable: " + safeMessage(exception.getMessage())
-        );
-    }
-
-    @Recover
-    public AiModels.ChatResponse recoverChat(HttpServerErrorException exception, AiModels.ChatRequest request) {
-        throw toAiServiceException(exception);
-    }
-
-    @Recover
-    public AiModels.ChatResponse recoverChat(ResourceAccessException exception, AiModels.ChatRequest request) {
-        throw new AiServiceException(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                "AI service is unreachable: " + safeMessage(exception.getMessage())
-        );
     }
 
     private void handleClientError(HttpRequest request, ClientHttpResponse response) throws IOException {
@@ -148,11 +125,6 @@ public class AiServiceClient {
         );
     }
 
-    private AiServiceException toAiServiceException(HttpServerErrorException exception) {
-        String detail = extractDetail(exception.getResponseBodyAsByteArray());
-        return new AiServiceException(exception.getStatusCode(), detail);
-    }
-
     private String extractDetail(byte[] responseBody) {
         if (responseBody == null || responseBody.length == 0) {
             return GENERIC_AI_ERROR;
@@ -178,9 +150,5 @@ public class AiServiceClient {
 
     private static long elapsedMillis(long startedAtNanos) {
         return (System.nanoTime() - startedAtNanos) / 1_000_000;
-    }
-
-    private static String safeMessage(String message) {
-        return StringUtils.hasText(message) ? message : GENERIC_AI_ERROR;
     }
 }
