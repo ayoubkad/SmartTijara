@@ -100,5 +100,6 @@ smarttijara:
   evolution:
     base-url: ${EVOLUTION_API_URL:http://localhost:8082}
     api-key: ${EVOLUTION_API_KEY}
+    webhook-secret: ${EVOLUTION_WEBHOOK_SECRET}
     connect-timeout: 3s
     read-timeout: 10s
