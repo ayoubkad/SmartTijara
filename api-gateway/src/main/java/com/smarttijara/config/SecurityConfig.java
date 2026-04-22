@@ -10,6 +10,7 @@ import com.smarttijara.security.RequestLoggingFilter;
 import com.smarttijara.security.TenantContextEnrichmentFilter;
 import com.smarttijara.security.TenantCorsConfigurationSource;
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -25,6 +26,7 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
 @Configuration
 @RequiredArgsConstructor
 @EnableMethodSecurity
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
@@ -74,10 +76,10 @@ public class SecurityConfig {
                         .requestMatchers(publicRouteMatcher.asArray()).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(requestLoggingFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(evolutionWebhookSecurityFilter, JwtAuthFilter.class)
+                .addFilterBefore(evolutionWebhookSecurityFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterAfter(tenantContextEnrichmentFilter, JwtAuthFilter.class)
-                .addFilterAfter(rateLimitFilter, TenantContextEnrichmentFilter.class);
+                .addFilterAfter(tenantContextEnrichmentFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }

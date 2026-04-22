@@ -1,0 +1,16 @@
+spring:
+  flyway:
+    enabled: true
+    clean-on-validation-error: true
+
+smarttijara:
+  security:
+    jwt:
+      secret: smarttijara-test-jwt-secret-at-least-32-bytes
+  evolution:
+    api-key: test-api-key
+    webhook-secret: smarttijara-test-webhook-secret-32-bytes
+
+logging:
+  level:
+    com.smarttijara: DEBUG

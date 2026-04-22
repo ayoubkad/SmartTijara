@@ -11,6 +11,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.retry.annotation.Backoff;
+import org.springframework.retry.annotation.Recover;
 import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.Assert;
@@ -103,6 +104,30 @@ public class AiServiceClient {
 
     private void handleServerError(HttpRequest request, ClientHttpResponse response) throws IOException {
         throw toHttpServerErrorException(response);
+    }
+
+    @Recover
+    public AiModels.IngestResponse recoverIngest(
+            HttpServerErrorException ex, AiModels.IngestRequest request) {
+        return recoveryHandler.recoverIngest(ex, request);
+    }
+
+    @Recover
+    public AiModels.IngestResponse recoverIngest(
+            ResourceAccessException ex, AiModels.IngestRequest request) {
+        return recoveryHandler.recoverIngest(ex, request);
+    }
+
+    @Recover
+    public AiModels.ChatResponse recoverChat(
+            HttpServerErrorException ex, AiModels.ChatRequest request) {
+        return recoveryHandler.recoverChat(ex, request);
+    }
+
+    @Recover
+    public AiModels.ChatResponse recoverChat(
+            ResourceAccessException ex, AiModels.ChatRequest request) {
+        return recoveryHandler.recoverChat(ex, request);
     }
 
     private AiServiceException toAiServiceException(ClientHttpResponse response) throws IOException {

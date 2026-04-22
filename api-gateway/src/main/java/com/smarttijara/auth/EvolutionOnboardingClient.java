@@ -47,6 +47,7 @@ public class EvolutionOnboardingClient {
     void initRestClient() {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(REQUEST_TIMEOUT)
+                .version(HttpClient.Version.HTTP_1_1)
                 .build();
 
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
