@@ -1,4 +1,13 @@
 spring:
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  data:
+    redis:
+      password: ""
+  datasource:
+    password: ""
   flyway:
     enabled: true
     clean-on-validation-error: true
@@ -7,9 +16,23 @@ smarttijara:
   security:
     jwt:
       secret: smarttijara-test-jwt-secret-at-least-32-bytes
+      issuer: smarttijara
   evolution:
+    base-url: http://localhost:19998
     api-key: test-api-key
     webhook-secret: smarttijara-test-webhook-secret-32-bytes
+    connect-timeout: 2s
+    read-timeout: 5s
+  ai-service:
+    base-url: http://localhost:19999
+    connect-timeout: 1s
+    read-timeout: 2s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
 
 logging:
   level:

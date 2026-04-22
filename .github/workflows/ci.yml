@@ -6,13 +6,6 @@ on:
   pull_request:
 
 jobs:
-  validate:
-    runs-on: ubuntu-latest
-    if: ${{ false }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Validate repository structure
-        run: echo "SmartTijara scaffold is ready."
   build-java:
     runs-on: ubuntu-latest
     steps:
