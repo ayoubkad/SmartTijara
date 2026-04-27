@@ -56,3 +56,5 @@ build/
 dist/
 .pnpm-store/
 web-widget/.env.local
+.m2/
+api-gateway/.m2/
