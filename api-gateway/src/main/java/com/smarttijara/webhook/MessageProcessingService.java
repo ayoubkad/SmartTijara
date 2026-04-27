@@ -19,6 +19,7 @@ import org.springframework.util.StringUtils;
 public class MessageProcessingService {
 
     private static final Duration WEBHOOK_IDEMPOTENCE_TTL = Duration.ofHours(24);
+    private static final Duration WEBHOOK_PROCESSING_TTL = Duration.ofMinutes(5);
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
     private static final String DEFAULT_STORE_NAME = "المتجر";
 
@@ -66,16 +67,22 @@ public class MessageProcessingService {
                     continue;
                 }
 
-                String redisKey = "smarttijara:webhook:processed:" + messageId;
+                String processedKey = "smarttijara:webhook:processed:" + messageId;
+                if (Boolean.TRUE.equals(redisTemplate.hasKey(processedKey))) {
+                    log.debug("Skipping already processed message sellerId={} messageId={}", sellerId, messageId);
+                    continue;
+                }
+
+                String processingKey = "smarttijara:webhook:processing:" + messageId;
 
                 try {
-                    Boolean isNewMessage = redisTemplate
+                    Boolean acquiredProcessingLock = redisTemplate
                             .opsForValue()
-                            .setIfAbsent(redisKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
+                            .setIfAbsent(processingKey, "1", WEBHOOK_PROCESSING_TTL);
 
-                    if (!Boolean.TRUE.equals(isNewMessage)) {
+                    if (!Boolean.TRUE.equals(acquiredProcessingLock)) {
                         log.warn(
-                                "Ignoring duplicate whatsapp message sellerId={} senderPhone={} messageId={}",
+                                "Ignoring duplicate/processing whatsapp message sellerId={} senderPhone={} messageId={}",
                                 sellerId,
                                 senderPhone,
                                 messageId
@@ -83,49 +90,55 @@ public class MessageProcessingService {
                         continue;
                     }
 
-                    String messageText = extractMessageText(webhookMessage.message());
-                    if (!StringUtils.hasText(messageText)) {
-                        continue;
-                    }
-
-                    log.info(
-                            "incoming_whatsapp_message sellerId={} senderPhone={} messageText={}",
-                            sellerId,
-                            senderPhone,
-                            messageText
-                    );
-
-                    AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
-                            sellerId,
-                            senderPhone,
-                            messageText,
-                            resolveStoreName(sellerId)
-                    );
-                    AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
-
-                    log.info(
-                            "ai_chat_reply sellerId={} senderPhone={} agentReply={}",
-                            sellerId,
-                            senderPhone,
-                            chatResponse == null ? null : chatResponse.agentReply()
-                    );
-
-                    String agentReply = chatResponse == null ? null : chatResponse.agentReply();
-                    if (!StringUtils.hasText(agentReply)) {
-                        log.warn("Skipping outbound whatsapp reply with empty agent response sellerId={} senderPhone={}", sellerId, senderPhone);
-                        continue;
-                    }
-
                     try {
-                        evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
-                    } catch (RuntimeException exception) {
-                        log.error(
-                                "Failed sending whatsapp reply sellerId={} senderPhone={} remoteJid={}",
+                        String messageText = extractMessageText(webhookMessage.message());
+                        if (!StringUtils.hasText(messageText)) {
+                            continue;
+                        }
+
+                        log.info(
+                                "incoming_whatsapp_message sellerId={} senderPhone={} messageText={}",
                                 sellerId,
                                 senderPhone,
-                                remoteJid,
-                                exception
+                                messageText
                         );
+
+                        AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
+                                sellerId,
+                                senderPhone,
+                                messageText,
+                                resolveStoreName(sellerId)
+                        );
+                        AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
+
+                        log.info(
+                                "ai_chat_reply sellerId={} senderPhone={} agentReply={}",
+                                sellerId,
+                                senderPhone,
+                                chatResponse == null ? null : chatResponse.agentReply()
+                        );
+
+                        String agentReply = chatResponse == null ? null : chatResponse.agentReply();
+                        if (!StringUtils.hasText(agentReply)) {
+                            log.warn("Skipping outbound whatsapp reply with empty agent response sellerId={} senderPhone={}", sellerId, senderPhone);
+                            continue;
+                        }
+
+                        try {
+                            evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
+                        } catch (RuntimeException exception) {
+                            log.error(
+                                    "Failed sending whatsapp reply sellerId={} senderPhone={} remoteJid={}",
+                                    sellerId,
+                                    senderPhone,
+                                    remoteJid,
+                                    exception
+                            );
+                        }
+
+                        redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
+                    } finally {
+                        redisTemplate.delete(processingKey);
                     }
                 } catch (Exception exception) {
                     log.error(

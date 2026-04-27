@@ -31,6 +31,11 @@ const config: Config = {
         'gradient-radial': 'radial-gradient(var(--tw-gradient-stops))',
         'gradient-conic': 'conic-gradient(from 180deg at 50% 50%, var(--tw-gradient-stops))',
       },
+      animationDelay: {
+        '0': '0ms',
+        '2000': '2000ms',
+        '4000': '4000ms',
+      },
       animation: {
         'blob': 'blob 7s infinite',
         'fade-in-up': 'fadeInUp 0.5s ease-out forwards',
@@ -50,6 +55,15 @@ const config: Config = {
       }
     },
   },
-  plugins: [],
+  plugins: [
+    function ({ addUtilities, theme }: { addUtilities: any; theme: any }) {
+      const delays = theme('animationDelay') ?? {};
+      const utilities = Object.entries(delays).reduce((acc, [key, value]) => {
+        acc[`.animation-delay-${key}`] = { 'animation-delay': value };
+        return acc;
+      }, {} as Record<string, Record<string, string>>);
+      addUtilities(utilities);
+    },
+  ],
 };
 export default config;

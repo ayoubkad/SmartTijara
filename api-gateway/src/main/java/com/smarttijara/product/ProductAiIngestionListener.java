@@ -17,42 +17,38 @@ import org.springframework.util.StringUtils;
 public class ProductAiIngestionListener {
 
     private final AiServiceClient aiServiceClient;
+    private final ProductIngestionStatusService statusService;  // injected — see Patch 7
 
     @Async
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onProductCreated(ProductCreatedEvent event) {
-        Product product = event.product();
-
         try {
             String content = "%s | %s | %s".formatted(
-                    safeText(product.getName()),
-                    safeText(product.getCategory()),
-                    safeText(product.getDescription())
+                    safeText(event.name()),
+                    safeText(event.category()),
+                    safeText(event.description())
             ).trim();
 
+            // Store price as plain string to avoid JSON-number precision drift in Chroma metadata
             AiModels.IngestRequest request = new AiModels.IngestRequest(
-                    product.getSellerId(),
-                    product.getId().toString(),
+                    event.sellerId(),
+                    event.productId().toString(),
                     content,
                     Map.of(
-                            "price", product.getPrice(),
-                            "category", product.getCategory()
+                            "price", event.price().toPlainString(),
+                            "currency", "MAD",
+                            "category", event.category()
                     )
             );
             aiServiceClient.ingestProduct(request);
 
-            log.info(
-                    "product_ai_ingested sellerId={} productId={}",
-                    product.getSellerId(),
-                    product.getId()
-            );
+            statusService.markSuccess(event.productId());
+            log.info("product_ai_ingested sellerId={} productId={}",
+                    event.sellerId(), event.productId());
         } catch (Exception exception) {
-            log.error(
-                    "Failed to ingest product to AI sellerId={} productId={}",
-                    product.getSellerId(),
-                    product.getId(),
-                    exception
-            );
+            statusService.markFailed(event.productId(), exception);
+            log.error("Failed to ingest product to AI sellerId={} productId={}",
+                    event.sellerId(), event.productId(), exception);
         }
     }
 

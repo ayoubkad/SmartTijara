@@ -3,6 +3,8 @@ package com.smarttijara.product;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityListeners;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
@@ -52,6 +54,23 @@ public class Product {
 
     @Column(name = "stock_quantity", nullable = false)
     private Integer stockQuantity;
+
+    public enum AiIngestionStatus {
+        PENDING, SUCCESS, FAILED
+    }
+
+    @Column(name = "ai_ingestion_status", nullable = false, length = 20)
+    @Enumerated(EnumType.STRING)
+    private AiIngestionStatus aiIngestionStatus = AiIngestionStatus.PENDING;
+
+    @Column(name = "ai_ingestion_attempts", nullable = false)
+    private Integer aiIngestionAttempts = 0;
+
+    @Column(name = "ai_ingestion_last_error", columnDefinition = "TEXT")
+    private String aiIngestionLastError;
+
+    @Column(name = "ai_ingestion_updated_at")
+    private Instant aiIngestionUpdatedAt;
 
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)

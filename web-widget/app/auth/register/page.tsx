@@ -30,18 +30,14 @@ export default function RegisterPage() {
       const response = await api.post<RegisterResponse>('/api/auth/register', formData);
       
       if (response.status === 201 || response.status === 200) {
-        const { token, sellerId } = response.data;
-        localStorage.setItem('token', token);
+        const { sellerId } = response.data;
         localStorage.setItem('sellerId', sellerId);
         setSuccessData(response.data);
       }
     } catch (err) {
       const axiosError = err as AxiosError<ProblemDetail>;
-      if (axiosError.response?.data?.detail) {
-        setError(axiosError.response.data.detail);
-      } else {
-        setError('An unexpected error occurred during registration.');
-      }
+      const detail = axiosError.response?.data?.detail ?? 'An unexpected error occurred during registration.';
+      setError(detail);
     } finally {
       setIsLoading(false);
     }

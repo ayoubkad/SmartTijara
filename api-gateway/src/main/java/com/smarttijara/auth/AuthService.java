@@ -2,18 +2,17 @@ package com.smarttijara.auth;
 
 import com.smarttijara.config.RateLimitProperties;
 import com.smarttijara.security.JwtUtils;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 @Slf4j
@@ -29,7 +28,8 @@ public class AuthService {
     private static final String INVALID_CREDENTIALS_MESSAGE = "Invalid email or password.";
 
     private final SellerRepository sellerRepository;
-    private final PasswordEncoder passwordEncoder;
+    private final SellerPersistenceService sellerPersistenceService;
+    private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final EvolutionOnboardingClient evolutionClient;
     private final StringRedisTemplate redisTemplate;
@@ -41,36 +41,42 @@ public class AuthService {
             throw new SellerAlreadyExistsException(email);
         }
 
-        UUID newSellerId = UUID.randomUUID();
-        String instanceName = INSTANCE_PREFIX + newSellerId;
+        UUID sellerId = UUID.randomUUID();
+        String instanceName = INSTANCE_PREFIX + sellerId;
+        String name = request.name().trim();
 
-        Seller seller = new Seller();
-        seller.setId(newSellerId);
-        seller.setName(request.name().trim());
-        seller.setEmail(email);
-        seller.setPassword(passwordEncoder.encode(request.password()));
+        // Step 1: persist seller in its own transaction
+        Seller seller;
         try {
-            seller = saveSeller(seller);
-        } catch (DataAccessException exception) {
-            throw new RegistrationFailedException("Registration failed while saving seller.", exception);
+            seller = sellerPersistenceService.createSeller(sellerId, name, email, request.password());
+        } catch (DataIntegrityViolationException uniqueViolation) {
+            // TOCTOU race with existsByEmail check
+            throw new SellerAlreadyExistsException(email);
+        } catch (DataAccessException dbError) {
+            throw new RegistrationFailedException("Registration failed while saving seller.", dbError);
         }
 
-        redisTemplate.opsForValue().set(
-                PLAN_KEY_PREFIX + newSellerId,
-                "FREE",
-                rateLimitProperties.planCacheTtl()
-        );
-
+        // Step 2: provision WhatsApp instance (external, slow). Compensate on failure.
         String qrCode;
         try {
             qrCode = evolutionClient.createInstanceAndGetQr(instanceName);
-        } catch (RuntimeException exception) {
-            log.error("WhatsApp provisioning failed sellerId={}", newSellerId, exception);
-            throw new RegistrationFailedException("WhatsApp provisioning failed.", exception);
+        } catch (RuntimeException waError) {
+            log.error("WhatsApp provisioning failed sellerId={}, rolling back seller", sellerId, waError);
+            compensateSellerOnly(sellerId, instanceName);
+            throw new RegistrationFailedException("WhatsApp provisioning failed.", waError);
         }
 
-        redisTemplate.opsForValue().set(INSTANCE_KEY_PREFIX + newSellerId, instanceName);
-        redisTemplate.opsForValue().set(SELLER_NAME_KEY_PREFIX + newSellerId, seller.getName());
+        // Step 3: persist Redis state. If any of these fail, compensate WA + DB.
+        try {
+            redisTemplate.opsForValue().set(
+                    PLAN_KEY_PREFIX + sellerId, "FREE", rateLimitProperties.planCacheTtl());
+            redisTemplate.opsForValue().set(INSTANCE_KEY_PREFIX + sellerId, instanceName);
+            redisTemplate.opsForValue().set(SELLER_NAME_KEY_PREFIX + sellerId, name);
+        } catch (RuntimeException redisError) {
+            log.error("Redis persistence failed sellerId={}, rolling back fully", sellerId, redisError);
+            compensateFully(sellerId, instanceName);
+            throw new RegistrationFailedException("Failed to persist registration state.", redisError);
+        }
 
         String token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
         return new AuthDTOs.RegisterResponse(token, seller.getId(), seller.getName(), qrCode);
@@ -89,9 +95,38 @@ public class AuthService {
         return new AuthDTOs.AuthResponse(token, seller.getId(), seller.getName());
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    private Seller saveSeller(Seller seller) {
-        return sellerRepository.saveAndFlush(seller);
+    /**
+     * Compensate when WA provisioning failed. We don't know whether the WA instance was actually
+     * created (network error after creation), so we attempt deletion best-effort, then delete the seller.
+     */
+    private void compensateSellerOnly(UUID sellerId, String instanceName) {
+        // Best-effort delete WA instance — may not exist; @Recover in EvolutionOnboardingClient swallows failures
+        try {
+            evolutionClient.deleteInstance(instanceName);
+        } catch (Exception ex) {
+            log.error("Compensation: WA instance deletion failed instance={}", instanceName, ex);
+        }
+        try {
+            sellerPersistenceService.deleteSeller(sellerId);
+        } catch (Exception ex) {
+            log.error("CRITICAL: compensation failed to delete seller={} — manual cleanup required", sellerId, ex);
+        }
+    }
+
+    /**
+     * Full compensation: WA instance + DB row + any partial Redis keys.
+     */
+    private void compensateFully(UUID sellerId, String instanceName) {
+        compensateSellerOnly(sellerId, instanceName);
+        try {
+            redisTemplate.delete(List.of(
+                    PLAN_KEY_PREFIX + sellerId,
+                    INSTANCE_KEY_PREFIX + sellerId,
+                    SELLER_NAME_KEY_PREFIX + sellerId
+            ));
+        } catch (Exception ex) {
+            log.error("Compensation: Redis cleanup failed sellerId={}", sellerId, ex);
+        }
     }
 
     private static String normalizeEmail(String email) {

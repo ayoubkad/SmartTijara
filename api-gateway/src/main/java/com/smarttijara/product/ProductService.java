@@ -26,7 +26,7 @@ public class ProductService {
         product.setStockQuantity(request.stockQuantity());
 
         Product savedProduct = productRepository.save(product);
-        eventPublisher.publishEvent(new ProductCreatedEvent(savedProduct));
+        eventPublisher.publishEvent(ProductCreatedEvent.fromEntity(savedProduct));
         return ProductDTOs.ProductResponse.fromEntity(savedProduct);
     }
 

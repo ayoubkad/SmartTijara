@@ -4,9 +4,14 @@ import java.net.IDN;
 import java.net.URI;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.springframework.util.StringUtils;
 
 final class OriginNormalizer {
+
+    // IPv4 dotted-quad. IPv6 hosts in URIs always come bracketed: [::1]
+    private static final Pattern IPV4_LITERAL = Pattern.compile(
+            "^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");
 
     private OriginNormalizer() {
     }
@@ -20,8 +25,15 @@ final class OriginNormalizer {
             URI origin = URI.create(rawOrigin.trim());
             String scheme = normalizeScheme(origin.getScheme());
             String host = normalizeHost(origin.getHost());
-            if (scheme == null || host == null || origin.getUserInfo() != null || origin.getQuery() != null
-                    || origin.getFragment() != null) {
+            if (scheme == null || host == null || origin.getUserInfo() != null
+                    || origin.getQuery() != null || origin.getFragment() != null) {
+                return Optional.empty();
+            }
+
+            // Reject IP-literal origins. Trusted origins are domain names.
+            // An IP literal in the Origin header is suspicious — typically internal scanners,
+            // misconfigured clients, or attackers coming from a LAN context.
+            if (isIpLiteral(host)) {
                 return Optional.empty();
             }
 
@@ -36,6 +48,14 @@ final class OriginNormalizer {
         } catch (IllegalArgumentException exception) {
             return Optional.empty();
         }
+    }
+
+    private static boolean isIpLiteral(String host) {
+        // IPv6 hosts in URIs are bracketed; URI.getHost() returns them with brackets.
+        if (host.startsWith("[") && host.endsWith("]")) {
+            return true;
+        }
+        return IPV4_LITERAL.matcher(host).matches();
     }
 
     private static String normalizeScheme(String scheme) {

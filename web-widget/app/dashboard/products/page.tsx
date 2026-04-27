@@ -10,7 +10,11 @@ interface Product {
   id: string;
   name: string;
   price: number;
-  stock: number;
+  stockQuantity: number;
+}
+
+interface PageResponse<T> {
+  content: T[];
 }
 
 export default function ProductsPage() {
@@ -29,8 +33,8 @@ export default function ProductsPage() {
     const fetchProducts = async () => {
       try {
         setIsLoading(true);
-        const response = await api.get<Product[]>('/api/products');
-        setProducts(response.data);
+        const response = await api.get<PageResponse<Product>>('/api/products');
+        setProducts(response.data.content);
       } catch (err) {
         const axiosError = err as AxiosError<{ detail: string }>;
         setError(axiosError.response?.data?.detail || 'Failed to load products. Please try again.');
@@ -181,12 +185,12 @@ export default function ProductsPage() {
                         </div>
                       </td>
                       <td className="px-6 py-4">
-                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${product.stock > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
-                          {product.stock > 0 ? 'In Stock' : 'Out of Stock'}
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${product.stockQuantity > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
+                          {product.stockQuantity > 0 ? 'In Stock' : 'Out of Stock'}
                         </span>
                       </td>
                       <td className="px-6 py-4 text-sm text-slate-600 font-medium">
-                        {product.stock} units
+                        {product.stockQuantity} units
                       </td>
                       <td className="px-6 py-4 text-sm font-bold text-slate-900">
                         ${product.price.toFixed(2)}

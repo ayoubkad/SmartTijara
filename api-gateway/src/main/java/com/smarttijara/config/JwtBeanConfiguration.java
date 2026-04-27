@@ -49,9 +49,22 @@ public class JwtBeanConfiguration {
     }
 
     private SecretKey jwtSecretKey() {
-        byte[] secret = securityProperties.jwt().secret().getBytes(StandardCharsets.UTF_8);
-        Assert.isTrue(secret.length >= 32,
+        String secret = securityProperties.jwt().secret();
+        Assert.hasText(secret, "smarttijara.security.jwt.secret must be configured");
+
+        // Reject obvious example/default values that may have leaked into deployment
+        String lowered = secret.toLowerCase(java.util.Locale.ROOT);
+        if (lowered.contains("change-me") || lowered.contains("example-jwt-secret")
+                || lowered.equals("secret") || lowered.startsWith("default-")) {
+            throw new IllegalStateException(
+                    "smarttijara.security.jwt.secret looks like an example/default value. "
+                    + "Generate a real secret, e.g. `openssl rand -base64 48`."
+            );
+        }
+
+        byte[] secretBytes = secret.getBytes(StandardCharsets.UTF_8);
+        Assert.isTrue(secretBytes.length >= 32,
                 "smarttijara.security.jwt.secret must contain at least 32 bytes for HS256");
-        return new SecretKeySpec(secret, "HmacSHA256");
+        return new SecretKeySpec(secretBytes, "HmacSHA256");
     }
 }
