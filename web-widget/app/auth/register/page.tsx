@@ -1,12 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import api, { RegisterRequest, RegisterResponse, ProblemDetail } from '@/lib/api';
 import { AxiosError } from 'axios';
 import { Loader2, AlertCircle, CheckCircle2, Store, Mail, Lock, User, ArrowRight } from 'lucide-react';
-import Image from 'next/image';
+import { useRouter } from 'next/navigation';
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function RegisterPage() {
+  const router = useRouter();
   const [formData, setFormData] = useState<RegisterRequest>({
     name: '',
     email: '',
@@ -16,22 +19,48 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [successData, setSuccessData] = useState<RegisterResponse | null>(null);
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
-  };
+  const normalizedFormData = useMemo(
+    () => ({
+      name: formData.name?.trim() ?? '',
+      email: formData.email?.trim().toLowerCase() ?? '',
+      password: formData.password ?? '',
+    }),
+    [formData]
+  );
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const isFormValid = useMemo(() => {
+    return (
+      normalizedFormData.name.length >= 2 &&
+      EMAIL_REGEX.test(normalizedFormData.email) &&
+      normalizedFormData.password.length >= 8
+    );
+  }, [normalizedFormData]);
+
+  const handleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const { name, value } = e.target;
+    setError(null);
+    setFormData((prev) => ({ ...prev, [name]: value }));
+  }, []);
+
+  const handleSubmit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!isFormValid) {
+      setError('Please enter a valid name, email, and a password with at least 8 characters.');
+      return;
+    }
+
     setIsLoading(true);
     setError(null);
 
     try {
-      const response = await api.post<RegisterResponse>('/api/auth/register', formData);
+      const response = await api.post<RegisterResponse>('/api/auth/register', normalizedFormData);
       
       if (response.status === 201 || response.status === 200) {
-        const { sellerId } = response.data;
+        const { sellerId, token } = response.data;
         localStorage.setItem('sellerId', sellerId);
+        localStorage.setItem('token', token);
+        void router.prefetch('/dashboard/products');
         setSuccessData(response.data);
       }
     } catch (err) {
@@ -41,7 +70,11 @@ export default function RegisterPage() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [isFormValid, normalizedFormData, router]);
+
+  const handleContinueToDashboard = useCallback(() => {
+    router.push('/dashboard/products');
+  }, [router]);
 
   if (successData) {
     return (
@@ -78,7 +111,7 @@ export default function RegisterPage() {
           
           <div className="pt-4">
             <button
-              onClick={() => window.location.href = '/dashboard/products'}
+              onClick={handleContinueToDashboard}
               className="btn-brand w-full flex justify-center items-center group"
             >
               Continue to Dashboard
@@ -114,7 +147,11 @@ export default function RegisterPage() {
       <div className="relative mt-10 sm:mx-auto sm:w-full sm:max-w-[480px] z-10 animate-fade-in-up" style={{ animationDelay: '0.1s' }}>
         <div className="glass-panel py-10 px-8 sm:rounded-3xl sm:px-12">
           {error && (
-            <div className="mb-6 bg-red-50/80 backdrop-blur-sm border border-red-200 rounded-xl p-4 flex items-start animate-fade-in-up">
+            <div
+              className="mb-6 bg-red-50/80 backdrop-blur-sm border border-red-200 rounded-xl p-4 flex items-start animate-fade-in-up"
+              role="alert"
+              aria-live="polite"
+            >
               <AlertCircle className="h-5 w-5 text-red-600 mt-0.5 mr-3 flex-shrink-0" />
               <p className="text-sm text-red-800 font-medium">{error}</p>
             </div>
@@ -126,18 +163,21 @@ export default function RegisterPage() {
                 Full Name
               </label>
               <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+                <div className="absolute inset-y-0 left-4 z-10 flex items-center pointer-events-none">
                   <User className="h-5 w-5 text-slate-400" />
                 </div>
                 <input
                   id="name"
                   name="name"
                   type="text"
+                  autoComplete="name"
                   required
+                  minLength={2}
+                  maxLength={80}
                   placeholder="John Doe"
                   value={formData.name}
                   onChange={handleChange}
-                  className="input-premium pl-11"
+                  className="input-premium"
                 />
               </div>
             </div>
@@ -147,19 +187,23 @@ export default function RegisterPage() {
                 Email Address
               </label>
               <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+                <div className="absolute inset-y-0 left-4 z-10 flex items-center pointer-events-none">
                   <Mail className="h-5 w-5 text-slate-400" />
                 </div>
                 <input
                   id="email"
                   name="email"
                   type="email"
+                  inputMode="email"
                   autoComplete="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   placeholder="you@example.com"
                   value={formData.email}
                   onChange={handleChange}
-                  className="input-premium pl-11"
+                  className="input-premium"
                 />
               </div>
             </div>
@@ -169,7 +213,7 @@ export default function RegisterPage() {
                 Password
               </label>
               <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+                <div className="absolute inset-y-0 left-4 z-10 flex items-center pointer-events-none">
                   <Lock className="h-5 w-5 text-slate-400" />
                 </div>
                 <input
@@ -177,19 +221,22 @@ export default function RegisterPage() {
                   name="password"
                   type="password"
                   autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
                   required
                   placeholder="••••••••"
                   value={formData.password}
                   onChange={handleChange}
-                  className="input-premium pl-11"
+                  className="input-premium"
                 />
               </div>
+              <p className="mt-2 text-xs text-slate-500">Use at least 8 characters for a stronger password.</p>
             </div>
 
             <div className="pt-2">
               <button
                 type="submit"
-                disabled={isLoading}
+                disabled={isLoading || !isFormValid}
                 className="btn-brand w-full flex justify-center items-center"
               >
                 {isLoading ? (

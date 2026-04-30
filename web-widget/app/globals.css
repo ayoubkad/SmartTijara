@@ -45,7 +45,9 @@
 }
 
 .input-premium {
-  @apply w-full rounded-xl border border-slate-200 bg-white/50 px-4 py-3 text-sm transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 hover:border-slate-300 placeholder:text-slate-400;
+  @apply w-full rounded-xl border border-slate-200 bg-white/50 py-3 text-sm transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 hover:border-slate-300 placeholder:text-slate-400;
+  padding-left: 3rem;
+  padding-right: 3rem;
 }
 
 .btn-premium {
