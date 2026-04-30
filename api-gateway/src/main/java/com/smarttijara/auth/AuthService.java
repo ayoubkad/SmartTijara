@@ -67,18 +67,20 @@ public class AuthService {
         }
 
         // Step 3: persist Redis state. If any of these fail, compensate WA + DB.
+        String token;
         try {
             redisTemplate.opsForValue().set(
                     PLAN_KEY_PREFIX + sellerId, "FREE", rateLimitProperties.planCacheTtl());
             redisTemplate.opsForValue().set(INSTANCE_KEY_PREFIX + sellerId, instanceName);
             redisTemplate.opsForValue().set(SELLER_NAME_KEY_PREFIX + sellerId, name);
-        } catch (RuntimeException redisError) {
-            log.error("Redis persistence failed sellerId={}, rolling back fully", sellerId, redisError);
+
+            token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
+        } catch (RuntimeException postWaError) {
+            log.error("Post-WA provisioning failed sellerId={}, rolling back fully", sellerId, postWaError);
             compensateFully(sellerId, instanceName);
-            throw new RegistrationFailedException("Failed to persist registration state.", redisError);
+            throw new RegistrationFailedException("Failed to complete registration.", postWaError);
         }
 
-        String token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
         return new AuthDTOs.RegisterResponse(token, seller.getId(), seller.getName(), qrCode);
     }
 

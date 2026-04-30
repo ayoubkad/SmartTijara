@@ -49,10 +49,22 @@ async def get_embedding_async(text: str, prefix: str = "query") -> List[float]:
 # ─────────────────────────────────────────────
 # 3. CHROMADB
 # ─────────────────────────────────────────────
+from chromadb.config import Settings
+
 def _build_chroma_client() -> ClientAPI:
     host = os.getenv("CHROMA_HOST", "localhost")
     port = int(os.getenv("CHROMA_PORT", "8000"))
-    return chromadb.HttpClient(host=host, port=port)
+    token = os.getenv("CHROMA_TOKEN")
+    
+    if token:
+        settings = Settings(
+            chroma_client_auth_provider="chromadb.auth.token_authn.TokenAuthClientProvider",
+            chroma_client_auth_credentials=token
+        )
+    else:
+        settings = Settings()
+        
+    return chromadb.HttpClient(host=host, port=port, settings=settings)
 
 chroma_client = _build_chroma_client()
 collection = chroma_client.get_or_create_collection(name="smart_tijara_products")

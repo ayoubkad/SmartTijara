@@ -20,12 +20,13 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
      */
     @Query("""
            SELECT p FROM Product p
-           WHERE p.aiIngestionStatus <> com.smarttijara.product.Product.AiIngestionStatus.SUCCESS
+           WHERE p.aiIngestionStatus <> :status
              AND (p.aiIngestionUpdatedAt IS NULL OR p.aiIngestionUpdatedAt < :updatedBefore)
              AND p.aiIngestionAttempts < :maxAttempts
            ORDER BY p.aiIngestionUpdatedAt ASC NULLS FIRST
            """)
     List<Product> findStaleIngestions(
+            @Param("status") Product.AiIngestionStatus status,
             @Param("updatedBefore") Instant updatedBefore,
             @Param("maxAttempts") int maxAttempts,
             Pageable pageable

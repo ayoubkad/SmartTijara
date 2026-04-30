@@ -47,9 +47,8 @@ services:
     environment:
       - IS_PERSISTENT=TRUE
       - PERSIST_DIRECTORY=/chroma/chroma
-      - CHROMA_SERVER_AUTH_CREDENTIALS=${CHROMA_TOKEN}
-      - CHROMA_SERVER_AUTH_CREDENTIALS_PROVIDER=chromadb.auth.token.TokenConfigServerAuthCredentialsProvider
-      - CHROMA_SERVER_AUTH_PROVIDER=chromadb.auth.token.TokenAuthServerProvider
+      - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_TOKEN}
+      - CHROMA_SERVER_AUTHN_PROVIDER=chromadb.auth.token_authn.TokenAuthenticationServerProvider
     volumes:
       - chroma_data:/chroma/chroma
     networks:
@@ -105,6 +104,7 @@ services:
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://fastapi:8001}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8082}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
+      EVOLUTION_WEBHOOK_SECRET: ${EVOLUTION_WEBHOOK_SECRET}
       SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET}
       SMARTTIJARA_SECURITY_JWT_ISSUER: ${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}
     ports:
@@ -118,7 +118,19 @@ services:
         condition: service_healthy
       fastapi:
         condition: service_started
-
+  web-widget:
+    build:
+      context: ./web-widget
+    container_name: smarttijara_web_widget
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8080
+    ports:
+      - "3000:3000"
+    networks:
+      - smarttijara_network
+    depends_on:
+      - api-gateway
 volumes:
   postgres_data:
   redis_data:

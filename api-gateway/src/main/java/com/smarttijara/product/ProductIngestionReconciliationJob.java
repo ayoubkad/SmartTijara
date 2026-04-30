@@ -36,7 +36,10 @@ public class ProductIngestionReconciliationJob {
     public void reconcile() {
         var cutoff = clock.instant().minus(MIN_BACKOFF_BETWEEN_ATTEMPTS);
         List<Product> stale = productRepository.findStaleIngestions(
-                cutoff, MAX_ATTEMPTS, PageRequest.of(0, BATCH_SIZE));
+                Product.AiIngestionStatus.SUCCESS,
+                cutoff,
+                MAX_ATTEMPTS,
+                PageRequest.of(0, BATCH_SIZE));
 
         if (stale.isEmpty()) {
             return;

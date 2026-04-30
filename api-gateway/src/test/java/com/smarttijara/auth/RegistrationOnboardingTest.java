@@ -137,4 +137,80 @@ class RegistrationOnboardingTest {
         assertThat(redisTemplate.opsForValue().get("smarttijara:seller:name:" + sellerId)).isEqualTo(name);
         assertThat(redisTemplate.opsForValue().get("smarttijara:ratelimit:plan:" + sellerId)).isEqualTo("FREE");
     }
+
+    @Test
+    @DisplayName("POST /api/auth/register rolls back seller and WA instance if Evolution API fails")
+    void registerRollsBackSellerAndWaIfEvolutionFails() {
+        WireMock.reset();
+        stubFor(post(urlEqualTo("/instance/create"))
+                .willReturn(aResponse().withStatus(500)));
+        // stub delete to succeed during compensation
+        stubFor(WireMock.delete(WireMock.urlMatching("/instance/delete/.*"))
+                .willReturn(aResponse().withStatus(200)));
+
+        String email = "wa-fail-" + UUID.randomUUID() + "@test.com";
+        Response response = given()
+                .baseUri("http://localhost")
+                .port(port)
+                .contentType(JSON)
+                .body(Map.of(
+                        "email", email,
+                        "name", "Fail Seller",
+                        "password", "password123"
+                ))
+                .when()
+                .post("/api/auth/register");
+
+        assertThat(response.getStatusCode()).isEqualTo(500); // RegistrationFailedException -> 500 Internal Server Error
+
+        // Verify seller is deleted
+        Integer count = jdbcTemplate.queryForObject("SELECT count(*) FROM sellers WHERE email = ?", Integer.class, email);
+        assertThat(count).isEqualTo(0);
+
+        // Verify delete WA instance was called
+        WireMock.verify(1, WireMock.deleteRequestedFor(WireMock.urlMatching("/instance/delete/.*")));
+    }
+
+    @org.springframework.boot.test.mock.mockito.SpyBean
+    private com.smarttijara.security.JwtUtils jwtUtils;
+
+    @Test
+    @DisplayName("POST /api/auth/register rolls back fully if post-WA step fails")
+    void registerRollsBackFullyIfPostWaFails() {
+        // Setup successful WA creation
+        stubFor(post(urlEqualTo("/instance/create"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"qrcode\":{\"base64\":\"data:image/png;base64,iVBORw0KGgo=\"}}")));
+        
+        stubFor(WireMock.delete(WireMock.urlMatching("/instance/delete/.*"))
+                .willReturn(aResponse().withStatus(200)));
+
+        // Mock JwtUtils to throw exception (simulating post-WA failure)
+        org.mockito.Mockito.doThrow(new RuntimeException("Simulated post-WA failure"))
+                .when(jwtUtils).generateToken(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+        String email = "post-wa-fail-" + UUID.randomUUID() + "@test.com";
+        Response response = given()
+                .baseUri("http://localhost")
+                .port(port)
+                .contentType(JSON)
+                .body(Map.of(
+                        "email", email,
+                        "name", "Post Fail Seller",
+                        "password", "password123"
+                ))
+                .when()
+                .post("/api/auth/register");
+
+        assertThat(response.getStatusCode()).isEqualTo(500); // Or whatever RegistrationFailedException maps to
+
+        // Verify seller is deleted
+        Integer count = jdbcTemplate.queryForObject("SELECT count(*) FROM sellers WHERE email = ?", Integer.class, email);
+        assertThat(count).isEqualTo(0);
+
+        // Verify delete WA instance was called
+        WireMock.verify(1, WireMock.deleteRequestedFor(WireMock.urlMatching("/instance/delete/.*")));
+    }
 }

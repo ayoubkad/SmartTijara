@@ -81,7 +81,9 @@ smarttijara:
       exposed-headers:
         - X-Request-ID
       max-age: 1h
-      static-origins: []
+      static-origins:
+        - tenant-id: 00000000-0000-0000-0000-000000000000
+          origin: http://localhost:3000
   ratelimit:
     redis:
       plan-key-prefix: smarttijara:ratelimit:plan
