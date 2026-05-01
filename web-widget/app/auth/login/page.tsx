@@ -9,6 +9,8 @@ import Link from 'next/link';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
+const EMPTY_FIELD_ERRORS = { email: '', password: '' };
+
 function normalizeEmail(email: string) {
   return email.trim().toLowerCase();
 }
@@ -17,11 +19,26 @@ function isFormValid(email: string, password: string) {
   return EMAIL_REGEX.test(normalizeEmail(email)) && password.length > 0;
 }
 
+function parseLoginErrorDetail(detail: string): {
+  fieldErrors: { email: string; password: string };
+  general: string | null;
+} {
+  const lower = detail.toLowerCase();
+  if (lower.includes('mot de passe') || lower.includes('password')) {
+    return { fieldErrors: { email: '', password: detail }, general: null };
+  }
+  if (lower.includes('compte') || lower.includes('account') || lower.includes('email')) {
+    return { fieldErrors: { email: detail, password: '' }, general: null };
+  }
+  return { fieldErrors: EMPTY_FIELD_ERRORS, general: detail };
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState(EMPTY_FIELD_ERRORS);
   const [isPending, startTransition] = useTransition();
 
   const valid = isFormValid(email, password);
@@ -31,10 +48,12 @@ export default function LoginPage() {
 
     if (!valid) {
       setError('Please enter a valid email and password.');
+      setFieldErrors(EMPTY_FIELD_ERRORS);
       return;
     }
 
     setError(null);
+    setFieldErrors(EMPTY_FIELD_ERRORS);
 
     startTransition(async () => {
       try {
@@ -53,7 +72,16 @@ export default function LoginPage() {
         }
       } catch (err) {
         const axiosError = err as AxiosError<ProblemDetail>;
-        setError(axiosError.response?.data?.detail ?? 'Invalid email or password.');
+        const raw = axiosError.response?.data?.detail;
+        const detail = typeof raw === 'string' ? raw : '';
+        if (!detail) {
+          setFieldErrors(EMPTY_FIELD_ERRORS);
+          setError('Une erreur est survenue. Réessayez.');
+          return;
+        }
+        const { fieldErrors: nextField, general } = parseLoginErrorDetail(detail);
+        setFieldErrors(nextField);
+        setError(general);
       }
     });
   }
@@ -99,7 +127,7 @@ export default function LoginPage() {
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-4 z-10 flex items-center pointer-events-none">
-                    <Mail className="h-5 w-5 text-slate-400" />
+                    <Mail className={`h-5 w-5 ${fieldErrors.email ? 'text-red-400' : 'text-slate-400'}`} />
                   </div>
                   <input
                       id="email"
@@ -113,10 +141,22 @@ export default function LoginPage() {
                       required
                       placeholder="you@example.com"
                       value={email}
-                      onChange={(e) => { setError(null); setEmail(e.target.value); }}
-                      className="input-premium"
+                      onChange={(e) => {
+                        setError(null);
+                        setFieldErrors((f) => ({ ...f, email: '' }));
+                        setEmail(e.target.value);
+                      }}
+                      aria-invalid={!!fieldErrors.email}
+                      aria-describedby={fieldErrors.email ? 'email-error' : undefined}
+                      className={`input-premium ${fieldErrors.email ? 'input-premium--error' : ''}`}
                   />
                 </div>
+                {fieldErrors.email ? (
+                    <p id="email-error" className="mt-2 flex items-start gap-1.5 text-sm text-red-600" role="alert">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden />
+                      <span>{fieldErrors.email}</span>
+                    </p>
+                ) : null}
               </div>
 
               <div>
@@ -125,7 +165,7 @@ export default function LoginPage() {
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-4 z-10 flex items-center pointer-events-none">
-                    <Lock className="h-5 w-5 text-slate-400" />
+                    <Lock className={`h-5 w-5 ${fieldErrors.password ? 'text-red-400' : 'text-slate-400'}`} />
                   </div>
                   <input
                       id="password"
@@ -135,10 +175,22 @@ export default function LoginPage() {
                       required
                       placeholder="••••••••"
                       value={password}
-                      onChange={(e) => { setError(null); setPassword(e.target.value); }}
-                      className="input-premium"
+                      onChange={(e) => {
+                        setError(null);
+                        setFieldErrors((f) => ({ ...f, password: '' }));
+                        setPassword(e.target.value);
+                      }}
+                      aria-invalid={!!fieldErrors.password}
+                      aria-describedby={fieldErrors.password ? 'password-error' : undefined}
+                      className={`input-premium ${fieldErrors.password ? 'input-premium--error' : ''}`}
                   />
                 </div>
+                {fieldErrors.password ? (
+                    <p id="password-error" className="mt-2 flex items-start gap-1.5 text-sm text-red-600" role="alert">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden />
+                      <span>{fieldErrors.password}</span>
+                    </p>
+                ) : null}
               </div>
 
               <div className="pt-2">

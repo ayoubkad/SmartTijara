@@ -1,7 +1,9 @@
 package com.smarttijara.exception;
 
+import com.smarttijara.auth.InvalidLoginPasswordException;
 import com.smarttijara.auth.RegistrationFailedException;
 import com.smarttijara.auth.SellerAlreadyExistsException;
+import com.smarttijara.auth.UnknownLoginAccountException;
 import com.smarttijara.security.RequestLoggingFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -48,6 +50,20 @@ public class GlobalExceptionHandler {
                     HttpStatus.FORBIDDEN,
                     ApiErrorCode.ACCESS_DENIED,
                     "You are not allowed to access this resource.",
+                    LogLevel.WARN
+            );
+        } else if (exception instanceof UnknownLoginAccountException unknownAccount) {
+            return new ErrorMapping(
+                    HttpStatus.UNAUTHORIZED,
+                    ApiErrorCode.AUTH_ACCOUNT_NOT_FOUND,
+                    unknownAccount.getMessage(),
+                    LogLevel.WARN
+            );
+        } else if (exception instanceof InvalidLoginPasswordException wrongPassword) {
+            return new ErrorMapping(
+                    HttpStatus.UNAUTHORIZED,
+                    ApiErrorCode.AUTH_WRONG_PASSWORD,
+                    wrongPassword.getMessage(),
                     LogLevel.WARN
             );
         } else if (exception instanceof BadCredentialsException) {

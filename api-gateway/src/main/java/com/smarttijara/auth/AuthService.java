@@ -11,7 +11,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -30,8 +29,6 @@ public class AuthService {
     private static final String PROVISIONING_START_FAILED_MESSAGE = "Failed to start WhatsApp provisioning.";
     private static final String REGISTRATION_ACCEPTED_MESSAGE =
             "Registration completed successfully. The QR code will be generated later.";
-    private static final String INVALID_CREDENTIALS_MESSAGE = "Invalid email or password.";
-
     private final SellerRepository sellerRepository;
     private final SellerPersistenceService sellerPersistenceService;
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
@@ -100,10 +97,10 @@ public class AuthService {
     public AuthDTOs.AuthResponse login(AuthDTOs.LoginRequest request) {
         String email = normalizeEmail(request.email());
         Seller seller = sellerRepository.findByEmail(email)
-                .orElseThrow(() -> new BadCredentialsException(INVALID_CREDENTIALS_MESSAGE));
+                .orElseThrow(UnknownLoginAccountException::new);
 
         if (!passwordEncoder.matches(request.password(), seller.getPassword())) {
-            throw new BadCredentialsException(INVALID_CREDENTIALS_MESSAGE);
+            throw new InvalidLoginPasswordException();
         }
 
         String token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));

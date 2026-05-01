@@ -50,6 +50,10 @@
   padding-right: 3rem;
 }
 
+.input-premium--error {
+  @apply !border-red-500 hover:!border-red-500 focus:!border-red-500 focus:!ring-red-500/40;
+}
+
 .btn-premium {
   @apply relative overflow-hidden rounded-xl bg-slate-900 px-6 py-3 text-sm font-semibold text-white transition-all duration-300 hover:bg-slate-800 hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-70 disabled:hover:translate-y-0 disabled:hover:shadow-none;
 }

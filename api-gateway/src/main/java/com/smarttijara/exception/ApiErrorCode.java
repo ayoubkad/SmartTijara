@@ -2,7 +2,9 @@ package com.smarttijara.exception;
 
 public enum ApiErrorCode {
     ACCESS_DENIED,
+    AUTH_ACCOUNT_NOT_FOUND,
     AUTH_BAD_CREDENTIALS,
+    AUTH_WRONG_PASSWORD,
     AUTH_INVALID_TOKEN,
     AUTH_REGISTRATION_FAILED,
     AUTH_REQUIRED,
