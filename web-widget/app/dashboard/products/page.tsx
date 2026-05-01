@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import api from '@/lib/api';
-import { Plus, Package, Loader2, AlertCircle, Search, MoreHorizontal, LayoutGrid, LayoutList } from 'lucide-react';
+import { Plus, Package, Loader2, AlertCircle, Search, MoreHorizontal, LayoutGrid, LayoutList, X, UploadCloud, LogOut } from 'lucide-react';
 import { AxiosError } from 'axios';
 
 interface Product {
@@ -22,6 +22,12 @@ export default function ProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+
+  const handleLogout = () => {
+    localStorage.removeItem('token');
+    router.replace('/auth/login');
+  };
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -45,10 +51,6 @@ export default function ProductsPage() {
 
     fetchProducts();
   }, [router]);
-
-  const handleAddProduct = () => {
-    alert('Add Product modal would open here!');
-  };
 
   if (isLoading) {
     return (
@@ -76,6 +78,13 @@ export default function ProductsPage() {
             <span className="font-bold text-xl tracking-tight text-slate-900">SmartTijara</span>
           </div>
           <div className="flex items-center gap-4">
+            <button
+              onClick={handleLogout}
+              className="px-3 py-1.5 text-sm font-medium text-slate-600 hover:text-red-600 hover:bg-red-50 rounded-lg flex items-center gap-2 transition-colors"
+            >
+              <LogOut className="h-4 w-4" />
+              Log out
+            </button>
             <div className="h-9 w-9 rounded-full bg-brand-100 flex items-center justify-center border-2 border-white shadow-sm">
               <span className="text-sm font-bold text-brand-700">A</span>
             </div>
@@ -97,7 +106,7 @@ export default function ProductsPage() {
               Export
             </button>
             <button
-              onClick={handleAddProduct}
+              onClick={() => setIsModalOpen(true)}
               className="btn-brand flex items-center"
             >
               <Plus className="-ml-1 mr-2 h-5 w-5" />
@@ -151,7 +160,7 @@ export default function ProductsPage() {
                 Your inventory is currently empty. Start by adding your first product to see it appear here.
               </p>
               <button
-                onClick={handleAddProduct}
+                onClick={() => setIsModalOpen(true)}
                 className="btn-brand inline-flex items-center shadow-brand-500/20"
               >
                 <Plus className="-ml-1 mr-2 h-5 w-5" />
@@ -208,6 +217,87 @@ export default function ProductsPage() {
           )}
         </div>
       </div>
+
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 bg-gray-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+              <h2 className="text-lg font-bold text-slate-900">Add New Product</h2>
+              <button
+                onClick={() => setIsModalOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                aria-label="Close modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="px-6 py-5 space-y-4">
+              <label className="block border-2 border-dashed border-slate-200 rounded-xl p-6 text-center hover:border-teal-500/60 transition-colors cursor-pointer bg-slate-50/60">
+                <input type="file" className="hidden" accept="image/*" />
+                <UploadCloud className="h-8 w-8 text-slate-400 mx-auto mb-2" />
+                <p className="text-sm font-medium text-slate-700">Upload Product Image</p>
+                <p className="text-xs text-slate-500 mt-1">PNG, JPG up to 5MB</p>
+              </label>
+
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-2">Product Name</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Handmade Leather Bag"
+                  className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 transition-all"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-2">Description</label>
+                <textarea
+                  rows={4}
+                  placeholder="Write a short product description..."
+                  className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 transition-all resize-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-2">Price (MAD)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-2">Stock Quantity</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="0"
+                    className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 transition-all"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-3">
+              <button
+                onClick={() => setIsModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-100 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                className="px-4 py-2 rounded-xl text-white text-sm font-semibold bg-[#0D9488] hover:bg-[#0B7E74] transition-colors"
+              >
+                Save Product
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

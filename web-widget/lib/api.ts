@@ -1,9 +1,44 @@
-import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import axios, {
+  AxiosError,
+  InternalAxiosRequestConfig,
+  AxiosResponse,
+} from 'axios';
+
+// ─── Auth Storage ────────────────────────────────────────────────────────────
+
+const TOKEN_KEY = 'token';
+const SELLER_ID_KEY = 'sellerId';
+
+export const authStorage = {
+  getToken: (): string | null =>
+      typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null,
+
+  getSellerId: (): string | null =>
+      typeof window !== 'undefined' ? localStorage.getItem(SELLER_ID_KEY) : null,
+
+  setSession: (token: string, sellerId: string): void => {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(SELLER_ID_KEY, sellerId);
+  },
+
+  clearSession: (): void => {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(SELLER_ID_KEY);
+  },
+};
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+export type WhatsAppProvisioningStatus =
+    | 'PENDING'
+    | 'PROVISIONING'
+    | 'READY'
+    | 'FAILED';
 
 export interface RegisterRequest {
-  name?: string;
-  email?: string;
-  password?: string;
+  name: string;       // required — pas optionnel
+  email: string;
+  password: string;
 }
 
 export interface RegisterResponse {
@@ -15,7 +50,16 @@ export interface RegisterResponse {
   registrationMessage: string;
 }
 
-export type WhatsAppProvisioningStatus = 'PENDING' | 'PROVISIONING' | 'READY' | 'FAILED';
+export interface LoginRequest {
+  email: string;      // required
+  password: string;
+}
+
+export interface LoginResponse {
+  token: string;
+  sellerId: string;
+  name: string;
+}
 
 export interface WhatsAppOnboardingResponse {
   status: WhatsAppProvisioningStatus;
@@ -32,27 +76,43 @@ export interface ProblemDetail {
   instance?: string;
 }
 
+// ─── Axios Instance ──────────────────────────────────────────────────────────
+
 const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080',
   withCredentials: true,
+  timeout: 10_000,                          // évite les requêtes qui pendent
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-api.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
-    if (!config.headers.Authorization && typeof window !== 'undefined') {
-      const token = window.localStorage.getItem('token');
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
-      }
+// ─── Request Interceptor ─────────────────────────────────────────────────────
+
+api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  if (!config.headers.Authorization) {
+    const token = authStorage.getToken();
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
     }
-    return config;
-  },
-  (error: AxiosError) => {
-    return Promise.reject(error);
   }
+  return config;
+  // pas de error handler → Axios propage l'erreur naturellement
+});
+
+// ─── Response Interceptor ────────────────────────────────────────────────────
+
+api.interceptors.response.use(
+    (response: AxiosResponse) => response,
+    (error: AxiosError<ProblemDetail>) => {
+      if (error.response?.status === 401) {
+        authStorage.clearSession();
+        if (typeof window !== 'undefined') {
+          window.location.href = '/auth/login';
+        }
+      }
+      return Promise.reject(error);
+    }
 );
 
 export default api;

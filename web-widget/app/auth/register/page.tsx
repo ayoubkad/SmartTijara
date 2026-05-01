@@ -1,24 +1,147 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import api, { RegisterRequest, RegisterResponse, ProblemDetail, WhatsAppOnboardingResponse } from '@/lib/api';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import api, {
+  authStorage,
+  ProblemDetail,
+  RegisterRequest,
+  RegisterResponse,
+  WhatsAppOnboardingResponse,
+} from '@/lib/api';
 import { AxiosError } from 'axios';
-import { Loader2, AlertCircle, CheckCircle2, Store, Mail, Lock, User, ArrowRight } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Loader2,
+  Lock,
+  Mail,
+  RotateCcw,
+  Store,
+  User,
+} from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const QR_POLL_INTERVAL_MS = 2000;
+const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const QR_POLL_INTERVAL_MS = 3000;
+const QR_TTL_MS = 60_000;
+const QR_TTL_SECONDS = QR_TTL_MS / 1000;
 
 export default function RegisterPage() {
   const router = useRouter();
+
+  const pollingIntervalRef = useRef<number | null>(null);
+  const qrExpiryTimeoutRef = useRef<number | null>(null);
+  const countdownIntervalRef = useRef<number | null>(null);
+  const qrFirstRenderedAtRef = useRef<number | null>(null);
+  const currentQrValueRef = useRef<string | null>(null);
+  const hasQrExpiredRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(false);
+
   const [formData, setFormData] = useState<RegisterRequest>({
     name: '',
     email: '',
     password: '',
   });
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [successData, setSuccessData] = useState<RegisterResponse | null>(null);
+  const [secondsRemaining, setSecondsRemaining] = useState<number>(QR_TTL_SECONDS);
+
+  const clearPolling = useCallback(() => {
+    if (pollingIntervalRef.current !== null) {
+      window.clearInterval(pollingIntervalRef.current);
+      pollingIntervalRef.current = null;
+    }
+  }, []);
+
+  const clearQrTimers = useCallback(() => {
+    if (qrExpiryTimeoutRef.current !== null) {
+      window.clearTimeout(qrExpiryTimeoutRef.current);
+      qrExpiryTimeoutRef.current = null;
+    }
+    if (countdownIntervalRef.current !== null) {
+      window.clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+  }, []);
+
+  const handleQrExpired = useCallback(() => {
+    if (hasQrExpiredRef.current) {
+      return;
+    }
+
+    hasQrExpiredRef.current = true;
+    clearPolling();
+    clearQrTimers();
+    authStorage.clearSession();
+    setSuccessData(null);
+    setError('Your WhatsApp QR code has expired. Please register again.');
+    router.push('/auth/register?reason=qr_expired');
+  }, [clearPolling, clearQrTimers, router]);
+
+  const applyOnboardingState = useCallback((onboarding: WhatsAppOnboardingResponse) => {
+    setSuccessData((current) => {
+      if (!current) {
+        return current;
+      }
+
+      return {
+        ...current,
+        qrCodeBase64: onboarding.qrCodeBase64,
+        whatsappProvisioningStatus: onboarding.status,
+        registrationMessage:
+          onboarding.status === 'FAILED'
+            ? onboarding.detail ?? 'WhatsApp QR code generation failed.'
+            : current.registrationMessage,
+      };
+    });
+  }, []);
+
+  const fetchOnboardingStatus = useCallback(
+    async (sellerId: string) => {
+      try {
+        const response = await api.get<WhatsAppOnboardingResponse>(`/api/whatsapp/onboarding/${sellerId}`);
+        const onboarding = response.data;
+
+        if (!isMountedRef.current || hasQrExpiredRef.current) {
+          return;
+        }
+
+        applyOnboardingState(onboarding);
+
+        if (onboarding.status === 'READY' || onboarding.status === 'FAILED') {
+          clearPolling();
+        }
+        if (onboarding.status === 'READY') {
+          clearQrTimers();
+        }
+      } catch (err) {
+        if (!isMountedRef.current || hasQrExpiredRef.current) {
+          return;
+        }
+        const axiosError = err as AxiosError<ProblemDetail>;
+        if (axiosError.response?.status === 404) {
+          clearPolling();
+          setSuccessData((current) => {
+            if (!current) {
+              return current;
+            }
+            return {
+              ...current,
+              whatsappProvisioningStatus: 'FAILED',
+              registrationMessage: 'WhatsApp onboarding endpoint is unavailable.',
+            };
+          });
+          return;
+        }
+        throw err;
+      }
+    },
+    [applyOnboardingState, clearPolling, clearQrTimers]
+  );
 
   const normalizedFormData = useMemo(
     () => ({
@@ -43,139 +166,252 @@ export default function RegisterPage() {
     setFormData((prev) => ({ ...prev, [name]: value }));
   }, []);
 
-  const handleSubmit = useCallback(async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
 
-    if (!isFormValid) {
-      setError('Please enter a valid name, email, and a password with at least 8 characters.');
+      if (!isFormValid) {
+        setError('Please enter a valid name, email, and a password with at least 8 characters.');
+        return;
+      }
+
+      setIsLoading(true);
+      setError(null);
+      hasQrExpiredRef.current = false;
+      currentQrValueRef.current = null;
+      qrFirstRenderedAtRef.current = null;
+      clearQrTimers();
+
+      try {
+        const response = await api.post<RegisterResponse>('/api/auth/register', normalizedFormData);
+
+        if (response.status === 201 || response.status === 200) {
+          const { sellerId, token } = response.data;
+          authStorage.setSession(token, sellerId);
+          void router.prefetch('/dashboard/products');
+          setSuccessData(response.data);
+        }
+      } catch (err) {
+        const axiosError = err as AxiosError<ProblemDetail>;
+        const detail = axiosError.response?.data?.detail ?? 'An unexpected error occurred during registration.';
+        setError(detail);
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [clearQrTimers, isFormValid, normalizedFormData, router]
+  );
+
+  const handleContinueToDashboard = useCallback(() => {
+    if (successData?.whatsappProvisioningStatus === 'READY') {
+      router.push('/dashboard/products');
+    }
+  }, [router, successData?.whatsappProvisioningStatus]);
+
+  const handleRetryOnboarding = useCallback(async () => {
+    const sellerId = authStorage.getSellerId() ?? successData?.sellerId;
+
+    if (!sellerId || isRetrying || hasQrExpiredRef.current) {
       return;
     }
 
-    setIsLoading(true);
+    setIsRetrying(true);
     setError(null);
 
     try {
-      const response = await api.post<RegisterResponse>('/api/auth/register', normalizedFormData);
-      
-      if (response.status === 201 || response.status === 200) {
-        const { sellerId, token } = response.data;
-        localStorage.setItem('sellerId', sellerId);
-        localStorage.setItem('token', token);
-        void router.prefetch('/dashboard/products');
-        setSuccessData(response.data);
+      const response = await api.post<WhatsAppOnboardingResponse>(
+        `/api/whatsapp/onboarding/${sellerId}/retry`
+      );
+      if (!isMountedRef.current || hasQrExpiredRef.current) {
+        return;
+      }
+
+      applyOnboardingState(response.data);
+
+      if (response.data.status !== 'READY' && response.data.status !== 'FAILED') {
+        void fetchOnboardingStatus(sellerId);
       }
     } catch (err) {
       const axiosError = err as AxiosError<ProblemDetail>;
-      const detail = axiosError.response?.data?.detail ?? 'An unexpected error occurred during registration.';
-      setError(detail);
+      const detail = axiosError.response?.data?.detail ?? 'Unable to retry WhatsApp onboarding.';
+      setSuccessData((current) => {
+        if (!current) {
+          return current;
+        }
+        return {
+          ...current,
+          registrationMessage: detail,
+        };
+      });
     } finally {
-      setIsLoading(false);
+      setIsRetrying(false);
     }
-  }, [isFormValid, normalizedFormData, router]);
-
-  const handleContinueToDashboard = useCallback(() => {
-    router.push('/dashboard/products');
-  }, [router]);
+  }, [applyOnboardingState, fetchOnboardingStatus, isRetrying, successData?.sellerId]);
 
   useEffect(() => {
-    if (
-      !successData ||
-      successData.qrCodeBase64 ||
-      successData.whatsappProvisioningStatus === 'READY' ||
-      successData.whatsappProvisioningStatus === 'FAILED'
-    ) {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearPolling();
+      clearQrTimers();
+    };
+  }, [clearPolling, clearQrTimers]);
+
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get('reason');
+    if (reason === 'qr_expired') {
+      setError('Your WhatsApp QR code has expired. Please register again.');
+    }
+  }, []);
+
+  useEffect(() => {
+    const sellerId = authStorage.getSellerId() ?? successData?.sellerId;
+    const status = successData?.whatsappProvisioningStatus;
+
+    if (!sellerId || hasQrExpiredRef.current) {
+      clearPolling();
+      return;
+    }
+    if (status === 'READY' || status === 'FAILED') {
+      clearPolling();
       return;
     }
 
-    let isMounted = true;
-
-    const fetchOnboardingStatus = async () => {
+    const poll = async () => {
       try {
-        const response = await api.get<WhatsAppOnboardingResponse>('/api/auth/whatsapp/onboarding');
-        if (!isMounted) {
-          return;
-        }
-
-        const onboarding = response.data;
-        setSuccessData((current) => {
-          if (!current) {
-            return current;
-          }
-
-          return {
-            ...current,
-            qrCodeBase64: onboarding.qrCodeBase64,
-            whatsappProvisioningStatus: onboarding.status,
-            registrationMessage:
-              onboarding.status === 'FAILED'
-                ? onboarding.detail ?? 'WhatsApp QR code generation failed.'
-                : current.registrationMessage,
-          };
-        });
-      } catch {
-        // Keep the success screen alive; the next poll can still recover.
+        await fetchOnboardingStatus(sellerId);
+      } catch (_error) {
+        // Keep polling; transient failures can recover on next tick.
       }
     };
 
-    void fetchOnboardingStatus();
-    const intervalId = window.setInterval(fetchOnboardingStatus, QR_POLL_INTERVAL_MS);
+    void poll();
+    clearPolling();
+    pollingIntervalRef.current = window.setInterval(() => {
+      void poll();
+    }, QR_POLL_INTERVAL_MS);
 
     return () => {
-      isMounted = false;
-      window.clearInterval(intervalId);
+      clearPolling();
     };
   }, [
-    successData?.qrCodeBase64,
+    clearPolling,
+    fetchOnboardingStatus,
     successData?.sellerId,
     successData?.whatsappProvisioningStatus,
   ]);
 
+  useEffect(() => {
+    const qrCodeBase64 = successData?.qrCodeBase64;
+    if (!qrCodeBase64 || hasQrExpiredRef.current) {
+      return;
+    }
+
+    if (currentQrValueRef.current === qrCodeBase64) {
+      return;
+    }
+
+    currentQrValueRef.current = qrCodeBase64;
+    qrFirstRenderedAtRef.current = Date.now();
+    setSecondsRemaining(QR_TTL_SECONDS);
+    clearQrTimers();
+
+    qrExpiryTimeoutRef.current = window.setTimeout(() => {
+      handleQrExpired();
+    }, QR_TTL_MS);
+
+    countdownIntervalRef.current = window.setInterval(() => {
+      const start = qrFirstRenderedAtRef.current;
+      if (!start) {
+        return;
+      }
+      const elapsed = Date.now() - start;
+      const remaining = Math.max(0, QR_TTL_MS - elapsed);
+      setSecondsRemaining(Math.ceil(remaining / 1000));
+    }, 1000);
+  }, [clearQrTimers, handleQrExpired, successData?.qrCodeBase64]);
+
   if (successData) {
+    const canContinue = successData.whatsappProvisioningStatus === 'READY';
+    const hasFailed = successData.whatsappProvisioningStatus === 'FAILED';
+
     return (
       <div className="relative min-h-screen overflow-hidden bg-slate-50 flex flex-col justify-center items-center p-4">
-        {/* Animated Background Blobs */}
         <div className="absolute top-0 -left-4 w-72 h-72 bg-brand-300 rounded-full mix-blend-multiply filter blur-2xl opacity-70 animate-blob"></div>
         <div className="absolute top-0 -right-4 w-72 h-72 bg-brand-400 rounded-full mix-blend-multiply filter blur-2xl opacity-70 animate-blob animation-delay-2000"></div>
         <div className="absolute -bottom-8 left-20 w-72 h-72 bg-emerald-300 rounded-full mix-blend-multiply filter blur-2xl opacity-70 animate-blob animation-delay-4000"></div>
 
         <div className="relative w-full max-w-lg glass-panel p-10 text-center space-y-6 rounded-3xl animate-fade-in-up z-10">
           <div className="mx-auto flex items-center justify-center h-20 w-20 rounded-full bg-brand-100 mb-8 ring-8 ring-brand-50">
-            <CheckCircle2 className="h-10 w-10 text-brand-600" />
+            {canContinue ? (
+              <CheckCircle2 className="h-10 w-10 text-brand-600" />
+            ) : (
+              <Loader2 className="h-10 w-10 text-brand-600 animate-spin" />
+            )}
           </div>
-          
-          <h2 className="text-3xl font-bold tracking-tight text-slate-900">
-            Registration Successful!
-          </h2>
-          
+
+          <h2 className="text-3xl font-bold tracking-tight text-slate-900">Registration Successful!</h2>
+
           <p className="text-slate-600 leading-relaxed text-lg">
-            Welcome aboard, <span className="font-semibold text-slate-900">{successData.name}</span>. 
+            Welcome aboard, <span className="font-semibold text-slate-900">{successData.name}</span>.
             {successData.qrCodeBase64
               ? ' Scan this QR code with your WhatsApp to activate your SmartTijara AI assistant.'
               : ` ${successData.registrationMessage}`}
           </p>
-          
+
           <div className="flex justify-center py-6">
             <div className="relative p-4 bg-white rounded-2xl shadow-sm border border-slate-100 group hover:shadow-md transition-shadow duration-300">
               <div className="absolute -inset-0.5 bg-gradient-to-r from-brand-400 to-emerald-400 rounded-2xl blur opacity-30 group-hover:opacity-60 transition duration-1000 group-hover:duration-200"></div>
               {successData.qrCodeBase64 ? (
-                <img
-                  src={`data:image/png;base64,${successData.qrCodeBase64}`}
-                  alt="WhatsApp QR Code"
-                  className="relative w-64 h-64 object-contain rounded-xl bg-white"
-                />
+                <div className="relative">
+                  <img
+                    src={`data:image/png;base64,${successData.qrCodeBase64}`}
+                    alt="WhatsApp QR Code"
+                    className="relative w-64 h-64 object-contain rounded-xl bg-white"
+                  />
+                  {!canContinue && (
+                    <div className="absolute left-1/2 bottom-2 -translate-x-1/2 rounded-full bg-black/75 px-3 py-1 text-xs font-medium text-white">
+                      Expires in {secondsRemaining}s
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div className="relative w-64 h-64 rounded-xl bg-white flex flex-col items-center justify-center gap-3 text-slate-600">
                   <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
-                  <p className="text-sm font-medium">Generating your QR code…</p>
+                  <p className="text-sm font-medium">Generating your QR code...</p>
                 </div>
               )}
             </div>
           </div>
-          
+
+          {hasFailed && (
+            <div>
+              <p className="mb-3 text-sm text-red-700">{successData.registrationMessage}</p>
+              <button
+                onClick={handleRetryOnboarding}
+                disabled={isRetrying}
+                className="w-full rounded-xl border border-slate-300 bg-white py-3 px-4 text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center"
+              >
+                {isRetrying ? (
+                  <>
+                    <Loader2 className="animate-spin -ml-1 mr-2 h-4 w-4" />
+                    Retrying...
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="mr-2 h-4 w-4" />
+                    Retry WhatsApp setup
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
           <div className="pt-4">
             <button
               onClick={handleContinueToDashboard}
-              className="btn-brand w-full flex justify-center items-center group"
+              disabled={!canContinue}
+              className="btn-brand w-full flex justify-center items-center group disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Continue to Dashboard
               <ArrowRight className="ml-2 h-4 w-4 group-hover:translate-x-1 transition-transform" />
@@ -188,7 +424,6 @@ export default function RegisterPage() {
 
   return (
     <div className="relative min-h-screen bg-slate-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8 overflow-hidden">
-      {/* Animated Background Blobs */}
       <div className="absolute top-1/4 -left-10 w-96 h-96 bg-brand-300 rounded-full mix-blend-multiply filter blur-3xl opacity-50 animate-blob"></div>
       <div className="absolute top-1/3 right-0 w-96 h-96 bg-brand-400 rounded-full mix-blend-multiply filter blur-3xl opacity-50 animate-blob animation-delay-2000"></div>
       <div className="absolute -bottom-32 left-1/2 w-96 h-96 bg-emerald-200 rounded-full mix-blend-multiply filter blur-3xl opacity-50 animate-blob animation-delay-4000"></div>
@@ -207,7 +442,10 @@ export default function RegisterPage() {
         </p>
       </div>
 
-      <div className="relative mt-10 sm:mx-auto sm:w-full sm:max-w-[480px] z-10 animate-fade-in-up" style={{ animationDelay: '0.1s' }}>
+      <div
+        className="relative mt-10 sm:mx-auto sm:w-full sm:max-w-[480px] z-10 animate-fade-in-up"
+        style={{ animationDelay: '0.1s' }}
+      >
         <div className="glass-panel py-10 px-8 sm:rounded-3xl sm:px-12">
           {error && (
             <div
@@ -313,13 +551,13 @@ export default function RegisterPage() {
               </button>
             </div>
           </form>
-          
+
           <div className="mt-8 text-center">
             <p className="text-sm text-slate-500">
               Already have an account?{' '}
-              <a href="#" className="font-semibold text-brand-600 hover:text-brand-500 transition-colors">
+              <Link href="/auth/login" className="font-semibold text-brand-600 hover:text-brand-500 transition-colors">
                 Sign in
-              </a>
+              </Link>
             </p>
           </div>
         </div>

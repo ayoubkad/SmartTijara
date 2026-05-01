@@ -167,6 +167,18 @@ class RegistrationOnboardingTest {
             assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
             assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("READY");
             assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("iVBORw0KGgo");
+
+            Response sellerScopedOnboardingResponse = given()
+                    .baseUri("http://localhost")
+                    .port(port)
+                    .header("Authorization", "Bearer " + token)
+                    .when()
+                    .get("/api/whatsapp/onboarding/{sellerId}", sellerId);
+
+            assertThat(sellerScopedOnboardingResponse.getStatusCode()).isEqualTo(200);
+            assertThat(sellerScopedOnboardingResponse.jsonPath().getString("status")).isEqualTo("READY");
+            assertThat(sellerScopedOnboardingResponse.jsonPath().getString("qrCodeBase64"))
+                    .startsWith("iVBORw0KGgo");
         });
     }
 
