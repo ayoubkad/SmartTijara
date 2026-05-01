@@ -48,7 +48,6 @@ export default function RegisterPage() {
   const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [successData, setSuccessData] = useState<RegisterResponse | null>(null);
-  const [secondsRemaining, setSecondsRemaining] = useState<number>(QR_TTL_SECONDS);
 
   const clearPolling = useCallback(() => {
     if (pollingIntervalRef.current !== null) {
@@ -76,11 +75,16 @@ export default function RegisterPage() {
     hasQrExpiredRef.current = true;
     clearPolling();
     clearQrTimers();
-    authStorage.clearSession();
-    setSuccessData(null);
-    setError('Your WhatsApp QR code has expired. Please register again.');
-    router.push('/auth/register?reason=qr_expired');
-  }, [clearPolling, clearQrTimers, router]);
+
+    setSuccessData((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        whatsappProvisioningStatus: 'FAILED',
+        registrationMessage: 'Your WhatsApp QR code has expired. Please retry.',
+      };
+    });
+  }, [clearPolling, clearQrTimers]);
 
   const applyOnboardingState = useCallback((onboarding: WhatsAppOnboardingResponse) => {
     setSuccessData((current) => {
@@ -211,18 +215,28 @@ export default function RegisterPage() {
   const handleRetryOnboarding = useCallback(async () => {
     const sellerId = authStorage.getSellerId() ?? successData?.sellerId;
 
-    if (!sellerId || isRetrying || hasQrExpiredRef.current) {
+    if (!sellerId || isRetrying) {
       return;
     }
 
+    hasQrExpiredRef.current = false;
+    currentQrValueRef.current = null;
     setIsRetrying(true);
     setError(null);
+    setSuccessData((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        whatsappProvisioningStatus: 'PENDING',
+        qrCodeBase64: null,
+      };
+    });
 
     try {
       const response = await api.post<WhatsAppOnboardingResponse>(
         `/api/whatsapp/onboarding/${sellerId}/retry`
       );
-      if (!isMountedRef.current || hasQrExpiredRef.current) {
+      if (!isMountedRef.current) {
         return;
       }
 
@@ -240,6 +254,7 @@ export default function RegisterPage() {
         }
         return {
           ...current,
+          whatsappProvisioningStatus: 'FAILED',
           registrationMessage: detail,
         };
       });
@@ -313,7 +328,6 @@ export default function RegisterPage() {
 
     currentQrValueRef.current = qrCodeBase64;
     qrFirstRenderedAtRef.current = Date.now();
-    setSecondsRemaining(QR_TTL_SECONDS);
     clearQrTimers();
 
     qrExpiryTimeoutRef.current = window.setTimeout(() => {
@@ -327,7 +341,6 @@ export default function RegisterPage() {
       }
       const elapsed = Date.now() - start;
       const remaining = Math.max(0, QR_TTL_MS - elapsed);
-      setSecondsRemaining(Math.ceil(remaining / 1000));
     }, 1000);
   }, [clearQrTimers, handleQrExpired, successData?.qrCodeBase64]);
 
@@ -369,11 +382,6 @@ export default function RegisterPage() {
                     alt="WhatsApp QR Code"
                     className="relative w-64 h-64 object-contain rounded-xl bg-white"
                   />
-                  {!canContinue && (
-                    <div className="absolute left-1/2 bottom-2 -translate-x-1/2 rounded-full bg-black/75 px-3 py-1 text-xs font-medium text-white">
-                      Expires in {secondsRemaining}s
-                    </div>
-                  )}
                 </div>
               ) : (
                 <div className="relative w-64 h-64 rounded-xl bg-white flex flex-col items-center justify-center gap-3 text-slate-600">

@@ -102,13 +102,22 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 
 // ─── Response Interceptor ────────────────────────────────────────────────────
 
+/** 401 sur login/register = identifiants invalides : laisser la page gérer l'erreur (pas de reload). */
+function isCredentialAuthRequest(url: string | undefined): boolean {
+  if (!url) return false;
+  return url.includes('/api/auth/login') || url.includes('/api/auth/register');
+}
+
 api.interceptors.response.use(
     (response: AxiosResponse) => response,
     (error: AxiosError<ProblemDetail>) => {
       if (error.response?.status === 401) {
-        authStorage.clearSession();
-        if (typeof window !== 'undefined') {
-          window.location.href = '/auth/login';
+        const requestUrl = error.config?.url;
+        if (!isCredentialAuthRequest(requestUrl)) {
+          authStorage.clearSession();
+          if (typeof window !== 'undefined') {
+            window.location.href = '/auth/login';
+          }
         }
       }
       return Promise.reject(error);
