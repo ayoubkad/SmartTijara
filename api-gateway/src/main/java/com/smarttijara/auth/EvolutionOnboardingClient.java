@@ -2,14 +2,28 @@ package com.smarttijara.auth;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.WriterException;
+import com.google.zxing.client.j2se.MatrixToImageWriter;
+import com.google.zxing.qrcode.QRCodeWriter;
 import com.smarttijara.config.EvolutionApiProperties;
 import com.smarttijara.event.OrphanedInstanceEvent;
 import com.smarttijara.exception.EvolutionApiException;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.imageio.ImageIO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -19,9 +33,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
-import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Recover;
-import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
@@ -34,12 +46,22 @@ import org.springframework.web.client.RestClient;
 public class EvolutionOnboardingClient {
 
     private static final String CREATE_INSTANCE_PATH = "/instance/create";
+    private static final String CONNECT_INSTANCE_PATH = "/instance/connect/{instanceName}";
     private static final String DELETE_INSTANCE_PATH = "/instance/delete/{instanceName}";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
+    private static final int QR_FETCH_MAX_ATTEMPTS = 5;
+    private static final Duration QR_FETCH_RETRY_DELAY = Duration.ofSeconds(2);
+    private static final int QR_IMAGE_SIZE = 320;
+    private static final Duration DELETE_GRACE_PERIOD = Duration.ofSeconds(7);
+    private static final int DELETE_MAX_ATTEMPTS = 3;
+    private static final Duration DELETE_INITIAL_RETRY_DELAY = Duration.ofSeconds(2);
+    private static final double DELETE_RETRY_MULTIPLIER = 2.0;
+    private static final AtomicInteger DELETE_THREAD_COUNTER = new AtomicInteger();
 
     private final EvolutionApiProperties properties;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
+    private final ScheduledExecutorService deleteScheduler = Executors.newScheduledThreadPool(2, deleteThreadFactory());
 
     private RestClient restClient;
 
@@ -60,10 +82,24 @@ public class EvolutionOnboardingClient {
                 .build();
     }
 
+    @PreDestroy
+    void shutdownDeleteScheduler() {
+        deleteScheduler.shutdown();
+    }
+
     public String createInstanceAndGetQr(String instanceName) {
+        String qrCode = createInstance(instanceName);
+        if (StringUtils.hasText(qrCode)) {
+            return qrCode;
+        }
+
+        return fetchQrCodeWithRetry(instanceName);
+    }
+
+    public String createInstance(String instanceName) {
         Assert.hasText(instanceName, "Instance name must not be blank");
 
-        JsonNode responseBody = restClient.post()
+        JsonNode createResponse = restClient.post()
                 .uri(CREATE_INSTANCE_PATH)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(new CreateInstanceRequest(instanceName, true, "WHATSAPP-BAILEYS"))
@@ -71,17 +107,59 @@ public class EvolutionOnboardingClient {
                 .onStatus(HttpStatusCode::isError, this::handleCreateError)
                 .body(JsonNode.class);
 
-        return extractQrCode(responseBody);
+        return extractQrCodeBase64(createResponse);
     }
 
-    @Retryable(
-            retryFor = {EvolutionApiException.class, ResourceAccessException.class},
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 2000, multiplier = 2.0)
-    )
+    public String fetchQrCodeWithRetry(String instanceName) {
+        Assert.hasText(instanceName, "Instance name must not be blank");
+        return fetchQrCode(instanceName);
+    }
+
     public void deleteInstance(String instanceName) {
         Assert.hasText(instanceName, "Instance name must not be blank");
 
+        log.info(
+                "Scheduling Evolution instance deletion after grace period. instance={} delaySeconds={}",
+                instanceName,
+                DELETE_GRACE_PERIOD.toSeconds()
+        );
+        scheduleDeleteAttempt(instanceName, 1, DELETE_GRACE_PERIOD);
+    }
+
+    private void scheduleDeleteAttempt(String instanceName, int attempt, Duration delay) {
+        deleteScheduler.schedule(
+                () -> deleteInstanceAttempt(instanceName, attempt),
+                delay.toMillis(),
+                TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void deleteInstanceAttempt(String instanceName, int attempt) {
+        try {
+            executeDeleteInstance(instanceName);
+            log.info("Evolution instance deleted. instance={} attempt={}", instanceName, attempt);
+        } catch (EvolutionApiException | ResourceAccessException ex) {
+            if (attempt >= DELETE_MAX_ATTEMPTS) {
+                recoverDeleteInstance(ex, instanceName);
+                return;
+            }
+
+            Duration retryDelay = retryDelayFor(attempt);
+            log.warn(
+                    "Evolution instance deletion failed; scheduling retry. instance={} attempt={} nextAttempt={} delaySeconds={} error={}",
+                    instanceName,
+                    attempt,
+                    attempt + 1,
+                    retryDelay.toSeconds(),
+                    ex.getMessage()
+            );
+            scheduleDeleteAttempt(instanceName, attempt + 1, retryDelay);
+        } catch (Exception ex) {
+            recoverDeleteInstance(ex, instanceName);
+        }
+    }
+
+    private void executeDeleteInstance(String instanceName) {
         restClient.delete()
                 .uri(DELETE_INSTANCE_PATH, instanceName)
                 .retrieve()
@@ -90,6 +168,12 @@ public class EvolutionOnboardingClient {
                         this::handleDeleteError
                 )
                 .toBodilessEntity();
+    }
+
+    private Duration retryDelayFor(int failedAttempt) {
+        long delayMillis = Math.round(DELETE_INITIAL_RETRY_DELAY.toMillis()
+                * Math.pow(DELETE_RETRY_MULTIPLIER, failedAttempt - 1));
+        return Duration.ofMillis(delayMillis);
     }
 
     @Recover
@@ -103,6 +187,17 @@ public class EvolutionOnboardingClient {
         // Do NOT rethrow — compensation is best-effort.
     }
 
+    private static ThreadFactory deleteThreadFactory() {
+        return runnable -> {
+            Thread thread = new Thread(
+                    runnable,
+                    "evolution-delete-" + DELETE_THREAD_COUNTER.incrementAndGet()
+            );
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
+
     private void handleCreateError(HttpRequest request, ClientHttpResponse response) throws IOException {
         throw new EvolutionApiException(response.getStatusCode(), extractErrorDetail(response, "Failed to create WhatsApp instance."));
     }
@@ -111,20 +206,122 @@ public class EvolutionOnboardingClient {
         throw new EvolutionApiException(response.getStatusCode(), extractErrorDetail(response, "Failed to delete WhatsApp instance."));
     }
 
-    private String extractQrCode(JsonNode responseBody) {
-        String qrCodeBase64 = extractText(responseBody, "/qrcode/base64");
-        if (!StringUtils.hasText(qrCodeBase64)) {
-            qrCodeBase64 = extractText(responseBody, "/qrcode");
-        }
-        if (!StringUtils.hasText(qrCodeBase64)) {
-            qrCodeBase64 = extractText(responseBody, "/base64");
+    private void handleQrFetchError(HttpRequest request, ClientHttpResponse response) throws IOException {
+        throw new EvolutionApiException(response.getStatusCode(), extractErrorDetail(response, "Failed to fetch WhatsApp QR code."));
+    }
+
+    private String fetchQrCode(String instanceName) {
+        for (int attempt = 1; attempt <= QR_FETCH_MAX_ATTEMPTS; attempt++) {
+            JsonNode connectResponse = restClient.get()
+                    .uri(CONNECT_INSTANCE_PATH, instanceName)
+                    .retrieve()
+                    .onStatus(HttpStatusCode::isError, this::handleQrFetchError)
+                    .body(JsonNode.class);
+
+            String qrCode = extractQrCodeBase64(connectResponse);
+            if (StringUtils.hasText(qrCode)) {
+                return qrCode;
+            }
+
+            if (attempt < QR_FETCH_MAX_ATTEMPTS) {
+                log.info(
+                        "Evolution QR code is not ready yet; retrying. instance={} attempt={} nextDelaySeconds={}",
+                        instanceName,
+                        attempt,
+                        QR_FETCH_RETRY_DELAY.toSeconds()
+                );
+                sleepBeforeQrRetry(instanceName);
+            }
         }
 
-        if (!StringUtils.hasText(qrCodeBase64)) {
-            throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, "Evolution API did not return a QR code.");
+        throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, "Evolution API did not return a QR code.");
+    }
+
+    private void sleepBeforeQrRetry(String instanceName) {
+        try {
+            TimeUnit.MILLISECONDS.sleep(QR_FETCH_RETRY_DELAY.toMillis());
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new EvolutionApiException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Interrupted while waiting for WhatsApp QR code for instance " + instanceName + "."
+            );
+        }
+    }
+
+    private String extractQrCodeBase64(JsonNode responseBody) {
+        String[] qrImagePointers = {
+                "/qrcode/base64",
+                "/qrcode/qrOrCode",
+                "/base64",
+                "/qrOrCode",
+                "/data/Qrcode",
+                "/data/qrCode",
+                "/data/qrcode",
+                "/data/base64",
+                "/response/qrcode/base64",
+                "/response/base64"
+        };
+
+        for (String pointer : qrImagePointers) {
+            String qrCode = normalizeQrImageBase64(extractText(responseBody, pointer));
+            if (StringUtils.hasText(qrCode)) {
+                return qrCode;
+            }
         }
 
-        return qrCodeBase64;
+        String legacyQrCode = normalizeQrImageBase64(extractText(responseBody, "/qrcode"));
+        if (StringUtils.hasText(legacyQrCode)) {
+            return legacyQrCode;
+        }
+
+        String[] qrPayloadPointers = {
+                "/code",
+                "/qrcode/code",
+                "/qrcode/qrOrCode",
+                "/qrOrCode",
+                "/data/code",
+                "/data/qrcode/code",
+                "/response/code",
+                "/response/qrcode/code",
+                "/qrcode"
+        };
+
+        for (String pointer : qrPayloadPointers) {
+            String qrPayload = extractText(responseBody, pointer);
+            if (StringUtils.hasText(qrPayload)) {
+                return renderQrPayloadAsBase64(qrPayload);
+            }
+        }
+
+        return null;
+    }
+
+    private String normalizeQrImageBase64(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+
+        String candidate = value.trim();
+        int commaIndex = candidate.indexOf(',');
+        if (candidate.regionMatches(true, 0, "data:image/", 0, "data:image/".length()) && commaIndex >= 0) {
+            return candidate.substring(commaIndex + 1).trim();
+        }
+
+        return candidate.contains("@") ? null : candidate;
+    }
+
+    private String renderQrPayloadAsBase64(String qrPayload) {
+        try {
+            BufferedImage image = MatrixToImageWriter.toBufferedImage(
+                    new QRCodeWriter().encode(qrPayload, BarcodeFormat.QR_CODE, QR_IMAGE_SIZE, QR_IMAGE_SIZE)
+            );
+            ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+            ImageIO.write(image, "PNG", outputStream);
+            return Base64.getEncoder().encodeToString(outputStream.toByteArray());
+        } catch (WriterException | IOException exception) {
+            throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, "Failed to render WhatsApp QR code.");
+        }
     }
 
     private String extractText(JsonNode responseBody, String pointer) {

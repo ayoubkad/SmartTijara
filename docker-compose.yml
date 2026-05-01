@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
 
   postgres:
@@ -143,7 +141,7 @@ services:
       - AUTHENTICATION_API_KEY=${EVOLUTION_API_KEY}
       # ─── إعدادات قاعدة البيانات ───
       - DATABASE_PROVIDER=postgresql
-      - DATABASE_CONNECTION_URI=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=evolution
+      - DATABASE_CONNECTION_URI=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=evolution_v2
       - DATABASE_SAVE_DATA_INSTANCE=true
       - DATABASE_SAVE_DATA_NEW_MESSAGE=true
       - DATABASE_SAVE_MESSAGE_UPDATE=true
@@ -155,8 +153,8 @@ services:
       - CACHE_REDIS_ENABLED=true
       - CACHE_REDIS_URI=redis://:${REDIS_PASSWORD}@redis:6379/1
     volumes:
-      - evolution_instances:/evolution/instances
-      - evolution_store:/evolution/store
+      - evolution_instances_v2:/evolution/instances
+      - evolution_store_v2:/evolution/store
     depends_on:
       postgres:
         condition: service_healthy
@@ -168,8 +166,8 @@ volumes:
   postgres_data:
   redis_data:
   chroma_data:
-  evolution_instances:
-  evolution_store:
+  evolution_instances_v2:
+  evolution_store_v2:
 
 networks:
   smarttijara_network:

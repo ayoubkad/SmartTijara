@@ -31,7 +31,23 @@ public interface AuthDTOs {
             String token,
             UUID sellerId,
             String name,
-            String qrCodeBase64
+            String qrCodeBase64,
+            WhatsAppProvisioningStatus whatsappProvisioningStatus,
+            String registrationMessage
     ) {
+    }
+
+    record WhatsAppOnboardingResponse(
+            WhatsAppProvisioningStatus status,
+            String qrCodeBase64,
+            String detail
+    ) {
+    }
+
+    enum WhatsAppProvisioningStatus {
+        PENDING,
+        PROVISIONING,
+        READY,
+        FAILED
     }
 }

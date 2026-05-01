@@ -20,18 +20,23 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class AuthService {
 
-    private static final String INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
     private static final String PLAN_KEY_PREFIX = "smarttijara:ratelimit:plan:";
+    private static final String WHATSAPP_STATUS_KEY_PREFIX = "smarttijara:wa:status:";
+    private static final String WHATSAPP_QR_KEY_PREFIX = "smarttijara:wa:qr:";
+    private static final String WHATSAPP_ERROR_KEY_PREFIX = "smarttijara:wa:error:";
     private static final String INSTANCE_PREFIX = "smarttijara-";
     private static final String DEFAULT_ROLE = "SELLER";
+    private static final String PROVISIONING_START_FAILED_MESSAGE = "Failed to start WhatsApp provisioning.";
+    private static final String REGISTRATION_ACCEPTED_MESSAGE =
+            "Registration completed successfully. The QR code will be generated later.";
     private static final String INVALID_CREDENTIALS_MESSAGE = "Invalid email or password.";
 
     private final SellerRepository sellerRepository;
     private final SellerPersistenceService sellerPersistenceService;
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
-    private final EvolutionOnboardingClient evolutionClient;
+    private final WhatsAppProvisioningService whatsAppProvisioningService;
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties rateLimitProperties;
 
@@ -44,44 +49,52 @@ public class AuthService {
         UUID sellerId = UUID.randomUUID();
         String instanceName = INSTANCE_PREFIX + sellerId;
         String name = request.name().trim();
+        String statusKey = WHATSAPP_STATUS_KEY_PREFIX + sellerId;
+        String qrKey = WHATSAPP_QR_KEY_PREFIX + sellerId;
+        String errorKey = WHATSAPP_ERROR_KEY_PREFIX + sellerId;
 
-        // Step 1: persist seller in its own transaction
         Seller seller;
         try {
             seller = sellerPersistenceService.createSeller(sellerId, name, email, request.password());
         } catch (DataIntegrityViolationException uniqueViolation) {
-            // TOCTOU race with existsByEmail check
             throw new SellerAlreadyExistsException(email);
         } catch (DataAccessException dbError) {
             throw new RegistrationFailedException("Registration failed while saving seller.", dbError);
         }
 
-        // Step 2: provision WhatsApp instance (external, slow). Compensate on failure.
-        String qrCode;
-        try {
-            qrCode = evolutionClient.createInstanceAndGetQr(instanceName);
-        } catch (RuntimeException waError) {
-            log.error("WhatsApp provisioning failed sellerId={}, rolling back seller", sellerId, waError);
-            compensateSellerOnly(sellerId, instanceName);
-            throw new RegistrationFailedException("WhatsApp provisioning failed.", waError);
-        }
-
-        // Step 3: persist Redis state. If any of these fail, compensate WA + DB.
         String token;
         try {
             redisTemplate.opsForValue().set(
                     PLAN_KEY_PREFIX + sellerId, "FREE", rateLimitProperties.planCacheTtl());
-            redisTemplate.opsForValue().set(INSTANCE_KEY_PREFIX + sellerId, instanceName);
             redisTemplate.opsForValue().set(SELLER_NAME_KEY_PREFIX + sellerId, name);
+            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.PENDING.name());
+            redisTemplate.delete(List.of(qrKey, errorKey));
 
             token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
-        } catch (RuntimeException postWaError) {
-            log.error("Post-WA provisioning failed sellerId={}, rolling back fully", sellerId, postWaError);
-            compensateFully(sellerId, instanceName);
-            throw new RegistrationFailedException("Failed to complete registration.", postWaError);
+        } catch (RuntimeException registrationStateError) {
+            log.error("Registration setup failed sellerId={}, rolling back seller", sellerId, registrationStateError);
+            compensateRegistrationSetup(sellerId);
+            throw new RegistrationFailedException("Failed to complete registration.", registrationStateError);
         }
 
-        return new AuthDTOs.RegisterResponse(token, seller.getId(), seller.getName(), qrCode);
+        AuthDTOs.WhatsAppProvisioningStatus provisioningStatus = AuthDTOs.WhatsAppProvisioningStatus.PENDING;
+        try {
+            whatsAppProvisioningService.provisionSellerInstance(sellerId, instanceName);
+        } catch (RuntimeException provisioningStartError) {
+            log.error("Could not start WhatsApp provisioning task sellerId={}", sellerId, provisioningStartError);
+            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.FAILED.name());
+            redisTemplate.opsForValue().set(errorKey, PROVISIONING_START_FAILED_MESSAGE);
+            provisioningStatus = AuthDTOs.WhatsAppProvisioningStatus.FAILED;
+        }
+
+        return new AuthDTOs.RegisterResponse(
+                token,
+                seller.getId(),
+                seller.getName(),
+                null,
+                provisioningStatus,
+                REGISTRATION_ACCEPTED_MESSAGE
+        );
     }
 
     public AuthDTOs.AuthResponse login(AuthDTOs.LoginRequest request) {
@@ -97,37 +110,69 @@ public class AuthService {
         return new AuthDTOs.AuthResponse(token, seller.getId(), seller.getName());
     }
 
-    /**
-     * Compensate when WA provisioning failed. We don't know whether the WA instance was actually
-     * created (network error after creation), so we attempt deletion best-effort, then delete the seller.
-     */
-    private void compensateSellerOnly(UUID sellerId, String instanceName) {
-        // Best-effort delete WA instance — may not exist; @Recover in EvolutionOnboardingClient swallows failures
-        try {
-            evolutionClient.deleteInstance(instanceName);
-        } catch (Exception ex) {
-            log.error("Compensation: WA instance deletion failed instance={}", instanceName, ex);
+    public AuthDTOs.WhatsAppOnboardingResponse getWhatsAppOnboarding(UUID sellerId) {
+        String statusValue = redisTemplate.opsForValue().get(WHATSAPP_STATUS_KEY_PREFIX + sellerId);
+        AuthDTOs.WhatsAppProvisioningStatus status = parseWhatsAppStatus(statusValue);
+
+        String qrCodeBase64 = redisTemplate.opsForValue().get(WHATSAPP_QR_KEY_PREFIX + sellerId);
+        if (status == AuthDTOs.WhatsAppProvisioningStatus.READY && !StringUtils.hasText(qrCodeBase64)) {
+            status = AuthDTOs.WhatsAppProvisioningStatus.PROVISIONING;
         }
+
+        String detail = null;
+        if (status == AuthDTOs.WhatsAppProvisioningStatus.FAILED) {
+            detail = redisTemplate.opsForValue().get(WHATSAPP_ERROR_KEY_PREFIX + sellerId);
+        }
+
+        return new AuthDTOs.WhatsAppOnboardingResponse(status, qrCodeBase64, detail);
+    }
+
+    public AuthDTOs.WhatsAppOnboardingResponse retryWhatsAppProvisioning(UUID sellerId) {
+        String statusKey = WHATSAPP_STATUS_KEY_PREFIX + sellerId;
+        redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.PENDING.name());
+        redisTemplate.delete(List.of(
+                WHATSAPP_QR_KEY_PREFIX + sellerId,
+                WHATSAPP_ERROR_KEY_PREFIX + sellerId
+        ));
+
+        try {
+            whatsAppProvisioningService.provisionSellerInstance(sellerId, INSTANCE_PREFIX + sellerId);
+        } catch (RuntimeException provisioningStartError) {
+            log.error("Could not start WhatsApp provisioning retry sellerId={}", sellerId, provisioningStartError);
+            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.FAILED.name());
+            redisTemplate.opsForValue().set(WHATSAPP_ERROR_KEY_PREFIX + sellerId, PROVISIONING_START_FAILED_MESSAGE);
+        }
+
+        return getWhatsAppOnboarding(sellerId);
+    }
+
+    private void compensateRegistrationSetup(UUID sellerId) {
         try {
             sellerPersistenceService.deleteSeller(sellerId);
         } catch (Exception ex) {
             log.error("CRITICAL: compensation failed to delete seller={} — manual cleanup required", sellerId, ex);
         }
-    }
-
-    /**
-     * Full compensation: WA instance + DB row + any partial Redis keys.
-     */
-    private void compensateFully(UUID sellerId, String instanceName) {
-        compensateSellerOnly(sellerId, instanceName);
         try {
             redisTemplate.delete(List.of(
                     PLAN_KEY_PREFIX + sellerId,
-                    INSTANCE_KEY_PREFIX + sellerId,
-                    SELLER_NAME_KEY_PREFIX + sellerId
+                    SELLER_NAME_KEY_PREFIX + sellerId,
+                    WHATSAPP_STATUS_KEY_PREFIX + sellerId,
+                    WHATSAPP_QR_KEY_PREFIX + sellerId,
+                    WHATSAPP_ERROR_KEY_PREFIX + sellerId
             ));
         } catch (Exception ex) {
             log.error("Compensation: Redis cleanup failed sellerId={}", sellerId, ex);
+        }
+    }
+
+    private static AuthDTOs.WhatsAppProvisioningStatus parseWhatsAppStatus(String value) {
+        if (!StringUtils.hasText(value)) {
+            return AuthDTOs.WhatsAppProvisioningStatus.PENDING;
+        }
+        try {
+            return AuthDTOs.WhatsAppProvisioningStatus.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException exception) {
+            return AuthDTOs.WhatsAppProvisioningStatus.PENDING;
         }
     }
 

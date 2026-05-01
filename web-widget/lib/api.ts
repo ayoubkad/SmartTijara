@@ -10,7 +10,17 @@ export interface RegisterResponse {
   token: string;
   sellerId: string;
   name: string;
-  qrCodeBase64: string;
+  qrCodeBase64: string | null;
+  whatsappProvisioningStatus: WhatsAppProvisioningStatus;
+  registrationMessage: string;
+}
+
+export type WhatsAppProvisioningStatus = 'PENDING' | 'PROVISIONING' | 'READY' | 'FAILED';
+
+export interface WhatsAppOnboardingResponse {
+  status: WhatsAppProvisioningStatus;
+  qrCodeBase64: string | null;
+  detail: string | null;
 }
 
 export interface ProblemDetail {
@@ -32,6 +42,12 @@ const api = axios.create({
 
 api.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
+    if (!config.headers.Authorization && typeof window !== 'undefined') {
+      const token = window.localStorage.getItem('token');
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+      }
+    }
     return config;
   },
   (error: AxiosError) => {

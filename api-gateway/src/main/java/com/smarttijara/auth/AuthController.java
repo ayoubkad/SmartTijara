@@ -1,11 +1,15 @@
 package com.smarttijara.auth;
 
+import com.smarttijara.security.AuthenticatedSeller;
 import jakarta.validation.Valid;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -46,5 +50,26 @@ public class AuthController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
                 .body(response);
+    }
+
+    @GetMapping("/whatsapp/onboarding")
+    public AuthDTOs.WhatsAppOnboardingResponse getWhatsAppOnboarding(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+    ) {
+        return authService.getWhatsAppOnboarding(requireSellerId(authenticatedSeller));
+    }
+
+    @PostMapping("/whatsapp/onboarding/retry")
+    public AuthDTOs.WhatsAppOnboardingResponse retryWhatsAppOnboarding(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+    ) {
+        return authService.retryWhatsAppProvisioning(requireSellerId(authenticatedSeller));
+    }
+
+    private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
+        if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
+            throw new IllegalArgumentException("Authenticated seller is required.");
+        }
+        return authenticatedSeller.sellerId();
     }
 }

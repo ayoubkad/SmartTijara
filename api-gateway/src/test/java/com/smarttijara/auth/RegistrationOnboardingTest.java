@@ -1,15 +1,21 @@
 package com.smarttijara.auth;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static io.restassured.RestAssured.given;
+import static io.restassured.http.ContentType.JSON;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.github.tomakehurst.wiremock.client.WireMock;
 import io.restassured.response.Response;
+import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -17,20 +23,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import lombok.extern.slf4j.Slf4j;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-
-import static io.restassured.RestAssured.given;
-import static io.restassured.http.ContentType.JSON;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
@@ -87,7 +89,14 @@ class RegistrationOnboardingTest {
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
-                                {"qrcode":{"base64":"data:image/png;base64,iVBORw0KGgo="}}
+                                {"instance":{"instanceName":"smarttijara-test","status":"created"}}
+                                """)));
+        stubFor(get(WireMock.urlMatching("/instance/connect/.*"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {"code":"2@test-qr-code-payload","count":1}
                                 """)));
     }
 
@@ -99,16 +108,19 @@ class RegistrationOnboardingTest {
             redisTemplate.delete("smarttijara:wa:instance:" + createdSellerId);
             redisTemplate.delete("smarttijara:seller:name:" + createdSellerId);
             redisTemplate.delete("smarttijara:ratelimit:plan:" + createdSellerId);
+            redisTemplate.delete("smarttijara:wa:status:" + createdSellerId);
+            redisTemplate.delete("smarttijara:wa:qr:" + createdSellerId);
+            redisTemplate.delete("smarttijara:wa:error:" + createdSellerId);
             createdSellerId = null;
         }
     }
 
     @Test
-    @DisplayName("POST /api/auth/register returns 201 and persists onboarding cache keys in Redis")
-    void registerCreatesSellerTokenAndRedisOnboardingState() {
+    @DisplayName("POST /api/auth/register commits seller immediately and onboarding is completed asynchronously")
+    void registerCommitsSellerThenCompletesOnboardingAsync() {
         String name = "QA Seller";
         String email = "register-" + UUID.randomUUID() + "@test.com";
-        Response response = given()
+        Response registerResponse = given()
                 .baseUri("http://localhost")
                 .port(port)
                 .contentType(JSON)
@@ -120,36 +132,53 @@ class RegistrationOnboardingTest {
                 .when()
                 .post("/api/auth/register");
 
-        assertThat(response.getStatusCode()).isEqualTo(201);
+        assertThat(registerResponse.getStatusCode()).isEqualTo(201);
 
-        String token = response.jsonPath().getString("token");
-        String sellerId = response.jsonPath().getString("sellerId");
-        String qrCodeBase64 = response.jsonPath().getString("qrCodeBase64");
+        String token = registerResponse.jsonPath().getString("token");
+        String sellerId = registerResponse.jsonPath().getString("sellerId");
+        String qrCodeBase64 = registerResponse.jsonPath().getString("qrCodeBase64");
+        String provisioningStatus = registerResponse.jsonPath().getString("whatsappProvisioningStatus");
+        String registrationMessage = registerResponse.jsonPath().getString("registrationMessage");
 
         assertThat(token).isNotBlank();
         assertThat(token).matches("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$");
         assertThat(sellerId).isNotBlank();
         assertThat(UUID.fromString(sellerId)).isNotNull();
-        assertThat(qrCodeBase64).startsWith("data:image/png;base64,");
+        assertThat(qrCodeBase64).isNull();
+        assertThat(provisioningStatus).isEqualTo("PENDING");
+        assertThat(registrationMessage)
+                .isEqualTo("Registration completed successfully. The QR code will be generated later.");
 
         createdSellerId = UUID.fromString(sellerId);
-        assertThat(redisTemplate.hasKey("smarttijara:wa:instance:" + sellerId)).isTrue();
         assertThat(redisTemplate.opsForValue().get("smarttijara:seller:name:" + sellerId)).isEqualTo(name);
         assertThat(redisTemplate.opsForValue().get("smarttijara:ratelimit:plan:" + sellerId)).isEqualTo("FREE");
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(redisTemplate.hasKey("smarttijara:wa:instance:" + sellerId)).isTrue());
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            Response onboardingResponse = given()
+                    .baseUri("http://localhost")
+                    .port(port)
+                    .header("Authorization", "Bearer " + token)
+                    .when()
+                    .get("/api/auth/whatsapp/onboarding");
+
+            assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("READY");
+            assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("iVBORw0KGgo");
+        });
     }
 
     @Test
-    @DisplayName("POST /api/auth/register rolls back seller and WA instance if Evolution API fails")
-    void registerRollsBackSellerAndWaIfEvolutionFails() {
+    @DisplayName("POST /api/auth/register does not roll back seller when Evolution provisioning fails")
+    void registerDoesNotRollbackSellerWhenProvisioningFails() {
         WireMock.reset();
         stubFor(post(urlEqualTo("/instance/create"))
                 .willReturn(aResponse().withStatus(500)));
-        // stub delete to succeed during compensation
-        stubFor(WireMock.delete(WireMock.urlMatching("/instance/delete/.*"))
-                .willReturn(aResponse().withStatus(200)));
 
         String email = "wa-fail-" + UUID.randomUUID() + "@test.com";
-        Response response = given()
+        Response registerResponse = given()
                 .baseUri("http://localhost")
                 .port(port)
                 .contentType(JSON)
@@ -161,56 +190,109 @@ class RegistrationOnboardingTest {
                 .when()
                 .post("/api/auth/register");
 
-        assertThat(response.getStatusCode()).isEqualTo(500); // RegistrationFailedException -> 500 Internal Server Error
+        assertThat(registerResponse.getStatusCode()).isEqualTo(201);
+        String token = registerResponse.jsonPath().getString("token");
+        String sellerId = registerResponse.jsonPath().getString("sellerId");
+        createdSellerId = UUID.fromString(sellerId);
 
-        // Verify seller is deleted
         Integer count = jdbcTemplate.queryForObject("SELECT count(*) FROM sellers WHERE email = ?", Integer.class, email);
-        assertThat(count).isEqualTo(0);
+        assertThat(count).isEqualTo(1);
 
-        // Verify delete WA instance was called
-        WireMock.verify(1, WireMock.deleteRequestedFor(WireMock.urlMatching("/instance/delete/.*")));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            Response onboardingResponse = given()
+                    .baseUri("http://localhost")
+                    .port(port)
+                    .header("Authorization", "Bearer " + token)
+                    .when()
+                    .get("/api/auth/whatsapp/onboarding");
+
+            assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("FAILED");
+            assertThat(onboardingResponse.jsonPath().getString("detail")).isNotBlank();
+        });
+
+        WireMock.verify(0, WireMock.deleteRequestedFor(WireMock.urlMatching("/instance/delete/.*")));
     }
 
-    @org.springframework.boot.test.mock.mockito.SpyBean
-    private com.smarttijara.security.JwtUtils jwtUtils;
-
     @Test
-    @DisplayName("POST /api/auth/register rolls back fully if post-WA step fails")
-    void registerRollsBackFullyIfPostWaFails() {
-        // Setup successful WA creation
+    @DisplayName("POST /api/auth/whatsapp/onboarding/retry reuses existing instance and completes onboarding")
+    void retryOnboardingReusesExistingInstance() {
+        WireMock.reset();
         stubFor(post(urlEqualTo("/instance/create"))
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
-                        .withBody("{\"qrcode\":{\"base64\":\"data:image/png;base64,iVBORw0KGgo=\"}}")));
-        
-        stubFor(WireMock.delete(WireMock.urlMatching("/instance/delete/.*"))
-                .willReturn(aResponse().withStatus(200)));
+                        .withBody("""
+                                {"instance":{"instanceName":"smarttijara-test","status":"created"}}
+                                """)));
+        stubFor(get(WireMock.urlMatching("/instance/connect/.*"))
+                .willReturn(aResponse()
+                        .withStatus(502)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {"message":"gateway timeout"}
+                                """)));
 
-        // Mock JwtUtils to throw exception (simulating post-WA failure)
-        org.mockito.Mockito.doThrow(new RuntimeException("Simulated post-WA failure"))
-                .when(jwtUtils).generateToken(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
-
-        String email = "post-wa-fail-" + UUID.randomUUID() + "@test.com";
-        Response response = given()
+        String email = "retry-wa-" + UUID.randomUUID() + "@test.com";
+        Response registerResponse = given()
                 .baseUri("http://localhost")
                 .port(port)
                 .contentType(JSON)
                 .body(Map.of(
                         "email", email,
-                        "name", "Post Fail Seller",
+                        "name", "Retry Seller",
                         "password", "password123"
                 ))
                 .when()
                 .post("/api/auth/register");
 
-        assertThat(response.getStatusCode()).isEqualTo(500); // Or whatever RegistrationFailedException maps to
+        assertThat(registerResponse.getStatusCode()).isEqualTo(201);
+        String token = registerResponse.jsonPath().getString("token");
+        String sellerId = registerResponse.jsonPath().getString("sellerId");
+        createdSellerId = UUID.fromString(sellerId);
 
-        // Verify seller is deleted
-        Integer count = jdbcTemplate.queryForObject("SELECT count(*) FROM sellers WHERE email = ?", Integer.class, email);
-        assertThat(count).isEqualTo(0);
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            Response onboardingResponse = given()
+                    .baseUri("http://localhost")
+                    .port(port)
+                    .header("Authorization", "Bearer " + token)
+                    .when()
+                    .get("/api/auth/whatsapp/onboarding");
 
-        // Verify delete WA instance was called
-        WireMock.verify(1, WireMock.deleteRequestedFor(WireMock.urlMatching("/instance/delete/.*")));
+            assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("FAILED");
+        });
+
+        stubFor(get(WireMock.urlMatching("/instance/connect/.*"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {"code":"2@test-qr-code-payload","count":1}
+                                """)));
+
+        Response retryResponse = given()
+                .baseUri("http://localhost")
+                .port(port)
+                .header("Authorization", "Bearer " + token)
+                .when()
+                .post("/api/auth/whatsapp/onboarding/retry");
+
+        assertThat(retryResponse.getStatusCode()).isEqualTo(200);
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            Response onboardingResponse = given()
+                    .baseUri("http://localhost")
+                    .port(port)
+                    .header("Authorization", "Bearer " + token)
+                    .when()
+                    .get("/api/auth/whatsapp/onboarding");
+
+            assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("READY");
+            assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("iVBORw0KGgo");
+        });
+
+        WireMock.verify(1, WireMock.postRequestedFor(urlEqualTo("/instance/create")));
     }
 }

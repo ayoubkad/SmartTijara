@@ -95,17 +95,26 @@ export default function RegisterPage() {
           
           <p className="text-slate-600 leading-relaxed text-lg">
             Welcome aboard, <span className="font-semibold text-slate-900">{successData.name}</span>. 
-            Scan this QR code with your WhatsApp to activate your SmartTijara AI assistant.
+            {successData.qrCodeBase64
+              ? ' Scan this QR code with your WhatsApp to activate your SmartTijara AI assistant.'
+              : ` ${successData.registrationMessage}`}
           </p>
           
           <div className="flex justify-center py-6">
             <div className="relative p-4 bg-white rounded-2xl shadow-sm border border-slate-100 group hover:shadow-md transition-shadow duration-300">
               <div className="absolute -inset-0.5 bg-gradient-to-r from-brand-400 to-emerald-400 rounded-2xl blur opacity-30 group-hover:opacity-60 transition duration-1000 group-hover:duration-200"></div>
-              <img 
-                src={`data:image/png;base64,${successData.qrCodeBase64}`} 
-                alt="WhatsApp QR Code" 
-                className="relative w-64 h-64 object-contain rounded-xl bg-white"
-              />
+              {successData.qrCodeBase64 ? (
+                <img
+                  src={`data:image/png;base64,${successData.qrCodeBase64}`}
+                  alt="WhatsApp QR Code"
+                  className="relative w-64 h-64 object-contain rounded-xl bg-white"
+                />
+              ) : (
+                <div className="relative w-64 h-64 rounded-xl bg-white flex flex-col items-center justify-center gap-3 text-slate-600">
+                  <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
+                  <p className="text-sm font-medium">Generating your QR code…</p>
+                </div>
+              )}
             </div>
           </div>
           
