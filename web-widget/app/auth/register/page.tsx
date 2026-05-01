@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
-import api, { RegisterRequest, RegisterResponse, ProblemDetail } from '@/lib/api';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import api, { RegisterRequest, RegisterResponse, ProblemDetail, WhatsAppOnboardingResponse } from '@/lib/api';
 import { AxiosError } from 'axios';
 import { Loader2, AlertCircle, CheckCircle2, Store, Mail, Lock, User, ArrowRight } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const QR_POLL_INTERVAL_MS = 2000;
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -75,6 +76,59 @@ export default function RegisterPage() {
   const handleContinueToDashboard = useCallback(() => {
     router.push('/dashboard/products');
   }, [router]);
+
+  useEffect(() => {
+    if (
+      !successData ||
+      successData.qrCodeBase64 ||
+      successData.whatsappProvisioningStatus === 'READY' ||
+      successData.whatsappProvisioningStatus === 'FAILED'
+    ) {
+      return;
+    }
+
+    let isMounted = true;
+
+    const fetchOnboardingStatus = async () => {
+      try {
+        const response = await api.get<WhatsAppOnboardingResponse>('/api/auth/whatsapp/onboarding');
+        if (!isMounted) {
+          return;
+        }
+
+        const onboarding = response.data;
+        setSuccessData((current) => {
+          if (!current) {
+            return current;
+          }
+
+          return {
+            ...current,
+            qrCodeBase64: onboarding.qrCodeBase64,
+            whatsappProvisioningStatus: onboarding.status,
+            registrationMessage:
+              onboarding.status === 'FAILED'
+                ? onboarding.detail ?? 'WhatsApp QR code generation failed.'
+                : current.registrationMessage,
+          };
+        });
+      } catch {
+        // Keep the success screen alive; the next poll can still recover.
+      }
+    };
+
+    void fetchOnboardingStatus();
+    const intervalId = window.setInterval(fetchOnboardingStatus, QR_POLL_INTERVAL_MS);
+
+    return () => {
+      isMounted = false;
+      window.clearInterval(intervalId);
+    };
+  }, [
+    successData?.qrCodeBase64,
+    successData?.sellerId,
+    successData?.whatsappProvisioningStatus,
+  ]);
 
   if (successData) {
     return (

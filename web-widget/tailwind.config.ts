@@ -59,7 +59,7 @@ const config: Config = {
     function ({ addUtilities, theme }: { addUtilities: any; theme: any }) {
       const delays = theme('animationDelay') ?? {};
       const utilities = Object.entries(delays).reduce((acc, [key, value]) => {
-        acc[`.animation-delay-${key}`] = { 'animation-delay': value };
+        acc[`.animation-delay-${key}`] = { 'animation-delay': String(value) };
         return acc;
       }, {} as Record<string, Record<string, string>>);
       addUtilities(utilities);
