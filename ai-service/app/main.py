@@ -6,6 +6,19 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Optional
 
 import httpx
+
+import sys
+# Suppress onnxruntime cpu vendor warning (Apple Silicon / ARM64)
+_old_stderr = os.dup(2)
+_devnull = os.open(os.devnull, os.O_WRONLY)
+os.dup2(_devnull, 2)
+try:
+    import onnxruntime
+finally:
+    os.dup2(_old_stderr, 2)
+    os.close(_devnull)
+    os.close(_old_stderr)
+
 import chromadb
 import redis.asyncio as aioredis
 from chromadb.api import ClientAPI

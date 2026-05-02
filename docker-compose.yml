@@ -65,6 +65,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
       CHROMA_HOST: chromadb
       CHROMA_PORT: 8000
       CHROMA_TOKEN: ${CHROMA_TOKEN}

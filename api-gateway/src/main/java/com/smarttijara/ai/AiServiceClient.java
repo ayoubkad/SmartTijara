@@ -2,14 +2,12 @@ package com.smarttijara.ai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Recover;
 import org.springframework.retry.annotation.Retryable;
@@ -34,21 +32,19 @@ public class AiServiceClient {
     private final AiServiceRecoveryHandler recoveryHandler;
 
     public AiServiceClient(AiServiceProperties properties,
+                           RestClient.Builder restClientBuilder,
                            ObjectMapper objectMapper,
                            AiServiceRecoveryHandler recoveryHandler) {
         this.objectMapper = objectMapper;
         this.recoveryHandler = recoveryHandler;
 
-        HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(properties.connectTimeout())
-                .build();
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout((int) properties.connectTimeout().toMillis());
+        factory.setReadTimeout((int) properties.readTimeout().toMillis());
 
-        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(properties.readTimeout());
-
-        this.restClient = RestClient.builder()
+        this.restClient = restClientBuilder
                 .baseUrl(properties.baseUrl())
-                .requestFactory(requestFactory)
+                .requestFactory(factory)
                 .build();
     }
 
@@ -128,6 +124,18 @@ public class AiServiceClient {
     public AiModels.ChatResponse recoverChat(
             ResourceAccessException ex, AiModels.ChatRequest request) {
         return recoveryHandler.recoverChat(ex, request);
+    }
+
+    @Recover
+    public AiModels.IngestResponse recoverIngest(
+            AiServiceException ex, AiModels.IngestRequest request) {
+        throw ex;
+    }
+
+    @Recover
+    public AiModels.ChatResponse recoverChat(
+            AiServiceException ex, AiModels.ChatRequest request) {
+        throw ex;
     }
 
     private AiServiceException toAiServiceException(ClientHttpResponse response) throws IOException {
