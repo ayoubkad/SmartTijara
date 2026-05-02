@@ -55,6 +55,9 @@ public class Product {
     @Column(name = "stock_quantity", nullable = false)
     private Integer stockQuantity;
 
+    @Column(name = "cover_image_url")
+    private String coverImageUrl;
+
     public enum AiIngestionStatus {
         PENDING, SUCCESS, FAILED
     }

@@ -29,6 +29,7 @@ public final class ProductDTOs {
             BigDecimal price,
             String category,
             Integer stockQuantity,
+            String coverImageUrl,
             Instant createdAt,
             Instant updatedAt
     ) {
@@ -41,6 +42,7 @@ public final class ProductDTOs {
                     product.getPrice(),
                     product.getCategory(),
                     product.getStockQuantity(),
+                    product.getCoverImageUrl(),
                     product.getCreatedAt(),
                     product.getUpdatedAt()
             );

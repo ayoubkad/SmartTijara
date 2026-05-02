@@ -11,6 +11,7 @@ interface Product {
   name: string;
   price: number;
   stockQuantity: number;
+  coverImageUrl?: string;
 }
 
 interface PageResponse<T> {
@@ -23,10 +24,83 @@ export default function ProductsPage() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [formData, setFormData] = useState({
+    name: '',
+    description: '',
+    price: '',
+    category: 'General', // Default category
+    stockQuantity: '',
+  });
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
 
   const handleLogout = () => {
     localStorage.removeItem('token');
     router.replace('/auth/login');
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const { name, value } = e.target;
+    setFormData((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      setSelectedImage(e.target.files[0]);
+    }
+  };
+
+  const handleSubmit = async () => {
+    try {
+      setIsSubmitting(true);
+      setError(null);
+
+      const data = new FormData();
+      data.append(
+        'product',
+        new Blob(
+          [
+            JSON.stringify({
+              name: formData.name,
+              description: formData.description,
+              price: parseFloat(formData.price),
+              category: formData.category,
+              stockQuantity: parseInt(formData.stockQuantity, 10),
+            }),
+          ],
+          { type: 'application/json' }
+        )
+      );
+
+      if (selectedImage) {
+        data.append('image', selectedImage);
+      }
+
+      await api.post('/api/products', data, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+        },
+      });
+
+      // Refresh list
+      const response = await api.get<PageResponse<Product>>('/api/products');
+      setProducts(response.data.content);
+      
+      setIsModalOpen(false);
+      setFormData({
+        name: '',
+        description: '',
+        price: '',
+        category: 'General',
+        stockQuantity: '',
+      });
+      setSelectedImage(null);
+    } catch (err) {
+      const axiosError = err as AxiosError<{ detail: string }>;
+      setError(axiosError.response?.data?.detail || 'Failed to save product. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   useEffect(() => {
@@ -184,9 +258,13 @@ export default function ProductsPage() {
                     <tr key={product.id} className="hover:bg-brand-50/30 transition-colors group">
                       <td className="px-6 py-4">
                         <div className="flex items-center">
-                          <div className="h-10 w-10 rounded-xl bg-slate-100 flex items-center justify-center border border-slate-200">
-                            <Package className="h-5 w-5 text-slate-400" />
-                          </div>
+                          {product.coverImageUrl ? (
+                            <img src={product.coverImageUrl} alt={product.name} className="h-10 w-10 rounded-xl object-cover border border-slate-200" />
+                          ) : (
+                            <div className="h-10 w-10 rounded-xl bg-slate-100 flex items-center justify-center border border-slate-200">
+                              <Package className="h-5 w-5 text-slate-400" />
+                            </div>
+                          )}
                           <div className="ml-4">
                             <div className="text-sm font-bold text-slate-900">{product.name}</div>
                             <div className="text-xs text-slate-500">ID: {product.id}</div>
@@ -234,16 +312,20 @@ export default function ProductsPage() {
 
             <div className="px-6 py-5 space-y-4">
               <label className="block border-2 border-dashed border-slate-200 rounded-xl p-6 text-center hover:border-teal-500/60 transition-colors cursor-pointer bg-slate-50/60">
-                <input type="file" className="hidden" accept="image/*" />
+                <input type="file" className="hidden" accept="image/*" onChange={handleImageChange} />
                 <UploadCloud className="h-8 w-8 text-slate-400 mx-auto mb-2" />
                 <p className="text-sm font-medium text-slate-700">Upload Product Image</p>
                 <p className="text-xs text-slate-500 mt-1">PNG, JPG up to 5MB</p>
+                {selectedImage && <p className="text-sm text-teal-600 mt-2 font-medium">{selectedImage.name}</p>}
               </label>
 
               <div>
                 <label className="block text-sm font-semibold text-slate-700 mb-2">Product Name</label>
                 <input
                   type="text"
+                  name="name"
+                  value={formData.name}
+                  onChange={handleInputChange}
                   placeholder="e.g. Handmade Leather Bag"
                   className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 transition-all"
                 />
@@ -252,6 +334,9 @@ export default function ProductsPage() {
               <div>
                 <label className="block text-sm font-semibold text-slate-700 mb-2">Description</label>
                 <textarea
+                  name="description"
+                  value={formData.description}
+                  onChange={handleInputChange}
                   rows={4}
                   placeholder="Write a short product description..."
                   className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 transition-all resize-none"
@@ -263,6 +348,9 @@ export default function ProductsPage() {
                   <label className="block text-sm font-semibold text-slate-700 mb-2">Price (MAD)</label>
                   <input
                     type="number"
+                    name="price"
+                    value={formData.price}
+                    onChange={handleInputChange}
                     min="0"
                     step="0.01"
                     placeholder="0.00"
@@ -273,6 +361,9 @@ export default function ProductsPage() {
                   <label className="block text-sm font-semibold text-slate-700 mb-2">Stock Quantity</label>
                   <input
                     type="number"
+                    name="stockQuantity"
+                    value={formData.stockQuantity}
+                    onChange={handleInputChange}
                     min="0"
                     step="1"
                     placeholder="0"
@@ -285,14 +376,24 @@ export default function ProductsPage() {
             <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-3">
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-100 transition-colors"
+                disabled={isSubmitting}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-100 transition-colors disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
-                className="px-4 py-2 rounded-xl text-white text-sm font-semibold bg-[#0D9488] hover:bg-[#0B7E74] transition-colors"
+                onClick={handleSubmit}
+                disabled={isSubmitting}
+                className="px-4 py-2 rounded-xl text-white text-sm font-semibold bg-[#0D9488] hover:bg-[#0B7E74] transition-colors disabled:opacity-50 flex items-center"
               >
-                Save Product
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  'Save Product'
+                )}
               </button>
             </div>
           </div>

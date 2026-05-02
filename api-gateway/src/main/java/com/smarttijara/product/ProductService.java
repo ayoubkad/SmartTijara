@@ -1,5 +1,6 @@
 package com.smarttijara.product;
 
+import com.smarttijara.storage.ImageStorageService;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -7,6 +8,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @RequiredArgsConstructor
@@ -14,9 +16,10 @@ public class ProductService {
 
     private final ProductRepository productRepository;
     private final ApplicationEventPublisher eventPublisher;
+    private final ImageStorageService imageStorageService;
 
     @Transactional
-    public ProductDTOs.ProductResponse createProduct(UUID sellerId, ProductDTOs.CreateProductRequest request) {
+    public ProductDTOs.ProductResponse createProduct(UUID sellerId, ProductDTOs.CreateProductRequest request, MultipartFile image) {
         Product product = new Product();
         product.setSellerId(sellerId);
         product.setName(request.name());
@@ -24,6 +27,11 @@ public class ProductService {
         product.setPrice(request.price());
         product.setCategory(request.category());
         product.setStockQuantity(request.stockQuantity());
+
+        if (image != null && !image.isEmpty()) {
+            String imageUrl = imageStorageService.uploadImage(image);
+            product.setCoverImageUrl(imageUrl);
+        }
 
         Product savedProduct = productRepository.save(product);
         eventPublisher.publishEvent(ProductCreatedEvent.fromEntity(savedProduct));
