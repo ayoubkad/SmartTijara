@@ -73,7 +73,7 @@ services:
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
-      MLX_SERVER_URL: ${MLX_SERVER_URL}
+      LLM_SERVER_URL: ${LLM_SERVER_URL:-http://host.docker.internal:8081/v1/chat/completions}
     ports:
       - "127.0.0.1:8001:8001"
     networks:

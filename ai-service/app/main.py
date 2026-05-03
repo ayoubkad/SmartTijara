@@ -82,7 +82,7 @@ def _build_chroma_client() -> ClientAPI:
 chroma_client = _build_chroma_client()
 collection = chroma_client.get_or_create_collection(name="smart_tijara_products")
 
-MLX_URL = os.getenv("MLX_SERVER_URL", "http://127.0.0.1:8081/v1/chat/completions")
+LLM_URL = os.getenv("LLM_SERVER_URL", os.getenv("MLX_SERVER_URL", "http://vllm-server:8000/v1/chat/completions"))
 
 # ─────────────────────────────────────────────
 # 4. SESSION STORE (Redis-backed)
@@ -257,7 +257,7 @@ async def chat_with_agent(req: ChatRequest):
     messages.extend(history)
     messages.append({"role": "user", "content": req.message})
 
-    # 6. استدعاء LLaMA عبر MLX
+    # 6. استدعاء LLaMA
     payload = {
         "messages": messages,
         "temperature": 0.1,
@@ -266,7 +266,7 @@ async def chat_with_agent(req: ChatRequest):
 
     async with httpx.AsyncClient() as client:
         try:
-            response = await client.post(MLX_URL, json=payload, timeout=30.0)
+            response = await client.post(LLM_URL, json=payload, timeout=30.0)
             response.raise_for_status()
 
             reply = response.json()["choices"][0]["message"]["content"]
@@ -289,7 +289,7 @@ async def chat_with_agent(req: ChatRequest):
         except httpx.TimeoutException:
             raise HTTPException(status_code=504, detail="LLM timeout — حاول مجدداً")
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"MLX Error: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"LLM Error: {str(e)}")
 
 
 @app.delete("/chat/session/{seller_id}/{user_id}")
@@ -328,11 +328,11 @@ async def health():
     except Exception as e:
         checks["chromadb"] = {"status": "error", "detail": str(e)}
 
-    # MLX / LLaMA
+    # vLLM / LLaMA
     try:
         async with httpx.AsyncClient() as client:
             r = await client.get(
-                MLX_URL.replace("/v1/chat/completions", "/health"),
+                LLM_URL.replace("/v1/chat/completions", "/health"),
                 timeout=2.0
             )
             checks["llm"] = {"status": "ok" if r.status_code == 200 else "degraded"}

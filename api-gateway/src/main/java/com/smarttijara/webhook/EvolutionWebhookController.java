@@ -46,6 +46,7 @@ public class EvolutionWebhookController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
+        log.info("📩 Webhook received for seller [{}]. Event: {}", sellerId, payload != null ? payload.event() : null);
         messageProcessingService.processIncomingMessage(sellerId, payload);
         return ResponseEntity.ok().build();
     }
