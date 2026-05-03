@@ -161,7 +161,8 @@ async def ingest_product(doc: DocumentIn):
         doc_id = f"{doc.seller_id}_{doc.product_id}"
 
         # upsert بدل add → يتجنب خطأ الـ duplicate
-        collection.upsert(
+        await asyncio.to_thread(
+            collection.upsert,
             ids=[doc_id],
             embeddings=[embedding],
             documents=[doc.content],
@@ -178,7 +179,8 @@ async def search_products(search: SearchQuery):
     try:
         query_vector = await get_embedding_async(search.query, prefix="query")
 
-        results = collection.query(
+        results = await asyncio.to_thread(
+            collection.query,
             query_embeddings=[query_vector],
             n_results=search.limit,
             where={"seller_id": search.seller_id}   # عزل إجباري
@@ -303,8 +305,8 @@ async def clear_session(seller_id: str, user_id: str):
 async def debug_chroma():
     """Debug endpoint to inspect ChromaDB contents."""
     try:
-        count = collection.count()
-        sample = collection.peek(limit=3)
+        count = await asyncio.to_thread(collection.count)
+        sample = await asyncio.to_thread(collection.peek, limit=3)
         return {
             "status": "success",
             "total_products": count,
@@ -323,7 +325,7 @@ async def health():
 
     # ChromaDB
     try:
-        count = collection.count()
+        count = await asyncio.to_thread(collection.count)
         checks["chromadb"] = {"status": "ok", "total_products": count}
     except Exception as e:
         checks["chromadb"] = {"status": "error", "detail": str(e)}
