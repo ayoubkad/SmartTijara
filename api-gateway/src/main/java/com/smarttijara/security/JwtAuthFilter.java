@@ -55,6 +55,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path != null && path.startsWith("/api/chat/webhook/")) {
+            return true;
+        }
         return publicRouteMatcher.matches(request);
     }
 

@@ -21,6 +21,7 @@ public class WhatsAppProvisioningService {
     private static final String WHATSAPP_ERROR_KEY_PREFIX = "smarttijara:wa:error:";
 
     private final EvolutionOnboardingClient evolutionOnboardingClient;
+    private final EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer;
     private final StringRedisTemplate redisTemplate;
 
     @Async
@@ -57,6 +58,8 @@ public class WhatsAppProvisioningService {
             }
             redisTemplate.opsForValue().set(INSTANCE_KEY_PREFIX + sellerId, instanceName);
         }
+
+        evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhook(instanceName, sellerId);
 
         if (StringUtils.hasText(immediateQrCode)) {
             return immediateQrCode;

@@ -73,6 +73,7 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(tenantCorsConfigurationSource))
                 .authorizeHttpRequests(authz -> authz
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/chat/webhook/**").permitAll()
                         .requestMatchers(publicRouteMatcher.asArray()).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(requestLoggingFilter, UsernamePasswordAuthenticationFilter.class)

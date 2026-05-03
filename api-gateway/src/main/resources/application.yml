@@ -109,6 +109,9 @@ smarttijara:
     webhook-secret: ${EVOLUTION_WEBHOOK_SECRET}
     connect-timeout: 3s
     read-timeout: 10s
+    webhook-gateway:
+      auto-register-on-instance-provision: ${SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK:true}
+      public-base-url: ${SMARTTIJARA_GATEWAY_WEBHOOK_URL:http://api-gateway:8080}
 
 cloudinary:
   cloud-name: ${CLOUDINARY_CLOUD_NAME}

@@ -4,7 +4,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Optional
-
+from fastapi import HTTPException
 import httpx
 
 import sys
@@ -297,6 +297,23 @@ async def clear_session(seller_id: str, user_id: str):
     """مسح جلسة محادثة (مثلاً عند بدء محادثة جديدة)"""
     await session_store.clear(f"{seller_id}:{user_id}")
     return {"status": "cleared"}
+
+
+@app.get("/debug/chroma")
+async def debug_chroma():
+    """Debug endpoint to inspect ChromaDB contents."""
+    try:
+        count = collection.count()
+        sample = collection.peek(limit=3)
+        return {
+            "status": "success",
+            "total_products": count,
+            "ids": sample.get("ids", []),
+            "documents": sample.get("documents", []),
+            "metadatas": sample.get("metadatas", [])
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/health")

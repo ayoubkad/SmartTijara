@@ -6,12 +6,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static io.restassured.RestAssured.given;
-import static io.restassured.http.ContentType.JSON;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.ai.AiModels;
 import com.smarttijara.ai.AiServiceRecoveryHandler;
 import com.smarttijara.security.JwtUtils;
+import io.restassured.builder.MultiPartSpecBuilder;
+import io.restassured.http.ContentType;
 import io.restassured.response.Response;
+import java.nio.charset.StandardCharsets;
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Set;
@@ -82,6 +86,9 @@ class AiIngestionResilienceTest {
     private JwtUtils jwtUtils;
 
     @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
     private DataSource dataSource;
 
     @LocalServerPort
@@ -120,19 +127,24 @@ class AiIngestionResilienceTest {
 
     @Test
     @DisplayName("POST /api/products persists product and triggers one ingest recovery when AI is down")
-    void productIsPersistedEvenWhenAiServiceIsCompletelyDown() {
+    void productIsPersistedEvenWhenAiServiceIsCompletelyDown() throws JsonProcessingException {
+        Map<String, Object> productJson = Map.of(
+                "name", "AI Product " + UUID.randomUUID(),
+                "description", "AI resilience test product",
+                "price", new BigDecimal("99.99"),
+                "category", "Electronics",
+                "stockQuantity", 10);
+
         Response response = given()
                 .baseUri("http://localhost")
                 .port(port)
-                .contentType(JSON)
                 .header("Authorization", "Bearer " + token)
-                .body(Map.of(
-                        "name", "AI Product " + UUID.randomUUID(),
-                        "description", "AI resilience test product",
-                        "price", new BigDecimal("99.99"),
-                        "category", "Electronics",
-                        "stockQuantity", 10
-                ))
+                .contentType(ContentType.MULTIPART)
+                .multiPart(new MultiPartSpecBuilder(objectMapper.writeValueAsBytes(productJson))
+                        .controlName("product")
+                        .mimeType(ContentType.JSON.toString())
+                        .charset(StandardCharsets.UTF_8)
+                        .build())
                 .when()
                 .post("/api/products");
 

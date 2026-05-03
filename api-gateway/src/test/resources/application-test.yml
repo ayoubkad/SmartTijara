@@ -23,10 +23,18 @@ smarttijara:
     webhook-secret: smarttijara-test-webhook-secret-32-bytes
     connect-timeout: 2s
     read-timeout: 5s
+    webhook-gateway:
+      auto-register-on-instance-provision: false
+      public-base-url: http://127.0.0.1:8080
   ai-service:
     base-url: http://localhost:19999
     connect-timeout: 1s
     read-timeout: 2s
+
+cloudinary:
+  cloud-name: test-cloudinary-cloud-name
+  api-key: test-cloudinary-api-key
+  api-secret: test-cloudinary-api-secret
 
 management:
   endpoints:
