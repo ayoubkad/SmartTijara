@@ -27,6 +27,7 @@ public class EvolutionWebhookController {
     public ResponseEntity<Void> receiveWebhook(@PathVariable UUID sellerId,
                                                @RequestBody EvolutionWebhookPayload payload,
                                                HttpServletRequest request) {
+        log.info("Received Evolution webhook payload sellerId={} event={}", sellerId, payload != null ? payload.event() : null);
         if (!webhookCredentialValidator.validate(request, payload)) {
             if (log.isDebugEnabled()) {
                 log.debug(

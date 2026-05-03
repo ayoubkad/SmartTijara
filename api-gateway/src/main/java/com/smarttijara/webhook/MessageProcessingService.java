@@ -31,7 +31,7 @@ public class MessageProcessingService {
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
         MDC.put("sellerId", sellerId.toString());
         try {
-            if (payload == null || !"messages.upsert".equals(payload.event())) {
+            if (payload == null || !"messages.upsert".equalsIgnoreCase(payload.event())) {
                 String event = payload == null ? null : payload.event();
                 log.debug("Ignoring unsupported webhook event sellerId={} event={}", sellerId, event);
                 return;
@@ -47,7 +47,13 @@ public class MessageProcessingService {
                     continue;
                 }
 
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.debug("Ignoring webhook message with status sellerId={} status={}", sellerId, webhookMessage.status());
+                    continue;
+                }
+
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
+                    log.debug("Ignoring webhook message fromMe=true sellerId={}", sellerId);
                     continue;
                 }
 
@@ -109,10 +115,12 @@ public class MessageProcessingService {
                                 messageText,
                                 resolveStoreName(sellerId)
                         );
+
+                        log.info("Sending request to FastAPI (RAG Agent) sellerId={} senderPhone={}", sellerId, senderPhone);
                         AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
 
                         log.info(
-                                "ai_chat_reply sellerId={} senderPhone={} agentReply={}",
+                                "Received response from FastAPI (RAG Agent) sellerId={} senderPhone={} agentReply={}",
                                 sellerId,
                                 senderPhone,
                                 chatResponse == null ? null : chatResponse.agentReply()
@@ -125,7 +133,9 @@ public class MessageProcessingService {
                         }
 
                         try {
+                            log.info("Sending reply to Evolution API sellerId={} remoteJid={}", sellerId, remoteJid);
                             evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
+                            log.info("Successfully sent reply to Evolution API sellerId={} remoteJid={}", sellerId, remoteJid);
                         } catch (RuntimeException exception) {
                             log.error(
                                     "Failed sending whatsapp reply sellerId={} senderPhone={} remoteJid={}",

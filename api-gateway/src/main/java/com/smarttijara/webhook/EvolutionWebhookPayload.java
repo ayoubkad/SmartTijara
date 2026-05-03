@@ -25,7 +25,8 @@ public record EvolutionWebhookPayload(
     public record WebhookMessage(
             MessageKey key,
             String pushName,
-            MessageContent message
+            MessageContent message,
+            String status
     ) {
     }
 
