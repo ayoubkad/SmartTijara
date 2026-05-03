@@ -1,6 +1,7 @@
 import os
 import asyncio
 import json
+import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Optional
@@ -87,6 +88,11 @@ MLX_URL = os.getenv("MLX_SERVER_URL", "http://127.0.0.1:8081/v1/chat/completions
 # ─────────────────────────────────────────────
 # 4. SESSION STORE (Redis-backed)
 # ─────────────────────────────────────────────
+def get_secure_session_key(seller_id: str, user_id: str) -> str:
+    """توليد مفتاح جلسة آمن باستخدام SHA-256 لمنع التلاعب بالمفاتيح أو التصادم."""
+    combined = f"{seller_id}||{user_id}".encode()
+    return hashlib.sha256(combined).hexdigest()
+
 class RedisSessionStore:
     def __init__(self, ttl_seconds: int = 86400, max_turns: int = 10) -> None:
         self._ttl = ttl_seconds
@@ -120,8 +126,8 @@ session_store = RedisSessionStore(ttl_seconds=86400, max_turns=10)
 # 5. PYDANTIC MODELS
 # ─────────────────────────────────────────────
 class DocumentIn(BaseModel):
-    seller_id: str = Field(..., min_length=1)
-    product_id: str = Field(..., min_length=1)
+    seller_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_\-\+]+$")
+    product_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_\-\+]+$")
     content: str = Field(..., min_length=10)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -133,7 +139,7 @@ class DocumentIn(BaseModel):
         return self
 
 class SearchQuery(BaseModel):
-    seller_id: str = Field(..., min_length=1)
+    seller_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_\-\+]+$")
     query: str = Field(..., min_length=1)
     limit: int = Field(default=3, ge=1, le=10)
 
@@ -144,8 +150,8 @@ class SearchResult(BaseModel):
     metadata: dict[str, Any]
 
 class ChatRequest(BaseModel):
-    seller_id: str = Field(..., min_length=1)
-    user_id: str = Field(..., min_length=1)   # رقم واتساب أو معرف الزبون
+    seller_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_\-\+]+$")
+    user_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_\-\+]+$")   # رقم واتساب أو معرف الزبون
     message: str = Field(..., min_length=1)
     seller_name: Optional[str] = "المتجر"     # اسم المتجر للـ prompt
 
@@ -210,7 +216,7 @@ async def chat_with_agent(req: ChatRequest):
     - anti-hallucination prompt
     - تنظيف tokens LLaMA
     """
-    session_key = f"{req.seller_id}:{req.user_id}"
+    session_key = get_secure_session_key(req.seller_id, req.user_id)
 
     # 1. جلب تاريخ المحادثة
     history = await session_store.get(session_key)
@@ -295,7 +301,8 @@ async def chat_with_agent(req: ChatRequest):
 @app.delete("/chat/session/{seller_id}/{user_id}")
 async def clear_session(seller_id: str, user_id: str):
     """مسح جلسة محادثة (مثلاً عند بدء محادثة جديدة)"""
-    await session_store.clear(f"{seller_id}:{user_id}")
+    session_key = get_secure_session_key(seller_id, user_id)
+    await session_store.clear(session_key)
     return {"status": "cleared"}
 
 
