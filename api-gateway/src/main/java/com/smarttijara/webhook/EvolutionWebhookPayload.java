@@ -3,7 +3,6 @@ package com.smarttijara.webhook;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import java.util.List;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record EvolutionWebhookPayload(
@@ -12,14 +11,8 @@ public record EvolutionWebhookPayload(
         @JsonProperty("apikey")
         @JsonAlias("apiKey")
         String apiKey,
-        Data data
+        WebhookMessage data
 ) {
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Data(
-            List<WebhookMessage> messages
-    ) {
-    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record WebhookMessage(
