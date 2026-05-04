@@ -102,7 +102,7 @@ smarttijara:
   ai-service:
     base-url: ${AI_SERVICE_URL:http://localhost:8000}
     connect-timeout: 2s
-    read-timeout: 15s
+    read-timeout: 120s
   evolution:
     base-url: ${EVOLUTION_API_URL:http://localhost:8082}
     api-key: ${EVOLUTION_API_KEY}

@@ -74,6 +74,9 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       LLM_SERVER_URL: ${LLM_SERVER_URL:-http://host.docker.internal:8081/v1/chat/completions}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-models/Turath_V1_Final}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1024}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
     ports:
       - "127.0.0.1:8001:8001"
     networks:

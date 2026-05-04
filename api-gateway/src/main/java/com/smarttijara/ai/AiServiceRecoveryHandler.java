@@ -16,33 +16,29 @@ public class AiServiceRecoveryHandler {
 
     @Recover
     public AiModels.IngestResponse recoverIngest(
-            HttpServerErrorException ex, AiModels.IngestRequest request) {
-        String detail = sanitize(ex.getResponseBodyAsString());
-        throw new AiServiceException(ex.getStatusCode(), detail);
-    }
-
-    @Recover
-    public AiModels.IngestResponse recoverIngest(
-            ResourceAccessException ex, AiModels.IngestRequest request) {
+            Throwable t, AiModels.IngestRequest request) {
+        log.error("AI Ingest Recovery triggered: {}", t.getMessage());
+        if (t instanceof HttpServerErrorException ex) {
+            String detail = sanitize(ex.getResponseBodyAsString());
+            throw new AiServiceException(ex.getStatusCode(), detail);
+        }
         throw new AiServiceException(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                "AI service is unreachable: " + sanitize(ex.getMessage())
+                "AI service error during ingest: " + sanitize(t.getMessage())
         );
     }
 
     @Recover
     public AiModels.ChatResponse recoverChat(
-            HttpServerErrorException ex, AiModels.ChatRequest request) {
-        String detail = sanitize(ex.getResponseBodyAsString());
-        throw new AiServiceException(ex.getStatusCode(), detail);
-    }
-
-    @Recover
-    public AiModels.ChatResponse recoverChat(
-            ResourceAccessException ex, AiModels.ChatRequest request) {
+            Throwable t, AiModels.ChatRequest request) {
+        log.error("AI Chat Recovery triggered: {}", t.getMessage());
+        if (t instanceof HttpServerErrorException ex) {
+            String detail = sanitize(ex.getResponseBodyAsString());
+            throw new AiServiceException(ex.getStatusCode(), detail);
+        }
         throw new AiServiceException(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                "AI service is unreachable: " + sanitize(ex.getMessage())
+                "AI service error during chat: " + sanitize(t.getMessage())
         );
     }
 

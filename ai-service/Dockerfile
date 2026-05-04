@@ -17,6 +17,9 @@ RUN pip install --user --no-cache-dir \
 COPY requirements.txt .
 RUN pip install --user --no-cache-dir -r requirements.txt
 
+# Pré-téléchargement du modèle pour éviter les délais au démarrage
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('intfloat/multilingual-e5-base')"
+
 # ---------- Étape 2 : Runtime ----------
 FROM python:3.11-slim
 
@@ -29,12 +32,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
 
 COPY --from=builder --chown=appuser:appuser /root/.local /home/appuser/.local
+COPY --from=builder --chown=appuser:appuser /root/.cache /home/appuser/.cache
 
 ENV PATH=/home/appuser/.local/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     ONNXRUNTIME_DISABLE_CPUINFO_WARNING=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    HF_HOME=/home/appuser/.cache/huggingface
 
 USER appuser
 
@@ -45,4 +50,4 @@ EXPOSE 8001
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')" || exit 1
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "4"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]

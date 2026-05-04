@@ -41,20 +41,28 @@ class EvolutionWebhookPayloadTest {
     }
 
     @Test
-    void keepsCompatibilityWithCamelCaseApiKey() throws Exception {
+    void deserializesEvolutionSingleMessageFormat() throws Exception {
         String json = """
                 {
                   "event": "messages.upsert",
                   "instance": "smarttijara-test",
-                  "apiKey": "test-api-key",
+                  "apikey": "test-api-key",
                   "data": {
-                    "messages": []
+                    "key": {
+                      "id": "message-id",
+                      "remoteJid": "212600000000@s.whatsapp.net",
+                      "fromMe": false
+                    },
+                    "message": {
+                      "conversation": "Salam"
+                    }
                   }
                 }
                 """;
 
         EvolutionWebhookPayload payload = objectMapper.readValue(json, EvolutionWebhookPayload.class);
 
-        assertThat(payload.apiKey()).isEqualTo("test-api-key");
+        assertThat(payload.data().key().id()).isEqualTo("message-id");
+        assertThat(payload.data().message().conversation()).isEqualTo("Salam");
     }
 }

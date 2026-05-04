@@ -17,7 +17,10 @@ public record EvolutionWebhookPayload(
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Data(
-            List<WebhookMessage> messages
+            List<WebhookMessage> messages,
+            MessageKey key,
+            MessageContent message,
+            String status
     ) {
     }
 

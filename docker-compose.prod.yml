@@ -26,6 +26,9 @@ services:
   fastapi:
     environment:
       LLM_SERVER_URL: "http://vllm-server:8000/v1/chat/completions"
+      LLM_MODEL_NAME: "/models/Turath_V1_Final"
+      LLM_MAX_TOKENS: 4096
+      LLM_TEMPERATURE: 0.1
     depends_on:
       vllm-server:
         condition: service_started

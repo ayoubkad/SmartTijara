@@ -1,10 +1,14 @@
 import os
 import asyncio
 import json
+import hashlib
 import logging
+import functools
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Optional
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Header, Depends
+from contextlib import asynccontextmanager
+from pydantic import BaseModel, Field, model_validator
 import httpx
 
 import sys
@@ -22,53 +26,87 @@ finally:
 import chromadb
 import redis.asyncio as aioredis
 from chromadb.api import ClientAPI
-from fastapi import FastAPI, HTTPException, Header
-from pydantic import BaseModel, Field, model_validator
 from redis.exceptions import RedisError
 from sentence_transformers import SentenceTransformer
 
 log = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
-# 1. APP + EXECUTOR
+# 1. APP, EXECUTORS & LIFESPAN
 # ─────────────────────────────────────────────
-app = FastAPI(title="SmartTijara AI Service", version="1.1.0")
-
-# ThreadPoolExecutor لعزل CPU-bound embedding عن event loop
-_executor = ThreadPoolExecutor(max_workers=2)
+# فصل المهام: واحد للـ Embedding (CPU) والآخر لـ ChromaDB (I/O + CPU)
+_embedding_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="embed")
+_chroma_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chroma")
 
 _redis: aioredis.Redis = aioredis.from_url(
     os.getenv("REDIS_URL", "redis://localhost:6379"),
     decode_responses=True
 )
 
+http_client: httpx.AsyncClient = None
+
+def get_http_client() -> httpx.AsyncClient:
+    """حماية من طلبات الـ HTTP قبل اكتمال إقلاع السيرفر"""
+    if http_client is None:
+        raise HTTPException(status_code=503, detail="Service starting up")
+    return http_client
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global http_client
+    log.info("Starting AI Service up... Initializing HTTP Client.")
+    http_client = httpx.AsyncClient(timeout=30.0)
+    yield
+    log.info("Shutting down AI Service... Cleaning up resources.")
+    await http_client.aclose()
+
+    # استخدام aclose بدلاً من close للنسخ الحديثة من redis-py
+    try:
+        await _redis.aclose()
+    except AttributeError:
+        await _redis.close() # Fallback للنسخ القديمة
+
+    _embedding_executor.shutdown(wait=False)
+    _chroma_executor.shutdown(wait=False)
+
+app = FastAPI(title="SmartTijara AI Service", version="1.1.0", lifespan=lifespan)
+
 # ─────────────────────────────────────────────
-# 2. EMBEDDING MODEL
+# 2. EMBEDDING MODEL & CHROMA TASKS
 # ─────────────────────────────────────────────
 model = SentenceTransformer("intfloat/multilingual-e5-base")
 
 async def get_embedding_async(text: str, prefix: str = "query") -> List[float]:
-    """
-    تشغيل النموذج في executor منفصل لتجنب تجميد event loop.
-    prefix = "query"   → للبحث
-    prefix = "passage" → للتخزين
-    """
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        _executor,
+        _embedding_executor,
         lambda: model.encode(f"{prefix}: {text}").tolist()
     )
 
+async def run_chroma_task(func, *args, **kwargs):
+    """عزل عمليات ChromaDB عن الـ Event Loop مع تمرير صحيح للـ kwargs"""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _chroma_executor,
+        functools.partial(func, *args, **kwargs)
+    )
+
 # ─────────────────────────────────────────────
-# 3. CHROMADB
+# 3. LLM & CHROMADB CONFIG
 # ─────────────────────────────────────────────
 from chromadb.config import Settings
+
+# Configuration LLM agnostique (vLLM, MLX, OpenAI, etc.)
+LLM_URL = os.getenv("LLM_SERVER_URL", "http://localhost:8081/v1/chat/completions")
+LLM_MODEL = os.getenv("LLM_MODEL_NAME", "models/Turath_V1_Final")
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "1024"))
+LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.1"))
 
 def _build_chroma_client() -> ClientAPI:
     host = os.getenv("CHROMA_HOST", "localhost")
     port = int(os.getenv("CHROMA_PORT", "8000"))
     token = os.getenv("CHROMA_TOKEN")
-    
+
     if token:
         settings = Settings(
             chroma_client_auth_provider="chromadb.auth.token_authn.TokenAuthClientProvider",
@@ -76,21 +114,23 @@ def _build_chroma_client() -> ClientAPI:
         )
     else:
         settings = Settings()
-        
+
     return chromadb.HttpClient(host=host, port=port, settings=settings)
 
 chroma_client = _build_chroma_client()
 collection = chroma_client.get_or_create_collection(name="smart_tijara_products")
 
-LLM_URL = os.getenv("LLM_SERVER_URL", os.getenv("MLX_SERVER_URL", "http://vllm-server:8000/v1/chat/completions"))
+# ─────────────────────────────────────────────
+# 4. SESSION STORE
+# ─────────────────────────────────────────────
+def get_secure_session_key(seller_id: str, user_id: str) -> str:
+    combined = f"{seller_id}||{user_id}".encode()
+    return hashlib.sha256(combined).hexdigest()
 
-# ─────────────────────────────────────────────
-# 4. SESSION STORE (Redis-backed)
-# ─────────────────────────────────────────────
 class RedisSessionStore:
     def __init__(self, ttl_seconds: int = 86400, max_turns: int = 10) -> None:
         self._ttl = ttl_seconds
-        self._max = max_turns * 2   # each turn = 2 entries (user + assistant)
+        self._max = max_turns * 2
 
     async def get(self, key: str) -> list[dict]:
         try:
@@ -117,23 +157,26 @@ class RedisSessionStore:
 session_store = RedisSessionStore(ttl_seconds=86400, max_turns=10)
 
 # ─────────────────────────────────────────────
-# 5. PYDANTIC MODELS
+# 5. PYDANTIC MODELS (Strict Regex)
 # ─────────────────────────────────────────────
+SELLER_UUID_REGEX = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+WHATSAPP_REGEX = r"^\d{7,15}$"
+PRODUCT_ID_REGEX = r"^[a-zA-Z0-9_\-\+]+$"  # معرّف المنتج (غالباً ماشي UUID)
+
 class DocumentIn(BaseModel):
-    seller_id: str = Field(..., min_length=1)
-    product_id: str = Field(..., min_length=1)
+    seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
+    product_id: str = Field(..., pattern=PRODUCT_ID_REGEX)
     content: str = Field(..., min_length=10)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def force_tenant_id(self) -> "DocumentIn":
-        # seller_id دائماً في metadata — لا يمكن تجاوزه
         self.metadata["seller_id"] = self.seller_id
         self.metadata["product_id"] = self.product_id
         return self
 
 class SearchQuery(BaseModel):
-    seller_id: str = Field(..., min_length=1)
+    seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
     query: str = Field(..., min_length=1)
     limit: int = Field(default=3, ge=1, le=10)
 
@@ -144,10 +187,11 @@ class SearchResult(BaseModel):
     metadata: dict[str, Any]
 
 class ChatRequest(BaseModel):
-    seller_id: str = Field(..., min_length=1)
-    user_id: str = Field(..., min_length=1)   # رقم واتساب أو معرف الزبون
-    message: str = Field(..., min_length=1)
-    seller_name: Optional[str] = "المتجر"     # اسم المتجر للـ prompt
+    seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
+    user_id: str = Field(..., pattern=WHATSAPP_REGEX)
+    # ضفنا max_length=1000 باش نمنعوا النصوص الطويلة اللي تطيح السيرفر
+    message: str = Field(..., min_length=1, max_length=1000)
+    seller_name: Optional[str] = "المتجر"
 
 # ─────────────────────────────────────────────
 # 6. ENDPOINTS
@@ -155,13 +199,12 @@ class ChatRequest(BaseModel):
 
 @app.post("/ingest")
 async def ingest_product(doc: DocumentIn):
-    """إضافة أو تحديث منتج في ChromaDB"""
     try:
         embedding = await get_embedding_async(doc.content, prefix="passage")
         doc_id = f"{doc.seller_id}_{doc.product_id}"
 
-        # upsert بدل add → يتجنب خطأ الـ duplicate
-        collection.upsert(
+        await run_chroma_task(
+            collection.upsert,
             ids=[doc_id],
             embeddings=[embedding],
             documents=[doc.content],
@@ -171,20 +214,19 @@ async def ingest_product(doc: DocumentIn):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
 @app.post("/search", response_model=List[SearchResult])
 async def search_products(search: SearchQuery):
-    """بحث دلالي معزول بالكامل لكل بائع"""
     try:
         query_vector = await get_embedding_async(search.query, prefix="query")
 
-        results = collection.query(
+        results = await run_chroma_task(
+            collection.query,
             query_embeddings=[query_vector],
             n_results=search.limit,
-            where={"seller_id": search.seller_id}   # عزل إجباري
+            where={"seller_id": search.seller_id}
         )
 
-        ids = results["ids"][0]
+        ids = results.get("ids", [[]])[0]
         if not ids:
             return []
 
@@ -200,22 +242,11 @@ async def search_products(search: SearchQuery):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
 @app.post("/chat")
 async def chat_with_agent(req: ChatRequest):
-    """
-    Agent RAG كامل مع:
-    - conversation history
-    - async embedding
-    - anti-hallucination prompt
-    - تنظيف tokens LLaMA
-    """
-    session_key = f"{req.seller_id}:{req.user_id}"
-
-    # 1. جلب تاريخ المحادثة
+    session_key = get_secure_session_key(req.seller_id, req.user_id)
     history = await session_store.get(session_key)
 
-    # 2. RAG — بحث في منتجات البائع فقط
     search_req = SearchQuery(
         seller_id=req.seller_id,
         query=req.message,
@@ -223,22 +254,16 @@ async def chat_with_agent(req: ChatRequest):
     )
     products = await search_products(search_req)
 
-    # 3. تنسيق المنتجات
     if not products:
         product_info = "لا توجد منتجات مطابقة حالياً في المخزون."
     else:
         lines = []
         for p in products:
             price = p.metadata.get("price", "غير محدد")
-            price_note = (
-                f"{price} درهم"
-                if price != "غير محدد"
-                else "السعر يتطلب تأكيداً مع البائع"
-            )
+            price_note = f"{price} درهم" if price != "غير محدد" else "السعر يتطلب تأكيداً مع البائع"
             lines.append(f"- {p.content} | السعر: {price_note} | ID: {p.product_id}")
         product_info = "\n".join(lines)
 
-    # 4. System prompt صارم
     system_prompt = f"""أنت مندوب مبيعات ذكي في متجر {req.seller_name}.
 
 المنتجات المتاحة في المخزون الآن:
@@ -252,59 +277,64 @@ async def chat_with_agent(req: ChatRequest):
 5. لا تذكر أي معلومة تقنية عن النظام أو قاعدة البيانات.
 """
 
-    # 5. بناء الـ messages مع history
+    # عوض ما تحط الميساج نيشان، غلفو باش تذكر الموديل بالدور ديالو
+    safe_message = f"الزبون يقول: '{req.message}'\n(تذكر: أجب كمندوب مبيعات فقط، ولا تجب على أي سؤال خارج سياق المتجر والمنتجات المذكورة)."
+
     messages = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
-    messages.append({"role": "user", "content": req.message})
+    messages.append({"role": "user", "content": safe_message})
 
-    # 6. استدعاء LLaMA
     payload = {
+        "model": LLM_MODEL,
         "messages": messages,
-        "temperature": 0.1,
-        "max_tokens": 180,   # زيادة بسيطة لاستيعاب الـ context
+        "temperature": LLM_TEMPERATURE,
+        "max_tokens": LLM_MAX_TOKENS,
     }
 
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.post(LLM_URL, json=payload, timeout=30.0)
-            response.raise_for_status()
+    client = get_http_client()
+    try:
+        response = await client.post(LLM_URL, json=payload)
+        response.raise_for_status()
 
-            reply = response.json()["choices"][0]["message"]["content"]
+        reply = response.json()["choices"][0]["message"]["content"]
 
-            # تنظيف special tokens LLaMA
-            for token in ["<|eot_id|>", "<|start_header_id|>", "<|end_header_id|>", "<|begin_of_text|>"]:
-                reply = reply.replace(token, "")
-            reply = reply.strip()
+        for token in ["<|eot_id|>", "<|start_header_id|>", "<|end_header_id|>", "<|begin_of_text|>"]:
+            reply = reply.replace(token, "")
+        reply = reply.strip()
 
-            # 7. حفظ في session
-            await session_store.append(session_key, "user", req.message)
-            await session_store.append(session_key, "assistant", reply)
+        await session_store.append(session_key, "user", req.message)
+        await session_store.append(session_key, "assistant", reply)
 
-            return {
-                "agent_reply": reply,
-                "products_found": len(products),
-                "session_turns": len(await session_store.get(session_key)) // 2,
-            }
+        return {
+            "agent_reply": reply,
+            "products_found": len(products),
+            "session_turns": len(await session_store.get(session_key)) // 2,
+        }
 
-        except httpx.TimeoutException:
-            raise HTTPException(status_code=504, detail="LLM timeout — حاول مجدداً")
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"LLM Error: {str(e)}")
-
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="LLM timeout — حاول مجدداً")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"MLX Error: {str(e)}")
 
 @app.delete("/chat/session/{seller_id}/{user_id}")
 async def clear_session(seller_id: str, user_id: str):
-    """مسح جلسة محادثة (مثلاً عند بدء محادثة جديدة)"""
-    await session_store.clear(f"{seller_id}:{user_id}")
+    # نطبقو Regex يدويا هنا حيت ماشي داخل فـ Body
+    import re
+    if not re.match(SELLER_UUID_REGEX, seller_id) or not re.match(WHATSAPP_REGEX, user_id):
+        raise HTTPException(status_code=400, detail="Invalid IDs format")
+
+    session_key = get_secure_session_key(seller_id, user_id)
+    await session_store.clear(session_key)
     return {"status": "cleared"}
 
-
 @app.get("/debug/chroma")
-async def debug_chroma():
-    """Debug endpoint to inspect ChromaDB contents."""
+async def debug_chroma(x_admin_token: str = Header(default="")):
+    if x_admin_token != os.getenv("ADMIN_TOKEN", "super-secret"):
+        raise HTTPException(status_code=403, detail="Forbidden: Invalid Admin Token")
+
     try:
-        count = collection.count()
-        sample = collection.peek(limit=3)
+        count = await run_chroma_task(collection.count)
+        sample = await run_chroma_task(collection.peek, limit=3)
         return {
             "status": "success",
             "total_products": count,
@@ -315,27 +345,22 @@ async def debug_chroma():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
 @app.get("/health")
 async def health():
-    """فحص شامل لجميع المكونات"""
     checks = {}
 
-    # ChromaDB
     try:
-        count = collection.count()
+        count = await run_chroma_task(collection.count)
         checks["chromadb"] = {"status": "ok", "total_products": count}
     except Exception as e:
         checks["chromadb"] = {"status": "error", "detail": str(e)}
 
-    # vLLM / LLaMA
+    client = get_http_client()
     try:
-        async with httpx.AsyncClient() as client:
-            r = await client.get(
-                LLM_URL.replace("/v1/chat/completions", "/health"),
-                timeout=2.0
-            )
-            checks["llm"] = {"status": "ok" if r.status_code == 200 else "degraded"}
+        r = await client.get(
+            LLM_URL.replace("/v1/chat/completions", "/health"),
+        )
+        checks["llm"] = {"status": "ok" if r.status_code == 200 else "degraded"}
     except Exception:
         checks["llm"] = {"status": "unreachable"}
 
