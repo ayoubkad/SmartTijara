@@ -61,13 +61,13 @@ public class EvolutionApiService {
             maxAttempts = 2,
             backoff = @Backoff(delay = 500)
     )
-    public void sendTextMessage(UUID sellerId, String remoteJid, String text) {
+    public void sendTextMessage(UUID sellerId, String userId, String text) {
         String instanceName = resolveInstanceName(sellerId);
 
         restClient.post()
                 .uri(SEND_TEXT_PATH, instanceName)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(new SendTextRequest(remoteJid, text))
+                .body(new SendTextRequest(userId, text))
                 .retrieve()
                 .onStatus(
                         status -> status.value() == HttpStatus.BAD_REQUEST.value(),
@@ -86,12 +86,12 @@ public class EvolutionApiService {
     }
 
     @Recover
-    public void recoverSendText(EvolutionApiException exception, UUID sellerId, String remoteJid, String text) {
+    public void recoverSendText(EvolutionApiException exception, UUID sellerId, String userId, String text) {
         meterRegistry.counter("gateway.evolution.send_failed").increment();
         log.error(
-                "Final failure sending WhatsApp message via Evolution sellerId={} remoteJid={} status={} detail={}",
+                "Final failure sending WhatsApp message via Evolution sellerId={} userId={} status={} detail={}",
                 sellerId,
-                remoteJid,
+                userId,
                 exception.status(),
                 exception.detail(),
                 exception
