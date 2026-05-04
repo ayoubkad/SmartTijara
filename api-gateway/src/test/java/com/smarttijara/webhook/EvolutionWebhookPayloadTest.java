@@ -17,18 +17,14 @@ class EvolutionWebhookPayloadTest {
                   "instance": "smarttijara-test",
                   "apikey": "test-api-key",
                   "data": {
-                    "messages": [
-                      {
-                        "key": {
-                          "id": "message-id",
-                          "remoteJid": "212600000000@s.whatsapp.net",
-                          "fromMe": false
-                        },
-                        "message": {
-                          "conversation": "Salam"
-                        }
-                      }
-                    ]
+                    "key": {
+                      "id": "message-id",
+                      "remoteJid": "212600000000@s.whatsapp.net",
+                      "fromMe": false
+                    },
+                    "message": {
+                      "conversation": "Salam"
+                    }
                   }
                 }
                 """;
@@ -37,7 +33,7 @@ class EvolutionWebhookPayloadTest {
 
         assertThat(payload.apiKey()).isEqualTo("test-api-key");
         assertThat(payload.event()).isEqualTo("messages.upsert");
-        assertThat(payload.data().messages()).hasSize(1);
+        assertThat(payload.data().key().id()).isEqualTo("message-id");
     }
 
     @Test
@@ -48,7 +44,11 @@ class EvolutionWebhookPayloadTest {
                   "instance": "smarttijara-test",
                   "apiKey": "test-api-key",
                   "data": {
-                    "messages": []
+                    "key": {
+                      "id": "message-id-2",
+                      "remoteJid": "212600000000@s.whatsapp.net",
+                      "fromMe": false
+                    }
                   }
                 }
                 """;
