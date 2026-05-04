@@ -214,6 +214,20 @@ async def ingest_product(doc: DocumentIn):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.delete("/ingest/{seller_id}/{product_id}")
+async def delete_product(seller_id: str, product_id: str):
+    # نطبقو Regex يدويا هنا حيت ماشي داخل فـ Body
+    import re
+    if not re.match(SELLER_UUID_REGEX, seller_id) or not re.match(PRODUCT_ID_REGEX, product_id):
+        raise HTTPException(status_code=400, detail="Invalid IDs format")
+
+    doc_id = f"{seller_id}_{product_id}"
+    try:
+        await run_chroma_task(collection.delete, ids=[doc_id])
+        return {"status": "success", "id": doc_id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.post("/search", response_model=List[SearchResult])
 async def search_products(search: SearchQuery):
     try:

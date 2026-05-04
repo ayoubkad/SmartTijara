@@ -43,4 +43,17 @@ public class ProductService {
         return productRepository.findBySellerId(sellerId, pageable)
                 .map(ProductDTOs.ProductResponse::fromEntity);
     }
+
+    @Transactional
+    public void deleteProduct(UUID sellerId, UUID productId) {
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new RuntimeException("Product not found"));
+
+        if (!product.getSellerId().equals(sellerId)) {
+            throw new RuntimeException("Unauthorized: Product does not belong to this seller");
+        }
+
+        productRepository.delete(product);
+        eventPublisher.publishEvent(ProductDeletedEvent.fromEntity(product));
+    }
 }

@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import api from '@/lib/api';
-import { Plus, Package, Loader2, AlertCircle, Search, MoreHorizontal, LayoutGrid, LayoutList, X, UploadCloud, LogOut } from 'lucide-react';
+import { Plus, Package, Loader2, AlertCircle, Search, MoreHorizontal, LayoutGrid, LayoutList, X, UploadCloud, LogOut, Trash2 } from 'lucide-react';
 import { AxiosError } from 'axios';
 
 interface Product {
@@ -47,6 +47,26 @@ export default function ProductsPage() {
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       setSelectedImage(e.target.files[0]);
+    }
+  };
+
+  const handleDelete = async (productId: string) => {
+    if (!confirm('Are you sure you want to delete this product? It will be removed from your inventory and AI search.')) {
+      return;
+    }
+
+    try {
+      setIsLoading(true);
+      await api.delete(`/api/products/${productId}`);
+      
+      // Refresh list
+      const response = await api.get<PageResponse<Product>>('/api/products');
+      setProducts(response.data.content);
+    } catch (err) {
+      const axiosError = err as AxiosError<{ detail: string }>;
+      setError(axiosError.response?.data?.detail || 'Failed to delete product. Please try again.');
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -283,9 +303,18 @@ export default function ProductsPage() {
                         ${product.price.toFixed(2)}
                       </td>
                       <td className="px-6 py-4 text-right text-sm font-medium">
-                        <button className="text-slate-400 hover:text-brand-600 transition-colors p-2 rounded-lg hover:bg-brand-50">
-                          <MoreHorizontal className="h-5 w-5" />
-                        </button>
+                        <div className="flex justify-end gap-2">
+                          <button 
+                            onClick={() => handleDelete(product.id)}
+                            className="text-slate-400 hover:text-red-600 transition-colors p-2 rounded-lg hover:bg-red-50"
+                            title="Delete Product"
+                          >
+                            <Trash2 className="h-5 w-5" />
+                          </button>
+                          <button className="text-slate-400 hover:text-brand-600 transition-colors p-2 rounded-lg hover:bg-brand-50">
+                            <MoreHorizontal className="h-5 w-5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

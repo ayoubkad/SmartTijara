@@ -3,6 +3,7 @@ package com.smarttijara.ai;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.HttpStatusCode;
@@ -68,6 +69,28 @@ public class AiServiceClient {
                     .body(AiModels.IngestResponse.class);
         } finally {
             log.info("AI Ingest completed in {} ms", elapsedMillis(startedAtNanos));
+        }
+    }
+
+    @Retryable(
+            retryFor = {ResourceAccessException.class, HttpServerErrorException.class},
+            maxAttempts = 2,
+            backoff = @Backoff(delay = 200)
+    )
+    public void deleteProduct(UUID sellerId, String productId) {
+        Assert.notNull(sellerId, "SellerId must not be null");
+        Assert.hasText(productId, "ProductId must not be empty");
+        long startedAtNanos = System.nanoTime();
+
+        try {
+            restClient.delete()
+                    .uri(INGEST_PATH + "/{sellerId}/{productId}", sellerId, productId)
+                    .retrieve()
+                    .onStatus(HttpStatusCode::is4xxClientError, this::handleClientError)
+                    .onStatus(HttpStatusCode::is5xxServerError, this::handleServerError)
+                    .toBodilessEntity();
+        } finally {
+            log.info("AI Delete completed in {} ms", elapsedMillis(startedAtNanos));
         }
     }
 

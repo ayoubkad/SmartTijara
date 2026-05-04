@@ -46,6 +46,16 @@ public class ProductController {
         return productService.getProducts(sellerId, pageable);
     }
 
+    @org.springframework.web.bind.annotation.DeleteMapping("/{productId}")
+    public ResponseEntity<Void> deleteProduct(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @org.springframework.web.bind.annotation.PathVariable UUID productId
+    ) {
+        UUID sellerId = requireSellerId(authenticatedSeller);
+        productService.deleteProduct(sellerId, productId);
+        return ResponseEntity.noContent().build();
+    }
+
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
         if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
             throw new IllegalArgumentException("Authenticated seller is required.");

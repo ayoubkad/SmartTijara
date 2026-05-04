@@ -52,6 +52,19 @@ public class ProductAiIngestionListener {
         }
     }
 
+    @Async
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onProductDeleted(ProductDeletedEvent event) {
+        try {
+            aiServiceClient.deleteProduct(event.sellerId(), event.productId().toString());
+            log.info("product_ai_deleted sellerId={} productId={}",
+                    event.sellerId(), event.productId());
+        } catch (Exception exception) {
+            log.error("Failed to delete product from AI sellerId={} productId={}",
+                    event.sellerId(), event.productId(), exception);
+        }
+    }
+
     private static String safeText(String value) {
         return StringUtils.hasText(value) ? value.trim() : "";
     }
