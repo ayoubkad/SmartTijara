@@ -81,6 +81,11 @@ public class MessageProcessingService {
                     continue;
                 }
 
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.warn("🔍 DEBUG WEBHOOK: Skipping status update (ack) message status={} sellerId={} messageId={}", webhookMessage.status(), sellerId, webhookMessage.key().id());
+                    continue;
+                }
+
                 String remoteJid = webhookMessage.key().remoteJid();
                 if (!StringUtils.hasText(remoteJid)) {
                     log.warn("🔍 DEBUG WEBHOOK: Skipping message without remoteJid sellerId={} messageId={}", sellerId, webhookMessage.key().id());
@@ -164,7 +169,7 @@ public class MessageProcessingService {
 
                         try {
                             log.info("🔍 DEBUG WEBHOOK: Sending reply via evolutionApiService for messageId={}", messageId);
-                            evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, agentReply);
                             log.info("🔍 DEBUG WEBHOOK: Successfully sent reply for messageId={}", messageId);
                         } catch (RuntimeException exception) {
                             log.error(
