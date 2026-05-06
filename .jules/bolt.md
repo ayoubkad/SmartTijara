@@ -1,0 +1,3 @@
+## 2024-05-06 - Unblocking FastAPI Event Loop from ChromaDB
+**Learning:** ChromaDB client operations (like `collection.upsert`, `collection.query`, `collection.count`) in the Python client are completely synchronous. Calling them directly within a `async def` route in FastAPI blocks the main event loop, causing severe latency degradation under concurrent load, especially when handling many webhook events simultaneously from the API gateway.
+**Action:** Always wrap synchronous ChromaDB operations in `await asyncio.to_thread()` when inside asynchronous FastAPI endpoint handlers to ensure the event loop remains unblocked and responsive to other incoming requests.
