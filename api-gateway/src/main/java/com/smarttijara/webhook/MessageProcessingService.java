@@ -67,7 +67,7 @@ public class MessageProcessingService {
                 }
 
                 String debugText = extractMessageText(webhookMessage.message());
-                log.warn("🔍 DEBUG WEBHOOK: START messageId={}, event={}, status={}, fromMe={}, remoteJid={}, hasText={}, extractedText='{}'",
+                log.info("Réception: Nouveau message reçu. messageId={}, event={}, status={}, fromMe={}, remoteJid={}, hasText={}, extractedText='{}'",
                         webhookMessage.key().id(),
                         payload.event(),
                         webhookMessage.status(),
@@ -78,6 +78,11 @@ public class MessageProcessingService {
 
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.warn("🔍 DEBUG WEBHOOK: Skipping message fromMe=true sellerId={} messageId={}", sellerId, webhookMessage.key().id());
+                    continue;
+                }
+
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.info("Réception: Ignoré - accusé de réception détecté. status={} sellerId={} messageId={}", webhookMessage.status(), sellerId, webhookMessage.key().id());
                     continue;
                 }
 
@@ -133,12 +138,7 @@ public class MessageProcessingService {
                             continue;
                         }
 
-                        log.info(
-                                "🔍 DEBUG WEBHOOK: Forwarding to FastAPI sellerId={} senderPhone={} messageText={}",
-                                sellerId,
-                                senderPhone,
-                                messageText
-                        );
+                        log.info("Envoi vers FastAPI: Envoi de la requête au RAG Agent. sellerId={} user_id={} messageText='{}'", sellerId, senderPhone, messageText);
 
                         AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
                                 sellerId,
@@ -150,11 +150,7 @@ public class MessageProcessingService {
                         log.info("🔍 DEBUG WEBHOOK: Calling aiServiceClient.chat for messageId={}", messageId);
                         AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
 
-                        log.info(
-                                "🔍 DEBUG WEBHOOK: Received response from FastAPI for messageId={} agentReply={}",
-                                messageId,
-                                chatResponse == null ? null : chatResponse.agentReply()
-                        );
+                        log.info("Réception de FastAPI: Réponse reçue du RAG Agent. messageId={} agentReply='{}'", messageId, chatResponse == null ? null : chatResponse.agentReply());
 
                         String agentReply = chatResponse == null ? null : chatResponse.agentReply();
                         if (!StringUtils.hasText(agentReply)) {
@@ -163,9 +159,9 @@ public class MessageProcessingService {
                         }
 
                         try {
-                            log.info("🔍 DEBUG WEBHOOK: Sending reply via evolutionApiService for messageId={}", messageId);
-                            evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
-                            log.info("🔍 DEBUG WEBHOOK: Successfully sent reply for messageId={}", messageId);
+                            log.info("Envoi vers Evolution: Envoi de la réponse au numéro user_id={} via Evolution API pour messageId={}", senderPhone, messageId);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, agentReply);
+                            log.info("Envoi vers Evolution: Réponse envoyée avec succès pour messageId={}", messageId);
                         } catch (RuntimeException exception) {
                             log.error(
                                     "🔍 DEBUG WEBHOOK: Failed sending reply via Evolution API for messageId={} error={}",
