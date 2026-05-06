@@ -112,7 +112,21 @@ smarttijara:
     webhook-gateway:
       auto-register-on-instance-provision: ${SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK:true}
       public-base-url: ${SMARTTIJARA_GATEWAY_WEBHOOK_URL:http://api-gateway:8080}
+    async:
+      default-core-pool-size: 2      # pour les @Async sans nom
+      default-max-pool-size: 4
+      default-queue-capacity: 50
 
+      webhook:
+        core-pool-size: 4             # traiter 4 webhooks en parallèle
+        max-pool-size: 10             # pic à 10 threads max
+        queue-capacity: 100           # mettre en attente 100 webhooks supplémentaires
+        use-virtual-threads: false
+
+      ai-call:
+        core-pool-size: 2             # 2 appels AI simultanés
+        max-pool-size: 6              # pic à 6 (évite la surcharge réseau)
+        queue-capacity: 50
 cloudinary:
   cloud-name: ${CLOUDINARY_CLOUD_NAME}
   api-key: ${CLOUDINARY_API_KEY}

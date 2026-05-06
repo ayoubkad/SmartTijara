@@ -1,0 +1,103 @@
+package com.smarttijara.config;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.jvm.ExecutorServiceMetrics;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.aop.interceptor.AsyncUncaughtExceptionHandler;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.AsyncConfigurer;
+import org.springframework.scheduling.annotation.EnableAsync;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadPoolExecutor;
+
+@Slf4j
+@Configuration
+@EnableAsync
+@RequiredArgsConstructor
+@EnableConfigurationProperties(AsyncProperties.class)
+public class AsyncConfig implements AsyncConfigurer {
+
+    private final AsyncProperties properties;
+    private final MeterRegistry meterRegistry;
+
+    // ✅ FIX 1: @Bean منفصلة — مشي override ديال AsyncConfigurer
+    @Bean(name = "webhookExecutor")
+    public ThreadPoolTaskExecutor webhookExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(properties.webhook().corePoolSize());
+        executor.setMaxPoolSize(properties.webhook().maxPoolSize());
+        executor.setQueueCapacity(properties.webhook().queueCapacity());
+        executor.setThreadNamePrefix("webhook-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(30);
+        executor.initialize();
+
+        // ✅ FIX 2: monitor() بعد initialize() — مشي بدلها
+        ExecutorServiceMetrics.monitor(
+                meterRegistry,
+                executor.getThreadPoolExecutor(),
+                "webhook_executor"
+        );
+
+        log.info("webhookExecutor initialized: core={} max={} queue={}",
+                properties.webhook().corePoolSize(),
+                properties.webhook().maxPoolSize(),
+                properties.webhook().queueCapacity()
+        );
+
+        return executor;
+    }
+
+    @Bean(name = "aiCallExecutor")
+    public ThreadPoolTaskExecutor aiCallExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(properties.aiCall().corePoolSize());
+        executor.setMaxPoolSize(properties.aiCall().maxPoolSize());
+        executor.setQueueCapacity(properties.aiCall().queueCapacity());
+        executor.setThreadNamePrefix("ai-call-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(60);
+        executor.initialize();
+
+        ExecutorServiceMetrics.monitor(
+                meterRegistry,
+                executor.getThreadPoolExecutor(),
+                "ai_call_executor"
+        );
+
+        log.info("aiCallExecutor initialized: core={} max={} queue={}",
+                properties.aiCall().corePoolSize(),
+                properties.aiCall().maxPoolSize(),
+                properties.aiCall().queueCapacity()
+        );
+
+        return executor;
+    }
+
+    // ✅ FIX 3: getAsyncExecutor() ترجع الـ webhookExecutor bean بالاسم
+    @Override
+    public Executor getAsyncExecutor() {
+        return webhookExecutor();
+    }
+
+    @Override
+    public AsyncUncaughtExceptionHandler getAsyncUncaughtExceptionHandler() {
+        return (Throwable ex, Method method, Object... params) ->
+                log.error("Async exception in {}.{}() params={} error={}",
+                        method.getDeclaringClass().getSimpleName(),
+                        method.getName(),
+                        Arrays.toString(params),
+                        ex.getMessage(),
+                        ex
+                );
+    }
+}
