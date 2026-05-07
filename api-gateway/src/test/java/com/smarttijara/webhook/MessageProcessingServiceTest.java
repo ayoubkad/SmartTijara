@@ -49,7 +49,8 @@ class MessageProcessingServiceTest {
         EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(messageId, remoteJid, false);
         EvolutionWebhookPayload.MessageContent content = new EvolutionWebhookPayload.MessageContent(conversationText, null);
         EvolutionWebhookPayload.WebhookMessage message = new EvolutionWebhookPayload.WebhookMessage(key, "Test", content, status);
-        return new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", message);
+        EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null);
+        return new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
     }
 
     @Test
@@ -72,7 +73,8 @@ class MessageProcessingServiceTest {
     void ignoresMessageFromMe() {
         EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(messageId, remoteJid, true);
         EvolutionWebhookPayload.WebhookMessage message = new EvolutionWebhookPayload.WebhookMessage(key, "Test", new EvolutionWebhookPayload.MessageContent(messageText, null), null);
-        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", message);
+        EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
         messageProcessingService.processIncomingMessage(sellerId, payload);
         verify(aiServiceClient, never()).chat(any());
         verify(evolutionApiService, never()).sendTextMessage(any(), any(), any());
