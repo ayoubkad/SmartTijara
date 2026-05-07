@@ -31,7 +31,7 @@ public class MessageProcessingService {
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
         MDC.put("sellerId", sellerId.toString());
         try {
-            log.info("🔍 DEBUG WEBHOOK: Full payload received for sellerId={}: {}", sellerId, payload);
+            log.info("Réception: Full payload received for sellerId={}: {}", sellerId, payload);
             if (payload == null) {
                 log.warn("🔍 DEBUG WEBHOOK: Ignoring null payload for sellerId={}", sellerId);
                 return;
@@ -78,6 +78,11 @@ public class MessageProcessingService {
 
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.warn("🔍 DEBUG WEBHOOK: Skipping message fromMe=true sellerId={} messageId={}", sellerId, webhookMessage.key().id());
+                    continue;
+                }
+
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.warn("🔍 DEBUG WEBHOOK: Skipping acknowledgment message status={} sellerId={} messageId={}", webhookMessage.status(), sellerId, webhookMessage.key().id());
                     continue;
                 }
 
@@ -147,11 +152,11 @@ public class MessageProcessingService {
                                 resolveStoreName(sellerId)
                         );
 
-                        log.info("🔍 DEBUG WEBHOOK: Calling aiServiceClient.chat for messageId={}", messageId);
+                        log.info("Envoi vers FastAPI pour messageId={}", messageId);
                         AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
 
                         log.info(
-                                "🔍 DEBUG WEBHOOK: Received response from FastAPI for messageId={} agentReply={}",
+                                "Réception de FastAPI pour messageId={} agentReply={}",
                                 messageId,
                                 chatResponse == null ? null : chatResponse.agentReply()
                         );
@@ -163,8 +168,8 @@ public class MessageProcessingService {
                         }
 
                         try {
-                            log.info("🔍 DEBUG WEBHOOK: Sending reply via evolutionApiService for messageId={}", messageId);
-                            evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
+                            log.info("Envoi vers Evolution pour messageId={}", messageId);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, agentReply);
                             log.info("🔍 DEBUG WEBHOOK: Successfully sent reply for messageId={}", messageId);
                         } catch (RuntimeException exception) {
                             log.error(
@@ -195,7 +200,8 @@ public class MessageProcessingService {
 
     private static String extractSenderPhone(String remoteJid) {
         int atIndex = remoteJid.indexOf('@');
-        return atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        String phone = atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        return phone.replaceAll("\\D", "");
     }
 
     private static String extractMessageText(EvolutionWebhookPayload.MessageContent messageContent) {
