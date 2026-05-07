@@ -74,6 +74,8 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       GEMINI_API_KEY: ${GEMINI_API_KEY}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
     ports:
       - "127.0.0.1:8001:8001"
     networks:
@@ -82,6 +84,8 @@ services:
       chromadb:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
 
   api-gateway:
