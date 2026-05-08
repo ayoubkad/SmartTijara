@@ -1,0 +1,3 @@
+## 2024-05-08 - Synchronous ChromaDB API blocks the FastAPI Event Loop
+**Learning:** In the `ai-service` codebase, ChromaDB HTTP Client functions (like `collection.upsert`, `collection.query`, `collection.count`, and `collection.peek`) are synchronous. Calling them directly inside FastAPI `async def` endpoints blocks the asyncio event loop, causing severe concurrency bottlenecks where the server cannot process other requests while waiting for ChromaDB's HTTP responses.
+**Action:** Always wrap synchronous I/O operations inside FastAPI `async def` functions with `await asyncio.to_thread(...)` to offload them to a worker thread and keep the event loop non-blocking.
