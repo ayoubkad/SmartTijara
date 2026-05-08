@@ -42,7 +42,6 @@ class MessageProcessingServiceTest {
     @BeforeEach
     void setUp() {
         messageProcessingService = new MessageProcessingService(redisTemplate, aiServiceClient, evolutionApiService);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 
     private EvolutionWebhookPayload createPayload(String status, String conversationText) {
@@ -99,12 +98,13 @@ class MessageProcessingServiceTest {
 
     @Test
     void processesMessageSuccessfully() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         // Simulate lock acquisition
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
         when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
                 .thenReturn(true);
         // Mock store name resolution
-        when(redisTemplate.opsForValue().get("smarttijara:seller:name:" + sellerId)).thenReturn("Mon Magasin");
+        when(valueOperations.get("smarttijara:seller:name:" + sellerId)).thenReturn("Mon Magasin");
         // Mock AI response
         AiModels.ChatResponse chatResponse = new AiModels.ChatResponse("Merci pour votre message, voici nos produits...", "conv-123", null);
         when(aiServiceClient.chat(any(AiModels.ChatRequest.class))).thenReturn(chatResponse);
@@ -124,9 +124,10 @@ class MessageProcessingServiceTest {
 
     @Test
     void handlesAiServiceFailure() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(redisTemplate.hasKey(any())).thenReturn(false);
         when(valueOperations.setIfAbsent(any(), any(), any())).thenReturn(true);
-        when(redisTemplate.opsForValue().get("smarttijara:seller:name:" + sellerId)).thenReturn("Mon Magasin");
+        when(valueOperations.get("smarttijara:seller:name:" + sellerId)).thenReturn("Mon Magasin");
         when(aiServiceClient.chat(any(AiModels.ChatRequest.class))).thenThrow(new RuntimeException("AI service timeout"));
 
         EvolutionWebhookPayload payload = createPayload(null, messageText);
@@ -142,9 +143,10 @@ class MessageProcessingServiceTest {
 
     @Test
     void handlesEvolutionSendFailure() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(redisTemplate.hasKey(any())).thenReturn(false);
         when(valueOperations.setIfAbsent(any(), any(), any())).thenReturn(true);
-        when(redisTemplate.opsForValue().get("smarttijara:seller:name:" + sellerId)).thenReturn("Mon Magasin");
+        when(valueOperations.get("smarttijara:seller:name:" + sellerId)).thenReturn("Mon Magasin");
         AiModels.ChatResponse chatResponse = new AiModels.ChatResponse("Réponse", "conv-123", null);
         when(aiServiceClient.chat(any(AiModels.ChatRequest.class))).thenReturn(chatResponse);
         doThrow(new RuntimeException("Evolution API error")).when(evolutionApiService).sendTextMessage(eq(sellerId), eq(senderPhone), any());

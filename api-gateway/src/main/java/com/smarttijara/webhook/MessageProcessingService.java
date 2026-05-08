@@ -67,14 +67,18 @@ public class MessageProcessingService {
                 }
 
                 String debugText = extractMessageText(webhookMessage.message());
-                log.warn("🔍 DEBUG WEBHOOK: START messageId={}, event={}, status={}, fromMe={}, remoteJid={}, hasText={}, extractedText='{}'",
+                log.info("ETAPE 1: Webhook Message Received - messageId={}, event={}, status={}, fromMe={}, remoteJid={}, extractedText='{}'",
                         webhookMessage.key().id(),
                         payload.event(),
                         webhookMessage.status(),
                         webhookMessage.key().fromMe(),
                         webhookMessage.key().remoteJid(),
-                        StringUtils.hasText(debugText),
                         debugText);
+
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.info("ETAPE 1: Ignoring delivery acknowledgment (status present) messageId={}", webhookMessage.key().id());
+                    continue;
+                }
 
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.warn("🔍 DEBUG WEBHOOK: Skipping message fromMe=true sellerId={} messageId={}", sellerId, webhookMessage.key().id());
@@ -134,7 +138,7 @@ public class MessageProcessingService {
                         }
 
                         log.info(
-                                "🔍 DEBUG WEBHOOK: Forwarding to FastAPI sellerId={} senderPhone={} messageText={}",
+                                "ETAPE 2: Forwarding to FastAPI - sellerId={}, senderPhone={}, messageText='{}'",
                                 sellerId,
                                 senderPhone,
                                 messageText
@@ -151,7 +155,7 @@ public class MessageProcessingService {
                         AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
 
                         log.info(
-                                "🔍 DEBUG WEBHOOK: Received response from FastAPI for messageId={} agentReply={}",
+                                "ETAPE 3: Received response from FastAPI - messageId={}, agentReply='{}'",
                                 messageId,
                                 chatResponse == null ? null : chatResponse.agentReply()
                         );
@@ -163,15 +167,16 @@ public class MessageProcessingService {
                         }
 
                         try {
-                            log.info("🔍 DEBUG WEBHOOK: Sending reply via evolutionApiService for messageId={}", messageId);
-                            evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
-                            log.info("🔍 DEBUG WEBHOOK: Successfully sent reply for messageId={}", messageId);
+                            log.info("ETAPE 4: Sending reply via evolutionApiService - messageId={}, senderPhone={}", messageId, senderPhone);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, agentReply);
+                            log.info("ETAPE 4: Successfully sent reply for messageId={}", messageId);
                         } catch (RuntimeException exception) {
                             log.error(
-                                    "🔍 DEBUG WEBHOOK: Failed sending reply via Evolution API for messageId={} error={}",
+                                    "ETAPE 4: Failed sending reply via Evolution API - messageId={}, error={}",
                                     messageId,
                                     exception.getMessage()
                             );
+                            throw exception;
                         }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
@@ -194,8 +199,12 @@ public class MessageProcessingService {
     }
 
     private static String extractSenderPhone(String remoteJid) {
+        if (!StringUtils.hasText(remoteJid)) {
+            return remoteJid;
+        }
         int atIndex = remoteJid.indexOf('@');
-        return atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        String extracted = atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        return extracted.replaceAll("\\D", "");
     }
 
     private static String extractMessageText(EvolutionWebhookPayload.MessageContent messageContent) {
