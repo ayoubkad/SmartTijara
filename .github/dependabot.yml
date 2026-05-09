@@ -1,0 +1,40 @@
+version: 2
+updates:
+  # ── Frontend (Next.js) ────────────────────────────
+  - package-ecosystem: "npm"
+    directory: "/web-widget"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    # Optional: group minor/patch updates to one PR
+    groups:
+      production-deps:
+        dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ── API Gateway (Spring Boot / Maven) ─────────────
+  - package-ecosystem: "maven"
+    directory: "/api-gateway"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    # Dependabot can auto-merge minor updates if you enable it (optional)
+
+  # ── AI Service (Python / pip) ─────────────────────
+  - package-ecosystem: "pip"
+    directory: "/ai-service"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+
+  # ── GitHub Actions (workflows & actions) ───────────
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
