@@ -1,27 +1,30 @@
 import os
 import json
+import hashlib
 import logging
 import asyncio
-import functools
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor
 
-import chromadb
-from chromadb.config import Settings
 import redis.asyncio as aioredis
 import asyncpg
+from pgvector.asyncpg import register_vector
 from sentence_transformers import SentenceTransformer
 from google.genai import types
 
 log = logging.getLogger(__name__)
 
+EMBEDDING_MODEL_VERSION = "e5-base-v1"
+EMBEDDING_DIMENSIONS = 768
+
 # ─────────────────────────────────────────────
 # 1. EXECUTORS & EMBEDDING MODEL
 # ─────────────────────────────────────────────
-_embedding_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="embed")
-_chroma_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chroma")
+_embedding_executor = ThreadPoolExecutor(
+    max_workers=int(os.getenv("EMBED_WORKERS", "16")),
+    thread_name_prefix="embed",
+)
 
-# ⚡ OPTIMIZATION: استخدام 'cpu' كافـتراضي لضمان التوافقية العالية في Docker
 device = "cpu"
 if os.getenv("ENVIRONMENT") == "local":
     try:
@@ -32,6 +35,44 @@ if os.getenv("ENVIRONMENT") == "local":
         pass
 
 model = SentenceTransformer("intfloat/multilingual-e5-base", device=device)
+
+
+async def encode_passage(text: str) -> List[float]:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _embedding_executor,
+        lambda: model.encode(f"passage: {text}", normalize_embeddings=True).tolist(),
+    )
+
+
+async def encode_query(text: str) -> List[float]:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _embedding_executor,
+        lambda: model.encode(f"query: {text}", normalize_embeddings=True).tolist(),
+    )
+
+
+async def encode_passages_batch(texts: List[str]) -> List[List[float]]:
+    if not texts:
+        return []
+    prefixed = [f"passage: {t}" for t in texts]
+    loop = asyncio.get_running_loop()
+    arr = await loop.run_in_executor(
+        _embedding_executor,
+        lambda: model.encode(
+            prefixed,
+            batch_size=int(os.getenv("EMBED_BATCH_SIZE", "32")),
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        ),
+    )
+    return [row.tolist() for row in arr]
+
+
+def compute_content_hash(content: str) -> str:
+    return hashlib.sha256(f"passage: {content}".encode("utf-8")).hexdigest()
+
 
 # ─────────────────────────────────────────────
 # 2. REDIS (Session Memory & Caching)
@@ -49,7 +90,6 @@ class RedisStore:
             history = []
             for entry in raw:
                 data = json.loads(entry)
-                # ⚡ IMPORTANT: Gemini expects 'model' role, not 'assistant'
                 role = "model" if data["role"] == "assistant" else data["role"]
                 history.append(types.Content(
                     role=role,
@@ -65,12 +105,11 @@ class RedisStore:
             redis_key = f"session:{session_key}"
             async with self.client.pipeline(transaction=True) as pipe:
                 pipe.rpush(redis_key, json.dumps({"role": role, "content": content}))
-                pipe.expire(redis_key, 86400) # 24 hours
+                pipe.expire(redis_key, 86400)
                 await pipe.execute()
         except Exception as e:
             log.warning(f"Redis write error: {e}")
 
-    # 🟢 الدوال المضافة والضرورية للـ Caching اللي استعملنا فـ main.py
     async def get_value(self, key: str) -> Optional[str]:
         return await self.client.get(key)
 
@@ -78,7 +117,6 @@ class RedisStore:
         await self.client.setex(key, expire, value)
 
     async def clear_search_cache(self):
-        """مسح جميع نتائج البحث المخزنة مؤقتاً"""
         keys = await self.client.keys("cache:search:*")
         if keys:
             await self.client.delete(*keys)
@@ -86,86 +124,12 @@ class RedisStore:
     async def close(self):
         await self.client.close()
 
+
 redis_store = RedisStore()
 
-# ─────────────────────────────────────────────
-# 3. CHROMADB (Semantic Search)
-# ─────────────────────────────────────────────
-class ChromaDB:
-    def __init__(self):
-        host = os.getenv("CHROMA_HOST", "localhost")
-        port = int(os.getenv("CHROMA_PORT", "8000"))
-        token = os.getenv("CHROMA_TOKEN")
-
-        settings = Settings(
-            chroma_client_auth_provider="chromadb.auth.token_authn.TokenAuthClientProvider",
-            chroma_client_auth_credentials=token
-        ) if token else Settings()
-
-        self.client = chromadb.HttpClient(host=host, port=port, settings=settings)
-        self.collection = self.client.get_or_create_collection("smart_tijara_products")
-
-    async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any]):
-        loop = asyncio.get_running_loop()
-        # Ensure embedding uses 'passage: ' prefix for e5 model documents
-        embedding = await loop.run_in_executor(
-            _embedding_executor,
-            lambda: model.encode(f"passage: {content}").tolist()
-        )
-        
-        # Merge seller_id and product_id into metadata for filtering
-        full_metadata = {**metadata, "seller_id": seller_id, "product_id": product_id}
-        
-        await loop.run_in_executor(
-            _chroma_executor,
-            functools.partial(
-                self.collection.upsert,
-                ids=[product_id],
-                embeddings=[embedding],
-                metadatas=[full_metadata],
-                documents=[content]
-            )
-        )
-
-    async def delete_product(self, seller_id: str, product_id: str):
-        # We use product_id as the primary key in ChromaDB
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            _chroma_executor,
-            functools.partial(
-                self.collection.delete,
-                ids=[product_id]
-            )
-        )
-
-    async def semantic_search(self, query: str, seller_id: str) -> List[str]:
-        loop = asyncio.get_running_loop()
-        embedding = await loop.run_in_executor(
-            _embedding_executor,
-            lambda: model.encode(f"query: {query}").tolist()
-        )
-
-        results = await loop.run_in_executor(
-            _chroma_executor,
-            functools.partial(
-                self.collection.query,
-                query_embeddings=[embedding],
-                n_results=3,
-                where={"seller_id": seller_id}
-            )
-        )
-
-        ids = []
-        if results.get("metadatas") and results["metadatas"][0]:
-            for meta in results["metadatas"][0]:
-                if "product_id" in meta:
-                    ids.append(meta["product_id"])
-        return ids
-
-chroma_db = ChromaDB()
 
 # ─────────────────────────────────────────────
-# 4. POSTGRESQL (Real-time Details)
+# 3. POSTGRESQL (Relational data)
 # ─────────────────────────────────────────────
 class PostgresDB:
     def __init__(self):
@@ -183,11 +147,19 @@ class PostgresDB:
                             user=os.getenv("POSTGRES_USER"),
                             password=os.getenv("POSTGRES_PASSWORD"),
                             database=os.getenv("POSTGRES_DB"),
-                            min_size=1,
-                            max_size=10 # ⚡ OPTIMIZATION: تحديد حجم الـ Pool
+                            min_size=int(os.getenv("PG_POOL_MIN", "2")),
+                            max_size=int(os.getenv("PG_POOL_MAX", "20")),
+                            init=self._register_codecs,
                         )
                     except Exception as e:
                         log.error(f"Failed to create Postgres pool: {e}")
+
+    @staticmethod
+    async def _register_codecs(conn):
+        try:
+            await register_vector(conn)
+        except Exception as e:
+            log.warning(f"pgvector codec registration failed: {e}")
 
     async def get_products_by_ids(self, product_ids: List[str]) -> List[Dict[str, Any]]:
         if not product_ids:
@@ -200,10 +172,14 @@ class PostgresDB:
 
         try:
             async with self.pool.acquire() as conn:
-                # ⚡ OPTIMIZATION: ::uuid[] باش مايطيحش ليك إيرور ديال Type Casting
-                # ⬅️ التعديل هنا: رديناها stock_quantity AS stock
                 rows = await conn.fetch(
-                    "SELECT name, price, stock_quantity AS stock FROM products WHERE id = ANY($1::uuid[])",
+                    """SELECT name,
+                              price,
+                              stock_quantity            AS stock,
+                              COALESCE(description, '') AS description,
+                              category
+                       FROM products
+                       WHERE id = ANY ($1::uuid[])""",
                     product_ids
                 )
                 return [dict(r) for r in rows]
@@ -211,10 +187,194 @@ class PostgresDB:
             log.error(f"Error fetching products from Postgres: {e}")
             return []
 
-    # 🟢 ضرورية باش يتسد الـ Pool فاش يطفى السيرفر (Graceful Shutdown)
     async def close(self):
         if self.pool:
             await self.pool.close()
             log.info("PostgreSQL connection pool closed.")
 
+
 postgres_db = PostgresDB()
+
+
+# ─────────────────────────────────────────────
+# 4. PGVECTOR STORE (vector search in Postgres)
+# ─────────────────────────────────────────────
+class PgVectorStore:
+    """Vector store backed by Postgres + pgvector. Same interface as the old ChromaDB."""
+
+    def __init__(self, postgres: PostgresDB):
+        self._postgres = postgres
+
+    async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any]):
+        await self._postgres._ensure_pool()
+        if self._postgres.pool is None:
+            raise RuntimeError("Postgres pool unavailable for pgvector upsert")
+
+        content_hash = compute_content_hash(content)
+
+        async with self._postgres.pool.acquire() as conn:
+            existing = await conn.fetchrow(
+                "SELECT content_hash FROM product_embeddings WHERE product_id = $1::uuid",
+                product_id,
+            )
+            if existing and existing["content_hash"] == content_hash:
+                log.debug("pgvector upsert skipped (unchanged) product_id=%s", product_id)
+                return
+
+            embedding = await encode_passage(content)
+            await conn.execute(
+                """
+                INSERT INTO product_embeddings
+                  (product_id, seller_id, embedding, content_hash, content,
+                   model_version, updated_at)
+                VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NOW())
+                ON CONFLICT (product_id) DO UPDATE SET
+                    embedding     = EXCLUDED.embedding,
+                    content_hash  = EXCLUDED.content_hash,
+                    content       = EXCLUDED.content,
+                    model_version = EXCLUDED.model_version,
+                    updated_at    = NOW()
+                """,
+                product_id, seller_id, embedding, content_hash, content, EMBEDDING_MODEL_VERSION,
+            )
+
+    async def upsert_products_batch(self, items: List[Tuple[str, str, str, Dict[str, Any]]],
+                                   embeddings: Optional[List[List[float]]] = None):
+        if not items:
+            return
+        await self._postgres._ensure_pool()
+        if self._postgres.pool is None:
+            raise RuntimeError("Postgres pool unavailable for pgvector batch upsert")
+
+        contents = [c for _, _, c, _ in items]
+        hashes = [compute_content_hash(c) for c in contents]
+
+        async with self._postgres.pool.acquire() as conn:
+            existing_rows = await conn.fetch(
+                "SELECT product_id::text AS pid, content_hash FROM product_embeddings WHERE product_id = ANY($1::uuid[])",
+                [pid for _, pid, _, _ in items],
+            )
+            existing = {r["pid"]: r["content_hash"] for r in existing_rows}
+
+            to_embed_idx = [i for i, (_, pid, _, _) in enumerate(items) if existing.get(pid) != hashes[i]]
+            if not to_embed_idx:
+                log.info("pgvector batch upsert: all %d items unchanged", len(items))
+                return
+
+            if embeddings is None:
+                texts = [contents[i] for i in to_embed_idx]
+                computed = await encode_passages_batch(texts)
+            else:
+                computed = [embeddings[i] for i in to_embed_idx]
+
+            rows = []
+            for k, i in enumerate(to_embed_idx):
+                seller_id, product_id, content, _meta = items[i]
+                rows.append((product_id, seller_id, computed[k], hashes[i], content, EMBEDDING_MODEL_VERSION))
+
+            async with conn.transaction():
+                await conn.executemany(
+                    """
+                    INSERT INTO product_embeddings
+                      (product_id, seller_id, embedding, content_hash, content,
+                       model_version, updated_at)
+                    VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NOW())
+                    ON CONFLICT (product_id) DO UPDATE SET
+                        embedding     = EXCLUDED.embedding,
+                        content_hash  = EXCLUDED.content_hash,
+                        content       = EXCLUDED.content,
+                        model_version = EXCLUDED.model_version,
+                        updated_at    = NOW()
+                    """,
+                    rows,
+                )
+
+        log.info("pgvector batch upsert ok: total=%d embedded=%d skipped=%d",
+                 len(items), len(to_embed_idx), len(items) - len(to_embed_idx))
+
+    async def delete_product(self, seller_id: str, product_id: str):
+        await self._postgres._ensure_pool()
+        if self._postgres.pool is None:
+            return
+        async with self._postgres.pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM product_embeddings WHERE product_id = $1::uuid",
+                product_id,
+            )
+
+    async def semantic_search(self, query: str, seller_id: str) -> List[str]:
+        await self._postgres._ensure_pool()
+        if self._postgres.pool is None:
+            return []
+
+        embedding = await encode_query(query)
+
+        async with self._postgres.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT product_id::text AS product_id
+                FROM product_embeddings
+                WHERE seller_id = $1::uuid
+                ORDER BY embedding <=> $2
+                LIMIT 3
+                """,
+                seller_id, embedding,
+            )
+        return [r["product_id"] for r in rows]
+
+    async def hybrid_search(self, query: str, seller_id: str, top_k: int = 3) -> List[str]:
+        """
+        Performs Hybrid Search combining Vector Search and Full-Text Search (FTS)
+        using the Reciprocal Rank Fusion (RRF) algorithm.
+        """
+        await self._postgres._ensure_pool()
+        if self._postgres.pool is None:
+            return []
+
+        # 1. Compute embedding for Vector Search
+        embedding = await encode_query(query)
+
+        # 2. Execute unified RRF query
+        async with self._postgres.pool.acquire() as conn:
+            # We fetch top 20 from each to have a healthy overlap for RRF
+            rows = await conn.fetch(
+                """
+                WITH vector_search AS (
+                    SELECT product_id,
+                           ROW_NUMBER() OVER (ORDER BY embedding <=> $2) as rank
+                    FROM product_embeddings
+                    WHERE seller_id = $1::uuid
+                    ORDER BY embedding <=> $2
+                    LIMIT 20
+                ),
+                fts_search AS (
+                    SELECT id as product_id,
+                           ROW_NUMBER() OVER (ORDER BY ts_rank_cd(fts, websearch_to_tsquery('simple', $3)) DESC) as rank
+                    FROM products
+                    WHERE seller_id = $1::uuid
+                      AND fts @@ websearch_to_tsquery('simple', $3)
+                    ORDER BY rank
+                    LIMIT 20
+                )
+                SELECT COALESCE(v.product_id, f.product_id)::text as product_id
+                FROM vector_search v
+                FULL OUTER JOIN fts_search f ON v.product_id = f.product_id
+                ORDER BY (
+                    COALESCE(1.0 / (60 + v.rank), 0.0) +
+                    COALESCE(1.0 / (60 + f.rank), 0.0)
+                ) DESC
+                LIMIT $4
+                """,
+                seller_id,
+                embedding,
+                query,
+                top_k
+            )
+        
+        return [r["product_id"] for r in rows]
+
+
+# ─────────────────────────────────────────────
+# Public binding (used by main.py)
+# ─────────────────────────────────────────────
+vector_db = PgVectorStore(postgres_db)

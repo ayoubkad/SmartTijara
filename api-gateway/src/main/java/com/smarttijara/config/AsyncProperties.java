@@ -15,7 +15,10 @@ public record AsyncProperties(
         WebhookProps webhook,
 
         // الخصائص ديال الـ AI
-        AiCallProps aiCall
+        AiCallProps aiCall,
+
+        // Pool dédié pour l'ingestion AI post-commit (séparé des webhooks).
+        IngestionProps ingestion
 ) {
     public record WebhookProps(
             int corePoolSize,
@@ -24,6 +27,12 @@ public record AsyncProperties(
     ) {}
 
     public record AiCallProps(
+            int corePoolSize,
+            int maxPoolSize,
+            int queueCapacity
+    ) {}
+
+    public record IngestionProps(
             int corePoolSize,
             int maxPoolSize,
             int queueCapacity

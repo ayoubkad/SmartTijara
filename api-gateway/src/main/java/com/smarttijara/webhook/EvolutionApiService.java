@@ -25,10 +25,11 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class EvolutionApiService {
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(EvolutionApiService.class);
 
     private static final String INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
     private static final String SEND_TEXT_PATH = "/message/sendText/{instanceName}";

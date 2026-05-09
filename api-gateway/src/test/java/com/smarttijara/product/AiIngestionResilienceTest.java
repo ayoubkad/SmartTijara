@@ -52,7 +52,7 @@ import lombok.extern.slf4j.Slf4j;
 class AiIngestionResilienceTest {
 
     @Container
-    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:15.7-alpine3.20")
+    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("pgvector/pgvector:pg15")
             .withDatabaseName("smarttijara_test")
             .withUsername("test")
             .withPassword("test");

@@ -27,7 +27,9 @@ public class AsyncConfig implements AsyncConfigurer {
     private final AsyncProperties properties;
     private final MeterRegistry meterRegistry;
 
-    // ✅ FIX 1: @Bean منفصلة — مشي override ديال AsyncConfigurer
+    // ✅ Dedicated pool for WhatsApp webhooks.
+    // Uses CallerRunsPolicy as a last resort because webhook arrival is unpredictable,
+    // but the low maxPoolSize prevents complete system saturation.
     @Bean(name = "webhookExecutor")
     public ThreadPoolTaskExecutor webhookExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -40,7 +42,7 @@ public class AsyncConfig implements AsyncConfigurer {
         executor.setAwaitTerminationSeconds(30);
         executor.initialize();
 
-        // ✅ FIX 2: monitor() بعد initialize() — مشي بدلها
+        // ✅ FIX: monitor() after initialize()
         ExecutorServiceMetrics.monitor(
                 meterRegistry,
                 executor.getThreadPoolExecutor(),
@@ -83,10 +85,55 @@ public class AsyncConfig implements AsyncConfigurer {
         return executor;
     }
 
-    // ✅ FIX 3: getAsyncExecutor() ترجع الـ webhookExecutor bean بالاسم
+    /**
+     * Dedicated pool for AFTER_COMMIT product ingestion fan-out. Separating this
+     * from {@link #webhookExecutor()} prevents a CSV bulk import from starving
+     * live WhatsApp webhook processing. We use AbortPolicy so failed dispatches
+     * surface immediately and let the reconciliation job pick them up later via
+     * the {@code ai_ingestion_status} column.
+     */
+    @Bean(name = "ingestionExecutor")
+    public ThreadPoolTaskExecutor ingestionExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(properties.ingestion().corePoolSize());
+        executor.setMaxPoolSize(properties.ingestion().maxPoolSize());
+        executor.setQueueCapacity(properties.ingestion().queueCapacity());
+        executor.setThreadNamePrefix("ingest-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(30);
+        executor.initialize();
+
+        ExecutorServiceMetrics.monitor(
+                meterRegistry,
+                executor.getThreadPoolExecutor(),
+                "ingestion_executor"
+        );
+
+        log.info("ingestionExecutor initialized: core={} max={} queue={}",
+                properties.ingestion().corePoolSize(),
+                properties.ingestion().maxPoolSize(),
+                properties.ingestion().queueCapacity()
+        );
+
+        return executor;
+    }
+
+    /**
+     * Dedicated pool for @Async methods without a qualifier.
+     * Uses AbortPolicy to avoid strangling Tomcat threads (Bomb 1 fix).
+     * This overrides the default AsyncConfigurer executor.
+     */
     @Override
     public Executor getAsyncExecutor() {
-        return webhookExecutor();
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(properties.defaultCorePoolSize());
+        executor.setMaxPoolSize(properties.defaultMaxPoolSize());
+        executor.setQueueCapacity(properties.defaultQueueCapacity());
+        executor.setThreadNamePrefix("default-async-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.initialize();
+        return executor;
     }
 
     @Override

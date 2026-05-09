@@ -1,7 +1,7 @@
 services:
 
   postgres:
-    image: postgres:15.7-alpine3.20
+    image: pgvector/pgvector:pg15
     container_name: smarttijara_postgres
     restart: unless-stopped
     env_file: .env
@@ -11,6 +11,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d
     ports:
       - "127.0.0.1:5432:5432"
     networks:
@@ -38,24 +39,6 @@ services:
       timeout: 5s
       retries: 5
 
-  chromadb:
-    image: chromadb/chroma:0.5.5
-    container_name: smarttijara_chroma
-    restart: unless-stopped
-    environment:
-      - IS_PERSISTENT=TRUE
-      - PERSIST_DIRECTORY=/chroma/chroma
-      - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_TOKEN}
-      - CHROMA_SERVER_AUTHN_PROVIDER=chromadb.auth.token_authn.TokenAuthenticationServerProvider
-    volumes:
-      - chroma_data:/chroma/chroma
-    networks:
-      - smarttijara_network
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
 
   fastapi:
     build:
@@ -66,9 +49,6 @@ services:
     env_file: .env
     environment:
       ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
-      CHROMA_HOST: chromadb
-      CHROMA_PORT: 8000
-      CHROMA_TOKEN: ${CHROMA_TOKEN}
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
@@ -76,13 +56,15 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      USE_PGVECTOR: "true"   # أو DUAL_WRITE حسب المرحلة
     ports:
       - "127.0.0.1:8001:8001"
     networks:
       - smarttijara_network
     depends_on:
-      chromadb:
-        condition: service_healthy
       redis:
         condition: service_healthy
       postgres:

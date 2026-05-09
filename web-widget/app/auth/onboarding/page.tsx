@@ -8,7 +8,7 @@ import api, {
   WhatsAppProvisioningStatus,
 } from '@/lib/api';
 import axios, { AxiosError } from 'axios';
-import { AlertCircle, CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, RotateCcw, Store, ArrowRight, Smartphone, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 
 const QR_POLL_INTERVAL_MS = 3000;
@@ -251,143 +251,135 @@ export default function WhatsAppOnboardingPage() {
 
   // ── Render ──────────────────────────────────
   return (
-      <div className="relative min-h-screen overflow-hidden bg-slate-50 flex flex-col justify-center items-center p-4">
-        <div className="absolute top-0 -left-4 w-72 h-72 bg-brand-300 rounded-full mix-blend-multiply filter blur-2xl opacity-70 animate-blob" />
-        <div className="absolute top-0 -right-4 w-72 h-72 bg-brand-400 rounded-full mix-blend-multiply filter blur-2xl opacity-70 animate-blob animation-delay-2000" />
-        <div className="absolute -bottom-8 left-20 w-72 h-72 bg-emerald-300 rounded-full mix-blend-multiply filter blur-2xl opacity-70 animate-blob animation-delay-4000" />
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-slate-100 p-6 lg:p-12">
+      <div className="animate-fade-in-up relative z-10 w-full max-w-2xl space-y-10 overflow-hidden rounded-lg border border-slate-200 bg-white p-8 text-center shadow-premium lg:p-12">
+        <div className="absolute left-0 top-0 h-1 w-full bg-slate-950" />
 
-        <div
-            className="relative w-full max-w-lg glass-panel p-10 text-center space-y-6 rounded-3xl animate-fade-in-up z-10"
-            role="region"
-            aria-label="WhatsApp onboarding"
-        >
-          {/* Status Icon */}
-          <div className="mx-auto flex items-center justify-center h-20 w-20 rounded-full ring-8 mb-6">
-            {isReady ? (
-                <div className="h-20 w-20 rounded-full bg-emerald-100 ring-8 ring-emerald-50 flex items-center justify-center">
-                  <CheckCircle2 className="h-10 w-10 text-emerald-600" aria-hidden="true" />
-                </div>
-            ) : isFailed ? (
-                <div className="h-20 w-20 rounded-full bg-red-100 ring-8 ring-red-50 flex items-center justify-center">
-                  <AlertCircle className="h-10 w-10 text-red-600" aria-hidden="true" />
-                </div>
-            ) : (
-                <div className="h-20 w-20 rounded-full bg-brand-100 ring-8 ring-brand-50 flex items-center justify-center">
-                  <Loader2 className="h-10 w-10 text-brand-600 animate-spin" aria-hidden="true" />
-                </div>
-            )}
+        {/* Header */}
+        <div className="space-y-4">
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-lg border border-slate-200 bg-slate-50">
+            <Store className="h-8 w-8 text-brand-700" />
           </div>
-
-          {/* Title */}
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">
-            {isReady
-                ? 'WhatsApp Connected'
-                : isFailed
-                    ? 'QR Code Expired'
-                    : 'Connect WhatsApp'}
+          <h1 className="text-4xl font-bold text-slate-950">
+            {isReady ? 'Successfully Connected!' : 'Connect your WhatsApp'}
           </h1>
-
-          {/* Description */}
-          <p className="text-slate-600 leading-relaxed text-lg">
-            {isReady
-                ? 'Your WhatsApp is now connected. Redirecting to your dashboard...'
-                : isFailed
-                    ? 'This QR code expired before being scanned. Generate a new code and scan it in WhatsApp.'
-                    : 'Scan the QR code below in WhatsApp to activate your SmartTijara AI assistant.'}
+          <p className="mx-auto max-w-md text-lg text-slate-500">
+            {isReady 
+              ? 'Your account is ready. Redirecting you to the dashboard...' 
+              : 'Link your business WhatsApp to enable AI-powered sales and inventory management.'}
           </p>
+        </div>
 
-          {/* Live region for screen readers */}
-          <div aria-live="polite" aria-atomic="true" className="sr-only">
-            {isReady && 'WhatsApp connected successfully. Redirecting automatically.'}
-            {isFailed && `Error: ${detail ?? 'QR code expired.'}`}
-            {!isReady && !isFailed && detail}
+        {/* Progress Steps */}
+        {!isReady && (
+          <div className="flex items-center justify-center gap-4 py-4">
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-950 font-bold text-white">1</div>
+              <span className="text-xs font-medium text-slate-500">Register</span>
+            </div>
+            <div className="h-px w-12 bg-slate-200" />
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex h-10 w-10 animate-pulse items-center justify-center rounded-full border border-brand-200 bg-brand-50 font-bold text-brand-700">2</div>
+              <span className="text-xs font-bold text-slate-950">Connect</span>
+            </div>
+            <div className="h-px w-12 bg-slate-200" />
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-slate-50 font-bold text-slate-400">3</div>
+              <span className="text-xs font-medium text-slate-400">Dashboard</span>
+            </div>
           </div>
+        )}
 
-          {/* QR Code */}
-          {!isFailed && (
-              <div className="flex justify-center py-2">
-                <div className="relative p-4 bg-white rounded-2xl shadow-sm border border-slate-100 group hover:shadow-md transition-shadow duration-300">
-                  <div className="absolute -inset-0.5 bg-gradient-to-r from-brand-400 to-emerald-400 rounded-2xl blur opacity-30 group-hover:opacity-60 transition duration-1000 group-hover:duration-200" />
-                  {qrCode ? (
-                      <img
-                          src={`data:image/png;base64,${qrCode}`}
-                          alt="WhatsApp QR code for pairing. Open WhatsApp on your phone, go to Settings > Linked Devices, and scan this code."
-                          className="relative w-64 h-64 object-contain rounded-xl bg-white"
-                      />
-                  ) : (
-                      <div className="relative w-64 h-64 rounded-xl bg-white flex flex-col items-center justify-center gap-3 text-slate-600">
-                        <Loader2 className="h-8 w-8 animate-spin text-brand-600" aria-hidden="true" />
-                        <p className="text-sm font-medium">
-                          {isLoading
-                              ? 'Loading WhatsApp QR code...'
-                              : 'Generating your QR code...'}
-                        </p>
-                      </div>
-                  )}
+        {/* QR Section */}
+        {!isFailed && !isReady && (
+          <div className="grid grid-cols-1 items-center gap-8 rounded-lg border border-slate-200 bg-slate-50 p-6 lg:grid-cols-2 lg:p-8">
+            <div className="text-left space-y-6">
+              <div className="space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100">
+                    <Smartphone className="h-5 w-5 text-emerald-700" />
+                  </div>
+                  <p className="text-sm font-semibold text-slate-950">Open WhatsApp</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-100">
+                    <ShieldCheck className="h-5 w-5 text-brand-700" />
+                  </div>
+                  <p className="text-sm font-semibold text-slate-950">Scan the QR code</p>
                 </div>
               </div>
-          )}
+              <div className="rounded-lg border border-slate-200 bg-white p-4">
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Go to <span className="font-medium text-slate-950">Settings &gt; Linked Devices</span> on your phone to scan.
+                </p>
+              </div>
+            </div>
 
-          {/* Failed State */}
-          {isFailed && (
-              <div className="space-y-4">
-                <div
-                    className="rounded-2xl border border-red-200 bg-red-50/80 p-4 text-left flex items-start gap-3"
-                    role="alert"
-                >
-                  <AlertCircle
-                      className="h-5 w-5 text-red-600 mt-0.5 flex-shrink-0"
-                      aria-hidden="true"
+            <div className="flex justify-center">
+              <div className="relative rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                {qrCode ? (
+                  <img
+                    src={`data:image/png;base64,${qrCode}`}
+                    alt="WhatsApp QR Code"
+                    className="relative w-48 h-48 object-contain"
                   />
-                  <div>
-                    <p className="text-sm font-semibold text-red-800">
-                      QR Code Expired
-                    </p>
-                    <p className="text-sm text-red-700">
-                      {detail ??
-                          'The previous QR code is no longer valid. Generate a new one to continue.'}
-                    </p>
+                ) : (
+                  <div className="relative flex h-48 w-48 flex-col items-center justify-center gap-3 rounded-lg bg-slate-50 text-slate-400">
+                    <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
+                    <span className="text-[10px] font-bold uppercase">Loading...</span>
                   </div>
-                </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
+        {/* Success / Failure Feedback */}
+        {(isReady || isFailed) && (
+          <div className="space-y-6 animate-scale-in">
+             <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-lg border border-slate-200 bg-slate-50">
+              {isReady ? (
+                <CheckCircle2 className="h-11 w-11 text-emerald-600" />
+              ) : (
+                <AlertCircle className="h-11 w-11 text-red-600" />
+              )}
+            </div>
+            
+            {isFailed && (
+              <div className="space-y-4">
+                <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                  {detail || 'The QR code has expired. Please generate a new one.'}
+                </div>
                 <button
-                    type="button"
-                    onClick={handleRetry}
-                    disabled={isRetrying}
-                    className="btn-brand w-full inline-flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-60"
-                    aria-busy={isRetrying}
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={isRetrying}
+                  className="btn-brand w-full py-4"
                 >
                   {isRetrying ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                        <span>Generating...</span>
-                      </>
+                    <Loader2 className="h-5 w-5 animate-spin mx-auto" />
                   ) : (
-                      <>
-                        <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                        <span>Generate New Code</span>
-                      </>
+                    <span className="flex items-center justify-center gap-2">
+                      <RotateCcw className="h-5 w-5" /> Generate New Code
+                    </span>
                   )}
                 </button>
               </div>
-          )}
+            )}
 
-          {/* Success State */}
-          {isReady && (
-              <Link
-                  href="/dashboard/products"
-                  onClick={clearRedirectTimer}
-                  className="btn-brand w-full inline-flex items-center justify-center"
-              >
-                Continue to Dashboard
+            {isReady && (
+              <Link href="/dashboard/products" className="btn-brand flex w-full items-center justify-center gap-2 py-4 text-lg">
+                Go to Dashboard <ArrowRight className="h-5 w-5" />
               </Link>
-          )}
+            )}
+          </div>
+        )}
 
-          {/* Detail message */}
-          {!isFailed && detail && !isReady && (
-              <p className="text-sm text-slate-500">{detail}</p>
-          )}
-        </div>
+        {/* Footer info */}
+        {!isReady && !isFailed && detail && (
+          <p className="text-sm text-slate-500 animate-pulse">{detail}</p>
+        )}
       </div>
+    </div>
   );
 }

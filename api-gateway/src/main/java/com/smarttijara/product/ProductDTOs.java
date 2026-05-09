@@ -21,6 +21,15 @@ public final class ProductDTOs {
     ) {
     }
 
+    public record UpdateProductRequest(
+            @NotBlank String name,
+            @NotBlank String description,
+            @NotNull @Positive BigDecimal price,
+            @NotBlank String category,
+            @NotNull @Positive Integer stockQuantity
+    ) {
+    }
+
     public record ProductResponse(
             UUID id,
             UUID sellerId,
@@ -48,4 +57,6 @@ public final class ProductDTOs {
             );
         }
     }
+    
+    public record BulkImportResponse(int importedCount) {}
 }

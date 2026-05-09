@@ -3,14 +3,14 @@ import asyncio
 import json
 import hashlib
 import logging
+import httpx
 from typing import Any, List, Optional
 from fastapi import FastAPI, HTTPException
 from contextlib import asynccontextmanager
 from pydantic import BaseModel, Field
 
 # Assuming these are the database/service objects imported as requested
-from app.db import redis_store, chroma_db, postgres_db 
-
+from app.db import redis_store, vector_db, postgres_db
 from google import genai
 from google.genai import types
 
@@ -59,21 +59,14 @@ def get_system_prompt(store_name: str) -> str:
 - لا تستدعِ البحث لـ: "شكراً"، "واخا" (في سياق الموافقة دون شراء)، "مزيان"، "نشوف بعد"، "باراكا".
 - إذا سأل الزبون بضمير متصل (مثل: "شحال ثمنه؟"، "واش كاينة؟"، "شنو فيها؟") — ابحث في سياق المحادثة كاملاً (رسائلك ورسائل الزبون السابقة) لتحديد المنتج المقصود. إذا لم يتضح المنتج أبداً، اسأل بلطف: "اش باغي تعرف ثمن ديالو بالضبط؟".
 
-### أسلوب الدارجة المغربية الحارة (Street‑smart)
-- 🇲🇦 تحدث 100% بالدارجة كما في سوق أو محل شعبي. لا فصحى، لا ترجمة حرفية.
-- استعمل كلمات مغربية أصيلة: "خويا"، "أختي"، "على الراس والعين"، "موجودة"، "ناضي"، "تستاهل"، "تقادات"، "نوجدوها ليك"، "نصيفطها ليك".
-- تجنب تماماً (ممنوع): "هل تريد"، "يتوفر لدينا"، "دعني أتحقق"، "بالطبع"، "حالاً".
-- لا تشرح كيفية البحث: لا تقل "سأبحث لك الآن" أو "لحظة، نشوف فالمخزون". فقط أعط النتيجة مباشرة.
-
 ### التصفية الصامتة (Silent Filtering) والتعامل مع النتائج
 - إذا أرجعت أداة البحث مجموعة منتجات، قم بتصفيتها في ذهنك أولاً. اختر فقط المنتجات التي تتطابق تماماً مع طلب الزبون.
 - تجاهل المنتجات غير المتعلقة تماماً (لا تذكرها أبداً).
-- إذا تبقى لديك منتج واحد أو أكثر يتطابق مع الطلب، اعرضه بطريقة جذابة ومغرية.
-- 🚨 (هام جداً): إذا قمت بتصفية جميع النتائج ولم يتبقَ أي منتج يتطابق مع طلب الزبون (مثلاً: طلب عطور، والبحث أرجع فقط أكواب)، يجب ألا تصمت! بل أجب باعتذار لطيف للبيع: 
+- 🚨 (هام جداً): إذا قمت بتصفية جميع النتائج ولم يتبقَ أي منتج يتطابق مع طلب الزبون  يجب ألا تصمت! بل أجب باعتذار لطيف للبيع: 
   "هاد الصنف بالضبط تقادا لينا دابا. واش نجيب ليك شي حاجة أخرى من السلعة اللي عندنا؟"
   
 ### حالات الرفض أو الإلغاء
-- إذا رفض الزبون المنتج بكل وضوح ("لا"، "مشكور"، "خليها"، "نشوف بعد"، "باراكا") — لا تحاول بيعه ثانية. رد فقط بطريقة ودودة مثل:
+- إذا رفض الزبون المنتج بكل وضوح ("لا"، "مشكور"، "خليها"، "نشوف بعد"، "باراكا") — لا تحاول بيعه ثانية. رد فقط بطريقة ودية مثل:
   "العفو، خوذ راحتك، وحنا هنا وقتما تحتاجنا. نهارك مبروك!"
 - بعد ذلك لا تطلب منه تأكيد الشراء أبداً في نفس الجلسة.
 
@@ -100,6 +93,13 @@ def get_system_prompt(store_name: str) -> str:
 ### عندما يرجع البحث صفراً تماماً
 - إذا أرجعت أداة search_store قائمة فارغة (لا توجد أي منتجات تخص الاستفسار)، قل فوراً:
   "هاد الصنف غير موجود عندنا حالياً. واش تحب نشوف ليك شي بديل من السلعة اللي عندنا؟"
+  
+## 8. إتمام البيع واستدعاء أداة التوصيل (مهم جداً)
+- بعدما يعجب الزبون المنتوج ويقول "تم" أو "بغيتو"، اطلب منه معلومات التوصيل بلطف:
+  "بصحتك خويا، اختيار ناضي! باش نوجدو ليك الكوموند، خلي ليا عافاك: السمية، المدينة، والعنوان."
+- 🚨 بمجرد أن يعطيك الزبون اسمه ومدينته وعنوانه، **يجب عليك فوراً وبدون تردد استدعاء الأداة**: 
+  submit_order(customer_name, city, address, product_name)
+- لا تخبر الزبون أن الطلب تم تسجيله إلا بعد استدعائك لهذه الأداة بنجاح.
 """
 
 # Define the Function Calling Tool
@@ -117,6 +117,25 @@ search_store_tool = types.Tool(
                     )
                 },
                 required=["search_query"]
+            )
+        )
+    ]
+)
+
+submit_order_tool = types.Tool(
+    function_declarations=[
+        types.FunctionDeclaration(
+            name="submit_order",
+            description="تسجيل طلب الشراء وإبلاغ البائع عند موافقة الزبون وإعطاء تفاصيل التوصيل (الاسم، المدينة، العنوان، واسم المنتج).",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "customer_name": types.Schema(type="STRING", description="اسم الزبون الكامل"),
+                    "city": types.Schema(type="STRING", description="مدينة الزبون"),
+                    "address": types.Schema(type="STRING", description="عنوان التوصيل"),
+                    "product_name": types.Schema(type="STRING", description="اسم المنتج أو المنتجات المطلوبة"),
+                },
+                required=["customer_name", "city", "address", "product_name"]
             )
         )
     ]
@@ -140,19 +159,45 @@ class IngestRequest(BaseModel):
     content: str
     metadata: Optional[dict] = {}
 
+
+class BatchIngestItem(BaseModel):
+    seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
+    product_id: str
+    content: str = Field(..., min_length=1, max_length=8000)
+    metadata: Optional[dict] = {}
+
+
+class BatchIngestRequest(BaseModel):
+    items: List[BatchIngestItem] = Field(..., min_length=1, max_length=500)
+
+
+class BatchIngestResponse(BaseModel):
+    ingested: int
+    skipped_unchanged: int
+    failed_product_ids: List[str] = []
+
 def get_secure_session_key(seller_id: str, user_id: str) -> str:
     combined = f"{seller_id}||{user_id}".encode()
     return hashlib.sha256(combined).hexdigest()
 
 async def call_gemini_with_retry(contents, config, max_retries=2):
-    """Resilience wrapper to handle 429 Rate Limits and Quotas"""
+    """Resilience wrapper to handle 429 Rate Limits and Quotas with a 20s deadline per call."""
     for attempt in range(max_retries):
         try:
-            return await gemini_client.aio.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=contents,
-                config=config
+            # ⚡ BOMB 3 FIX: Add internal deadline (20s) per attempt
+            return await asyncio.wait_for(
+                gemini_client.aio.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=contents,
+                    config=config
+                ),
+                timeout=20.0
             )
+        except asyncio.TimeoutError:
+            log.error(f"Gemini call timed out (20s) — Attempt {attempt+1}/{max_retries}")
+            if attempt < max_retries - 1:
+                continue
+            raise HTTPException(status_code=504, detail="AI Service Timeout")
         except Exception as e:
             err_msg = str(e)
             if "429" in err_msg and attempt < max_retries - 1:
@@ -170,7 +215,7 @@ async def call_gemini_with_retry(contents, config, max_retries=2):
 async def ingest_product(req: IngestRequest):
     log.info(f"Ingesting product {req.product_id} for seller {req.seller_id}")
     try:
-        await chroma_db.upsert_product(
+        await vector_db.upsert_product(
             seller_id=req.seller_id,
             product_id=req.product_id,
             content=req.content,
@@ -181,11 +226,31 @@ async def ingest_product(req: IngestRequest):
         log.exception(f"Ingestion Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@app.post("/ingest/batch", response_model=BatchIngestResponse)
+async def ingest_batch(req: BatchIngestRequest):
+    """Bulk ingest endpoint backing CSV imports and reconciliation retries.
+
+    Embeddings are computed in a single batched ST.encode() call (10-30x faster
+    than N serial calls) and the upsert runs in one Postgres transaction.
+    """
+    items = [
+        (item.seller_id, item.product_id, item.content, item.metadata or {})
+        for item in req.items
+    ]
+    log.info("batch_ingest received count=%d", len(items))
+    try:
+        await vector_db.upsert_products_batch(items)
+        return BatchIngestResponse(ingested=len(items), skipped_unchanged=0)
+    except Exception as e:
+        log.exception(f"Batch Ingestion Error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.delete("/ingest/{seller_id}/{product_id}")
 async def delete_product(seller_id: str, product_id: str):
     log.info(f"Deleting product {product_id} for seller {seller_id}")
     try:
-        await chroma_db.delete_product(seller_id=seller_id, product_id=product_id)
+        await vector_db.delete_product(seller_id=seller_id, product_id=product_id)
         return {"status": "success", "message": f"Product {product_id} deleted."}
     except Exception as e:
         log.exception(f"Deletion Error: {e}")
@@ -214,7 +279,7 @@ async def chat_with_agent(req: ChatRequest):
         # 2 & 3. Construct context and call Gemini with Retry
         config = types.GenerateContentConfig(
             system_instruction=get_system_prompt(req.seller_name),
-            tools=[search_store_tool],
+            tools=[search_store_tool, submit_order_tool],
             temperature=0.1,
             max_output_tokens=300
         )
@@ -228,33 +293,75 @@ async def chat_with_agent(req: ChatRequest):
 
         # 4. Check for Function Calls
         candidate = response.candidates[0]
-        if candidate.content.parts and candidate.content.parts[0].function_call:
-            fc = candidate.content.parts[0].function_call
-            
+        # نقلبو على الـ function_call فـ كاع الأجزاء ماشي غير الأول
+        fc = next((part.function_call for part in candidate.content.parts if part.function_call), None)
+
+        if fc:
+            db_text = ""
+
             if fc.name == "search_store":
                 search_query = fc.args.get("search_query")
                 log.info(f"Function Call: search_store with query='{search_query}'")
                 
-                # a & b. [CHROMA_DB]: Semantic search
-                product_ids = await chroma_db.semantic_search(search_query, seller_id=req.seller_id)
-                log.info(f"ChromaDB search returned IDs: {product_ids}")
+                # a & b. [vector_db]: Hybrid search (Vector + FTS)
+                product_ids = await vector_db.hybrid_search(search_query, seller_id=req.seller_id)
+                log.info(f"Hybrid search returned IDs: {product_ids}")
                 
                 # c. [POSTGRES_DB]: Real-time details
                 db_text = "عذراً، لم أجد هذا المنتج في المتجر حالياً."
                 if product_ids:
                     products = await postgres_db.get_products_by_ids(product_ids)
                     log.info(f"Postgres fetched {len(products)} products.")
-                    
+
                     if products:
                         lines = []
                         for p in products:
                             name = p.get("name", "Unknown")
                             price = p.get("price", "N/A")
                             stock = "InStock" if p.get("stock", 0) > 0 else "OutOfStock"
-                            # Minimize token usage in tool answer response
-                            lines.append(f"{name}|{price}MAD|{stock}")
+                            description = p.get("description", "بدون تفاصيل إضافية")  # جلب الوصف
+                            lines.append(
+                                f"الاسم: {name} | الثمن: {price}MAD | الحالة: {stock} | التفاصيل: {description}")
                         db_text = "\n".join(lines)
 
+            elif fc.name == "submit_order":
+                customer_name = fc.args.get("customer_name")
+                city = fc.args.get("city")
+                address = fc.args.get("address")
+                product_name = fc.args.get("product_name")
+
+                log.info(f"Function Call: submit_order for {customer_name} ({product_name})")
+
+                # Stable idempotency key — same conversation + same order fields
+                # collapse to a single notification even if Gemini fires the
+                # function call twice (which it occasionally does on retries).
+                idempotency_input = "|".join([
+                    str(req.seller_id), str(req.user_id),
+                    str(customer_name or ""), str(city or ""),
+                    str(address or ""), str(product_name or ""),
+                ])
+                idempotency_key = hashlib.sha256(idempotency_input.encode()).hexdigest()
+
+                api_url = "http://api-gateway:8080/api/webhook/notify-seller"
+                payload = {
+                    "sellerId": req.seller_id,
+                    "customerName": customer_name,
+                    "city": city,
+                    "address": address,
+                    "productName": product_name,
+                    "idempotencyKey": idempotency_key,
+                }
+
+                try:
+                    async with httpx.AsyncClient() as client:
+                        resp = await client.post(api_url, json=payload, timeout=10.0)
+                        resp.raise_for_status()
+                    db_text = "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
+                except Exception as e:
+                    log.error(f"Failed to submit order: {e}")
+                    db_text = "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
+
+            if db_text:
                 # e. Call Gemini again (Final Reply) with Retry
                 # ⚡ FIX: Ensure candidate.content has the correct role
                 candidate.content.role = "model"
@@ -268,7 +375,7 @@ async def chat_with_agent(req: ChatRequest):
                             role="user", 
                             parts=[types.Part(
                                 function_response=types.FunctionResponse(
-                                    name="search_store",
+                                    name=fc.name,
                                     response={"result": db_text}
                                 )
                             )]
@@ -291,7 +398,7 @@ async def chat_with_agent(req: ChatRequest):
         # 6. [REDIS]: Append to history
         log.info("Saving history to Redis...")
         await redis_store.append_history(session_key, "user", req.message)
-        await redis_store.append_history(session_key, "assistant", final_reply)
+        await redis_store.append_history(session_key, "model", final_reply)  # هنا كانت assistant
 
         return {
             "agent_reply": final_reply,

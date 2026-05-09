@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -46,6 +47,18 @@ public class ProductController {
         return productService.getProducts(sellerId, pageable);
     }
 
+    @PutMapping(value = "/{productId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<ProductDTOs.ProductResponse> updateProduct(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @org.springframework.web.bind.annotation.PathVariable UUID productId,
+            @Valid @RequestPart("product") ProductDTOs.UpdateProductRequest request,
+            @RequestPart(value = "image", required = false) MultipartFile image
+    ) {
+        UUID sellerId = requireSellerId(authenticatedSeller);
+        ProductDTOs.ProductResponse response = productService.updateProduct(sellerId, productId, request, image);
+        return ResponseEntity.ok(response);
+    }
+
     @org.springframework.web.bind.annotation.DeleteMapping("/{productId}")
     public ResponseEntity<Void> deleteProduct(
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
@@ -54,6 +67,16 @@ public class ProductController {
         UUID sellerId = requireSellerId(authenticatedSeller);
         productService.deleteProduct(sellerId, productId);
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping(value = "/bulk-import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<ProductDTOs.BulkImportResponse> bulkImportProducts(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @RequestPart("file") MultipartFile file
+    ) {
+        UUID sellerId = requireSellerId(authenticatedSeller);
+        ProductDTOs.BulkImportResponse response = productService.bulkImportProducts(sellerId, file);
+        return ResponseEntity.ok(response);
     }
 
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {

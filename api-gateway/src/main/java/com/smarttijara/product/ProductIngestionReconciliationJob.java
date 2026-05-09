@@ -4,6 +4,7 @@ import com.smarttijara.ai.AiModels;
 import com.smarttijara.ai.AiServiceClient;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -46,13 +47,31 @@ public class ProductIngestionReconciliationJob {
         }
 
         log.info("Reconciliation found {} stale AI ingestions", stale.size());
+
+        // Try a single batched call first — much cheaper on the embedder.
+        List<AiModels.IngestRequest> items = new ArrayList<>(stale.size());
+        for (Product p : stale) {
+            items.add(buildRequest(p));
+        }
+
+        try {
+            aiServiceClient.ingestProductBatch(new AiModels.BatchIngestRequest(items));
+            for (Product p : stale) {
+                statusService.markSuccess(p.getId());
+            }
+            log.info("Reconciliation batch complete via /ingest/batch succeeded={}", stale.size());
+            return;
+        } catch (Exception batchEx) {
+            log.warn("Reconciliation batch call failed (size={}), falling back to per-product retries: {}",
+                    stale.size(), batchEx.toString());
+        }
+
+        // Fallback: per-product so a single poison row cannot block the whole batch.
         int succeeded = 0;
         int failed = 0;
-
         for (Product product : stale) {
             try {
-                AiModels.IngestRequest request = buildRequest(product);
-                aiServiceClient.ingestProduct(request);
+                aiServiceClient.ingestProduct(buildRequest(product));
                 statusService.markSuccess(product.getId());
                 succeeded++;
             } catch (Exception ex) {
@@ -63,7 +82,7 @@ public class ProductIngestionReconciliationJob {
             }
         }
 
-        log.info("Reconciliation batch complete: succeeded={} failed={}", succeeded, failed);
+        log.info("Reconciliation per-product fallback complete: succeeded={} failed={}", succeeded, failed);
     }
 
     private AiModels.IngestRequest buildRequest(Product product) {

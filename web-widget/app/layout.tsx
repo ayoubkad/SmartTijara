@@ -1,11 +1,19 @@
 import { Inter } from 'next/font/google';
 import '@/app/globals.css';
+import type { Metadata, Viewport } from 'next';
 
-const inter = Inter({ subsets: ['latin'] });
+const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 
-export const metadata = {
-  title: 'SmartTijara Seller Dashboard',
-  description: 'Manage your SmartTijara store',
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  maximumScale: 1,
+  themeColor: '#F8FAFC',
+};
+
+export const metadata: Metadata = {
+  title: 'SmartTijara | AI-Powered Commerce Operations',
+  description: 'Transform your WhatsApp into a powerful sales engine with SmartTijara\'s AI-driven inventory and customer management.',
 };
 
 export default function RootLayout({
@@ -14,9 +22,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={inter.className}>
-      <body className="antialiased min-h-screen bg-slate-50">{children}</body>
+    <html lang="en" className={`${inter.variable} font-sans`}>
+      <body className="antialiased min-h-screen">
+        {children}
+      </body>
     </html>
   );
 }
-

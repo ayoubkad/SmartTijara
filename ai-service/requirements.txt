@@ -8,3 +8,5 @@ pydantic==2.7.0
 redis==5.0.8
 google-genai==1.0.0
 asyncpg==0.29.0
+pgvector==0.3.6
+numpy==1.26.4

@@ -19,15 +19,18 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
-@Slf4j
 @Service
 public class AiServiceClient {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiServiceClient.class);
+
     private static final String INGEST_PATH = "/ingest";
+    private static final String INGEST_BATCH_PATH = "/ingest/batch";
     private static final String CHAT_PATH = "/chat";
     private static final String GENERIC_AI_ERROR = "AI service request failed.";
 
-    private final RestClient restClient;
+    private final RestClient restClient;        // chat-tier (tight read-timeout)
+    private final RestClient ingestRestClient;  // ingest-tier (longer read-timeout)
     private final ObjectMapper objectMapper;
     @SuppressWarnings("unused")
     private final AiServiceRecoveryHandler recoveryHandler;
@@ -39,16 +42,31 @@ public class AiServiceClient {
         this.objectMapper = objectMapper;
         this.recoveryHandler = recoveryHandler;
 
-        org.springframework.http.client.SimpleClientHttpRequestFactory factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout((int) properties.connectTimeout().toMillis());
-        factory.setReadTimeout((int) properties.readTimeout().toMillis());
+        this.restClient = buildClient(restClientBuilder.clone(), properties,
+                properties.readTimeout());
+        this.ingestRestClient = buildClient(restClientBuilder.clone(), properties,
+                properties.ingestReadTimeout() != null
+                        ? properties.ingestReadTimeout()
+                        : properties.readTimeout());
+    }
 
-        this.restClient = restClientBuilder
+    private static RestClient buildClient(RestClient.Builder builder,
+                                          AiServiceProperties properties,
+                                          java.time.Duration readTimeout) {
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout((int) properties.connectTimeout().toMillis());
+        factory.setReadTimeout((int) readTimeout.toMillis());
+        return builder
                 .baseUrl(properties.baseUrl())
                 .requestFactory(factory)
                 .build();
     }
 
+    @io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker(
+            name = "aiIngest",
+            fallbackMethod = "ingestCircuitFallback"
+    )
     @Retryable(
             retryFor = {ResourceAccessException.class, HttpServerErrorException.class},
             maxAttempts = 2,
@@ -59,7 +77,7 @@ public class AiServiceClient {
         long startedAtNanos = System.nanoTime();
 
         try {
-            return restClient.post()
+            return ingestRestClient.post()
                     .uri(INGEST_PATH)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(request)
@@ -70,6 +88,51 @@ public class AiServiceClient {
         } finally {
             log.info("AI Ingest completed in {} ms", elapsedMillis(startedAtNanos));
         }
+    }
+
+    @io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker(
+            name = "aiIngest",
+            fallbackMethod = "batchIngestCircuitFallback"
+    )
+    @Retryable(
+            retryFor = {ResourceAccessException.class, HttpServerErrorException.class},
+            maxAttempts = 2,
+            backoff = @Backoff(delay = 200)
+    )
+    public AiModels.BatchIngestResponse ingestProductBatch(AiModels.BatchIngestRequest request) {
+        Assert.notNull(request, "Batch ingest request must not be null");
+        Assert.notEmpty(request.items(), "Batch ingest must contain at least one item");
+        long startedAtNanos = System.nanoTime();
+
+        try {
+            return ingestRestClient.post()
+                    .uri(INGEST_BATCH_PATH)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(request)
+                    .retrieve()
+                    .onStatus(HttpStatusCode::is4xxClientError, this::handleClientError)
+                    .onStatus(HttpStatusCode::is5xxServerError, this::handleServerError)
+                    .body(AiModels.BatchIngestResponse.class);
+        } finally {
+            log.info("AI Ingest batch completed size={} in {} ms",
+                    request.items().size(), elapsedMillis(startedAtNanos));
+        }
+    }
+
+    @SuppressWarnings("unused")
+    public AiModels.IngestResponse ingestCircuitFallback(AiModels.IngestRequest request, Throwable t) {
+        log.warn("aiIngest circuit fallback engaged productId={} cause={}",
+                request.productId(), t.toString());
+        // Return a failed response that the listener can handle (mark as FAILED/PENDING)
+        return new AiModels.IngestResponse("error", "Circuit breaker fallback: " + t.getMessage(), null);
+    }
+
+    @SuppressWarnings("unused")
+    public AiModels.BatchIngestResponse batchIngestCircuitFallback(AiModels.BatchIngestRequest request, Throwable t) {
+        log.warn("batchIngest circuit fallback engaged size={} cause={}",
+                request.items().size(), t.toString());
+        return new AiModels.BatchIngestResponse(0, 0, 
+                request.items().stream().map(AiModels.IngestRequest::productId).toList());
     }
 
     @Retryable(
@@ -83,7 +146,7 @@ public class AiServiceClient {
         long startedAtNanos = System.nanoTime();
 
         try {
-            restClient.delete()
+            ingestRestClient.delete()
                     .uri(INGEST_PATH + "/{sellerId}/{productId}", sellerId, productId)
                     .retrieve()
                     .onStatus(HttpStatusCode::is4xxClientError, this::handleClientError)
@@ -94,8 +157,23 @@ public class AiServiceClient {
         }
     }
 
+    /**
+     * Webhook-critical chat call. Wrapped by Resilience4j circuit breaker
+     * (config: smarttijara.ai-chat) which opens after a sustained failure rate
+     * and short-circuits to {@link #chatCircuitFallback} so worker threads are
+     * never blocked waiting on a dead FastAPI.
+     *
+     * NOTE: We deliberately do NOT @Retry on 5xx here — FastAPI already retries
+     * Gemini internally. A second 25s wait from this layer would compound the
+     * blast radius. We still retry on transient I/O via Spring Retry below
+     * (single attempt + 200 ms backoff is enough).
+     */
+    @io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker(
+            name = "aiChat",
+            fallbackMethod = "chatCircuitFallback"
+    )
     @Retryable(
-            retryFor = {ResourceAccessException.class, HttpServerErrorException.class},
+            retryFor = {ResourceAccessException.class},
             maxAttempts = 2,
             backoff = @Backoff(delay = 200)
     )
@@ -115,6 +193,32 @@ public class AiServiceClient {
         } finally {
             log.info("AI Chat completed in {} ms", elapsedMillis(startedAtNanos));
         }
+    }
+
+    /**
+     * Circuit-breaker fallback. Invoked when the breaker is OPEN or when the
+     * underlying call throws. Returns a graceful apology to the buyer instead
+     * of propagating exceptions that would leave the webhook silent. We return
+     * (not throw) so MessageProcessingService still sends *something* on
+     * WhatsApp — silence is the worst UX.
+     *
+     * Client-side validation errors (4xx wrapped in AiServiceException) keep
+     * their normal exception path so callers can handle them differently.
+     */
+    @SuppressWarnings("unused")
+    public AiModels.ChatResponse chatCircuitFallback(AiModels.ChatRequest request, Throwable t) {
+        if (t instanceof AiServiceException ase
+                && ase.status() != null
+                && ase.status().is4xxClientError()) {
+            throw ase;
+        }
+        log.warn("aiChat circuit fallback engaged sellerId={} cause={}",
+                request.sellerId(), t.toString());
+        return new AiModels.ChatResponse(
+                "سمح ليا خويا، النظام كيخدم بالزاف دابا. عاود جرب من بعد دقائق ⏳",
+                null,
+                java.util.List.of()
+        );
     }
 
     private void handleClientError(HttpRequest request, ClientHttpResponse response) throws IOException {

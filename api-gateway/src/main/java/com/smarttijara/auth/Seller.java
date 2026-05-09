@@ -22,8 +22,6 @@ import org.springframework.data.annotation.LastModifiedDate;
 import org.springframework.data.domain.Persistable;
 import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
-@Getter
-@Setter
 @Entity
 @Table(
         name = "sellers",
@@ -45,6 +43,9 @@ public class Seller implements Persistable<UUID> {
     @Column(nullable = false)
     private String password;
 
+    @Column(name = "personal_phone")
+    private String personalPhone;
+
     @Column(nullable = false, length = 20)
     @Enumerated(EnumType.STRING)
     private SellerPlan plan = SellerPlan.FREE;
@@ -58,8 +59,14 @@ public class Seller implements Persistable<UUID> {
     private Instant updatedAt;
 
     @Transient
-    @Setter(AccessLevel.NONE)
     private boolean isNew = true;
+
+    // --- PERSISTABLE IMPLEMENTATION ---
+
+    @Override
+    public UUID getId() {
+        return id;
+    }
 
     @Override
     public boolean isNew() {
@@ -71,4 +78,29 @@ public class Seller implements Persistable<UUID> {
     void markNotNew() {
         this.isNew = false;
     }
+
+    // --- GETTERS & SETTERS ---
+
+    public void setId(UUID id) { this.id = id; }
+
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+
+    public String getEmail() { return email; }
+    public void setEmail(String email) { this.email = email; }
+
+    public String getPassword() { return password; }
+    public void setPassword(String password) { this.password = password; }
+
+    public String getPersonalPhone() { return personalPhone; }
+    public void setPersonalPhone(String personalPhone) { this.personalPhone = personalPhone; }
+
+    public SellerPlan getPlan() { return plan; }
+    public void setPlan(SellerPlan plan) { this.plan = plan; }
+
+    public Instant getCreatedAt() { return createdAt; }
+    public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+
+    public Instant getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 }

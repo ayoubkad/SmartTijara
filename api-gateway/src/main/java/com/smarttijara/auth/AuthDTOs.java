@@ -10,7 +10,8 @@ public interface AuthDTOs {
     record RegisterRequest(
             @NotBlank @Email String email,
             @NotBlank String name,
-            @NotBlank @Size(min = 8) String password
+            @NotBlank @Size(min = 8) String password,
+            String personalPhone
     ) {
     }
 

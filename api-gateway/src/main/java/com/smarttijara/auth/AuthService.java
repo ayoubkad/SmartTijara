@@ -14,10 +14,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AuthService {
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AuthService.class);
 
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
     private static final String PLAN_KEY_PREFIX = "smarttijara:ratelimit:plan:";
@@ -52,7 +53,7 @@ public class AuthService {
 
         Seller seller;
         try {
-            seller = sellerPersistenceService.createSeller(sellerId, name, email, request.password());
+            seller = sellerPersistenceService.createSeller(sellerId, name, email, request.password(), request.personalPhone());
         } catch (DataIntegrityViolationException uniqueViolation) {
             throw new SellerAlreadyExistsException(email);
         } catch (DataAccessException dbError) {

@@ -33,6 +33,22 @@ public final class AiModels {
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BatchIngestRequest(
+            List<IngestRequest> items
+    ) {
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BatchIngestResponse(
+            int ingested,
+            int skippedUnchanged,
+            List<String> failedProductIds
+    ) {
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ChatRequest(
             UUID sellerId,
             String userId,

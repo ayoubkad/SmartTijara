@@ -14,12 +14,13 @@ public class SellerPersistenceService {
     private final PasswordEncoder passwordEncoder;
 
     @Transactional
-    public Seller createSeller(UUID id, String name, String email, String rawPassword) {
+    public Seller createSeller(UUID id, String name, String email, String rawPassword, String personalPhone) {
         Seller seller = new Seller();
         seller.setId(id);
         seller.setName(name);
         seller.setEmail(email);
         seller.setPassword(passwordEncoder.encode(rawPassword));
+        seller.setPersonalPhone(personalPhone);
         return sellerRepository.saveAndFlush(seller);
     }
 

@@ -11,6 +11,9 @@ import org.springframework.validation.annotation.Validated;
 public record AiServiceProperties(
         @NotBlank String baseUrl,
         @DurationMin(millis = 1) Duration connectTimeout,
-        @DurationMin(millis = 1) Duration readTimeout
+        @DurationMin(millis = 1) Duration readTimeout,
+        // Optional longer ceiling reserved for /ingest and /ingest/batch where
+        // batched embedding of large payloads is legitimate.
+        @DurationMin(millis = 1) Duration ingestReadTimeout
 ) {
 }

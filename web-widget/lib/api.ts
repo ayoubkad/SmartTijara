@@ -39,6 +39,7 @@ export interface RegisterRequest {
   name: string;       // required — pas optionnel
   email: string;
   password: string;
+  personalPhone: string;
 }
 
 export interface RegisterResponse {
