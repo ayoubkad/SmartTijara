@@ -76,6 +76,11 @@ public class MessageProcessingService {
                         StringUtils.hasText(debugText),
                         debugText);
 
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.info("🔍 DEBUG WEBHOOK: Skipping acknowledgment message status={} sellerId={} messageId={}", webhookMessage.status(), sellerId, webhookMessage.key().id());
+                    continue;
+                }
+
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.warn("🔍 DEBUG WEBHOOK: Skipping message fromMe=true sellerId={} messageId={}", sellerId, webhookMessage.key().id());
                     continue;
@@ -164,7 +169,7 @@ public class MessageProcessingService {
 
                         try {
                             log.info("🔍 DEBUG WEBHOOK: Sending reply via evolutionApiService for messageId={}", messageId);
-                            evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, agentReply);
                             log.info("🔍 DEBUG WEBHOOK: Successfully sent reply for messageId={}", messageId);
                         } catch (RuntimeException exception) {
                             log.error(
@@ -172,6 +177,7 @@ public class MessageProcessingService {
                                     messageId,
                                     exception.getMessage()
                             );
+                            throw exception;
                         }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
@@ -195,7 +201,8 @@ public class MessageProcessingService {
 
     private static String extractSenderPhone(String remoteJid) {
         int atIndex = remoteJid.indexOf('@');
-        return atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        String phonePart = atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        return phonePart.replaceAll("\\D", "");
     }
 
     private static String extractMessageText(EvolutionWebhookPayload.MessageContent messageContent) {
