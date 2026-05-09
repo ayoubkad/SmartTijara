@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 # Assuming these are the database/service objects imported as requested
 from app.db import redis_store, vector_db, postgres_db
+from app.worker import ingestion_worker
+from app.chat_worker import chat_worker
 from google import genai
 from google.genai import types
 
@@ -31,8 +33,22 @@ async def lifespan(app: FastAPI):
     log.info("Starting AI Service with Advanced RAG Orchestration...")
     # Initialize DB connection pool
     await postgres_db._ensure_pool()
+    
+    # ⚡ Start Redis Stream Ingestion Worker
+    await ingestion_worker.setup()
+    await ingestion_worker.start()
+
+    # ⚡ Start Redis Stream Chat Worker
+    await chat_worker.setup()
+    await chat_worker.start()
+    
     yield
     log.info("Shutting down AI Service...")
+    
+    # ⚡ Stop Worker
+    await ingestion_worker.stop()
+    await chat_worker.stop()
+    
     # Close DB connection pool
     await postgres_db.close()
     await redis_store.close()

@@ -15,6 +15,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
@@ -26,6 +27,7 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final ImageStorageService imageStorageService;
+    private final RedisStreamProducer redisStreamProducer;
 
     @Transactional
     public ProductDTOs.ProductResponse createProduct(UUID sellerId, ProductDTOs.CreateProductRequest request, MultipartFile image) {
@@ -43,6 +45,15 @@ public class ProductService {
         }
 
         Product savedProduct = productRepository.save(product);
+        
+        // Use Redis Stream for outbox-like reliability
+        redisStreamProducer.publishProductEvent(
+                sellerId, 
+                savedProduct.getId(), 
+                formatContent(savedProduct),
+                Map.of("category", savedProduct.getCategory())
+        );
+
         eventPublisher.publishEvent(ProductCreatedEvent.fromEntity(savedProduct));
         return ProductDTOs.ProductResponse.fromEntity(savedProduct);
     }
@@ -75,7 +86,15 @@ public class ProductService {
 
         Product savedProduct = productRepository.save(product);
 
-        // Publish created event to trigger AI ingestion update
+        // Publish to Redis Stream for ingestion
+        redisStreamProducer.publishProductEvent(
+                sellerId,
+                savedProduct.getId(),
+                formatContent(savedProduct),
+                Map.of("category", savedProduct.getCategory())
+        );
+
+        // Keep local event for any other subscribers (logs, metrics)
         eventPublisher.publishEvent(ProductCreatedEvent.fromEntity(savedProduct));
 
         return ProductDTOs.ProductResponse.fromEntity(savedProduct);
@@ -138,15 +157,18 @@ public class ProductService {
 
             List<Product> savedProducts = productRepository.saveAll(products);
 
-            // Publish a single bulk event instead of N individual ones. The bulk
-            // listener calls /ingest/batch which (a) computes embeddings in a
-            // single batched ST.encode() pass and (b) keeps the ingestionExecutor
-            // queue free for live update events.
-            List<ProductCreatedEvent> snapshots = new ArrayList<>(savedProducts.size());
+            // PUBLISH TO REDIS STREAMS
+            // This is the core of the Transactional Outbox (Shallow). 
+            // FastAPI will consume these messages at its own pace.
             for (Product savedProduct : savedProducts) {
-                snapshots.add(ProductCreatedEvent.fromEntity(savedProduct));
+                redisStreamProducer.publishProductEvent(
+                        sellerId,
+                        savedProduct.getId(),
+                        formatContent(savedProduct),
+                        Map.of("category", savedProduct.getCategory(), "source", "BULK_IMPORT")
+                );
             }
-            eventPublisher.publishEvent(new ProductBulkIngestRequestedEvent(snapshots));
+            
             importedCount = savedProducts.size();
 
         } catch (IllegalArgumentException e) {
@@ -156,6 +178,10 @@ public class ProductService {
         }
 
         return new ProductDTOs.BulkImportResponse(importedCount);
+    }
+
+    private String formatContent(Product p) {
+        return String.format("%s | %s | %s", p.getName(), p.getCategory(), p.getDescription());
     }
 
     private String requireColumn(CSVRecord record, String column) {

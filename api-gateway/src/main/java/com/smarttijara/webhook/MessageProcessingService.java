@@ -1,7 +1,5 @@
 package com.smarttijara.webhook;
 
-import com.smarttijara.ai.AiModels;
-import com.smarttijara.ai.AiServiceClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -24,7 +22,6 @@ public class MessageProcessingService {
     private static final String DEFAULT_STORE_NAME = "المتجر";
 
     private final StringRedisTemplate redisTemplate;
-    private final AiServiceClient aiServiceClient;
     private final EvolutionApiService evolutionApiService;
 
     @Async
@@ -140,39 +137,16 @@ public class MessageProcessingService {
                                 messageText
                         );
 
-                        AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
-                                sellerId,
-                                senderPhone,
-                                messageText,
-                                resolveStoreName(sellerId)
-                        );
-
-                        log.info("🔍 DEBUG WEBHOOK: Calling aiServiceClient.chat for messageId={}", messageId);
-                        AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
-
-                        log.info(
-                                "🔍 DEBUG WEBHOOK: Received response from FastAPI for messageId={} agentReply={}",
-                                messageId,
-                                chatResponse == null ? null : chatResponse.agentReply()
-                        );
-
-                        String agentReply = chatResponse == null ? null : chatResponse.agentReply();
-                        if (!StringUtils.hasText(agentReply)) {
-                            log.warn("🔍 DEBUG WEBHOOK: FastAPI returned empty reply for messageId={}", messageId);
-                            continue;
-                        }
-
-                        try {
-                            log.info("🔍 DEBUG WEBHOOK: Sending reply via evolutionApiService for messageId={}", messageId);
-                            evolutionApiService.sendTextMessage(sellerId, remoteJid, agentReply);
-                            log.info("🔍 DEBUG WEBHOOK: Successfully sent reply for messageId={}", messageId);
-                        } catch (RuntimeException exception) {
-                            log.error(
-                                    "🔍 DEBUG WEBHOOK: Failed sending reply via Evolution API for messageId={} error={}",
-                                    messageId,
-                                    exception.getMessage()
-                            );
-                        }
+                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={}", messageId);
+                        
+                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
+                        streamData.put("messageId", messageId);
+                        streamData.put("sellerId", sellerId.toString());
+                        streamData.put("senderPhone", senderPhone);
+                        streamData.put("messageText", messageText);
+                        
+                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        log.info("🔍 DEBUG WEBHOOK: Published message to chat:events successfully for messageId={}", messageId);
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {

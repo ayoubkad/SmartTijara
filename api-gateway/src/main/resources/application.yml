@@ -89,6 +89,7 @@ smarttijara:
       - GET:/actuator/health/readiness
       - POST:/api/chat/webhook/**
       - POST:/api/webhook/notify-seller
+      - POST:/api/internal/chat/send-reply
       - POST:/api/auth/register
       - POST:/api/auth/login
     tenant-header-name: X-Tenant-ID
@@ -171,6 +172,13 @@ smarttijara:
         core-pool-size: 2             # ingestion AFTER_COMMIT — séparé des webhooks
         max-pool-size: 4              # pic modeste — bulk imports passent par /ingest/batch
         queue-capacity: 1000          # gros queue pour absorber un fan-out CSV en cas de fallback
+
+    # Redis Stream Outbox Configuration
+    stream:
+      key: "ingestion:events"
+      consumer-group: "ingestion-group"
+      consumer-name: "gateway-producer-1"
+
   webhook:
     streams:
       enabled: false                  # disabled by default, uses @Async webhookExecutor

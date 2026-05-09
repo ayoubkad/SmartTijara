@@ -1,0 +1,172 @@
+import asyncio
+import logging
+import os
+import traceback
+import httpx
+from typing import List, Dict, Tuple
+
+import redis.asyncio as aioredis
+
+log = logging.getLogger(__name__)
+
+STREAM_KEY = os.getenv("CHAT_STREAM_KEY", "chat:events")
+DEAD_LETTER_KEY = os.getenv("CHAT_DEAD_KEY", "chat:dead")
+GROUP_NAME = os.getenv("CHAT_GROUP", "chat-group")
+CONSUMER_NAME = os.getenv("CHAT_CONSUMER", f"fastapi-chat-worker-{os.getpid()}")
+BATCH_SIZE = int(os.getenv("CHAT_BATCH_SIZE", "10"))
+MAX_RETRIES = 3
+
+class ChatWorker:
+    def __init__(self):
+        self.redis = aioredis.from_url(
+            os.getenv("REDIS_URL", "redis://localhost:6379"),
+            decode_responses=True
+        )
+        self._running = False
+        self._task = None
+        self.consecutive_failures = 0
+
+    async def setup(self):
+        try:
+            await self.redis.xgroup_create(STREAM_KEY, GROUP_NAME, id="0", mkstream=True)
+            log.info(f"Created Redis Stream consumer group: {GROUP_NAME} on {STREAM_KEY}")
+        except Exception as e:
+            if "BUSYGROUP" in str(e):
+                log.info(f"Redis Stream consumer group {GROUP_NAME} already exists.")
+            else:
+                log.error(f"Failed to setup Redis Stream group: {e}")
+
+    async def start(self):
+        self._running = True
+        self._task = asyncio.create_task(self._loop())
+        log.info(f"Chat worker started: {CONSUMER_NAME}")
+
+    async def stop(self):
+        self._running = False
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        await self.redis.close()
+        log.info("Chat worker stopped.")
+
+    async def _loop(self):
+        while self._running:
+            if self.consecutive_failures >= 3:
+                log.critical("Circuit breaker triggered: >= 3 consecutive failures. Backing off for 30 seconds.")
+                await asyncio.sleep(30)
+                
+            try:
+                # 1. PENDING
+                pending = await self.redis.xreadgroup(
+                    GROUP_NAME, CONSUMER_NAME, {STREAM_KEY: "0"},
+                    count=BATCH_SIZE, block=1000
+                )
+                if pending:
+                    for _stream, messages in pending:
+                        await self._process_messages(messages)
+
+                # 2. NEW
+                response = await self.redis.xreadgroup(
+                    GROUP_NAME, CONSUMER_NAME, {STREAM_KEY: ">"},
+                    count=BATCH_SIZE, block=5000
+                )
+
+                if not response:
+                    continue
+
+                for _stream, messages in response:
+                    await self._process_messages(messages)
+
+            except Exception as e:
+                log.error(f"Error in chat worker loop: {e}")
+                self.consecutive_failures += 1
+                await asyncio.sleep(5)
+
+    async def _process_messages(self, messages: List[Tuple[str, Dict[str, str]]]):
+        success_count = 0
+        for msg_id, data in messages:
+            try:
+                await self._process_single_message(msg_id, data)
+                success_count += 1
+            except Exception as e:
+                log.error(f"Error processing chat message {msg_id}: {e}")
+                await self._handle_failure(msg_id, data, str(e))
+                
+        if success_count > 0:
+            self.consecutive_failures = 0
+
+    async def _process_single_message(self, msg_id: str, data: Dict[str, str]):
+        seller_id = data.get("sellerId")
+        sender_phone = data.get("senderPhone")
+        message_text = data.get("messageText")
+
+        if not seller_id or not sender_phone or not message_text:
+            log.warning(f"Invalid chat message msg_id={msg_id}, missing fields.")
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            return
+
+        # 1. Call AI Chat Logic directly to avoid local HTTP networking issues
+        from app.main import chat_with_agent, ChatRequest
+        
+        log.info(f"Calling internal AI chat logic for messageId={msg_id}")
+        chat_req = ChatRequest(
+            seller_id=seller_id,
+            user_id=sender_phone,
+            message=message_text
+        )
+        
+        try:
+            ai_data = await chat_with_agent(chat_req)
+            agent_reply = ai_data.get("agent_reply")
+            
+            if not agent_reply:
+                raise Exception("Empty reply from AI service")
+        except Exception as e:
+            log.error(f"AI Chat Logic failed: {e}")
+            raise
+
+        # 2. Call Spring Boot to send reply
+        spring_boot_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080/api/internal/chat/send-reply")
+        reply_payload = {
+            "sellerId": seller_id,
+            "phone": sender_phone,
+            "agentReply": agent_reply
+        }
+        
+        log.info(f"Sending reply to Spring Boot for messageId={msg_id}")
+        async with httpx.AsyncClient() as client:
+            sb_resp = await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
+            sb_resp.raise_for_status()
+
+        # 3. ACK
+        await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+        log.info(f"Successfully processed and ACKed chat messageId={msg_id}")
+
+    async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
+        try:
+            retries = int(data.get("retries", 0))
+
+            if retries >= MAX_RETRIES:
+                log.error(f"FATAL: Chat message {msg_id} reached MAX_RETRIES. Moving to DLQ.")
+                dlq_payload = {
+                    **data,
+                    "original_id": msg_id,
+                    "final_error": error_msg,
+                    "failed_at": str(asyncio.get_event_loop().time())
+                }
+                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            else:
+                log.info(f"Retrying chat message {msg_id} (attempt {retries + 1}/{MAX_RETRIES})")
+                new_payload = {**data, "retries": str(retries + 1)}
+                await self.redis.xadd(STREAM_KEY, new_payload)
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                
+        except Exception as e:
+            log.error(f"Critical error in failure handler for chat {msg_id}: {e}")
+            traceback.print_exc()
+
+chat_worker = ChatWorker()

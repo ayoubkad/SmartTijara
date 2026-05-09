@@ -205,7 +205,7 @@ class PgVectorStore:
     def __init__(self, postgres: PostgresDB):
         self._postgres = postgres
 
-    async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any]):
+    async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any], embedding: Optional[List[float]] = None):
         await self._postgres._ensure_pool()
         if self._postgres.pool is None:
             raise RuntimeError("Postgres pool unavailable for pgvector upsert")
@@ -221,14 +221,15 @@ class PgVectorStore:
                 log.debug("pgvector upsert skipped (unchanged) product_id=%s", product_id)
                 return
 
-            embedding = await encode_passage(content)
+            if embedding is None:
+                embedding = await encode_passage(content)
             await conn.execute(
                 """
                 INSERT INTO product_embeddings
                   (product_id, seller_id, embedding, content_hash, content,
                    model_version, updated_at)
                 VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NOW())
-                ON CONFLICT (product_id) DO UPDATE SET
+                ON CONFLICT (seller_id, product_id) DO UPDATE SET
                     embedding     = EXCLUDED.embedding,
                     content_hash  = EXCLUDED.content_hash,
                     content       = EXCLUDED.content,
@@ -279,7 +280,7 @@ class PgVectorStore:
                       (product_id, seller_id, embedding, content_hash, content,
                        model_version, updated_at)
                     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NOW())
-                    ON CONFLICT (product_id) DO UPDATE SET
+                    ON CONFLICT (seller_id, product_id) DO UPDATE SET
                         embedding     = EXCLUDED.embedding,
                         content_hash  = EXCLUDED.content_hash,
                         content       = EXCLUDED.content,
