@@ -227,14 +227,21 @@ class PgVectorStore:
                 """
                 INSERT INTO product_embeddings
                   (product_id, seller_id, embedding, content_hash, content,
-                   model_version, updated_at)
-                VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NOW())
+                   model_version)
+                VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)
+                -- Conflict target uses the (seller_id, product_id) UNIQUE
+                -- constraint added in V7. A cross-tenant write attempt (same
+                -- product_id but a different seller_id) falls through to the
+                -- product_id PRIMARY KEY and aborts the upsert, preventing
+                -- one seller's embedding from being silently overwritten.
+                -- seller_id is intentionally omitted from DO UPDATE SET
+                -- (immutable per row); updated_at is maintained by the
+                -- trg_product_embeddings_updated_at BEFORE UPDATE trigger.
                 ON CONFLICT (seller_id, product_id) DO UPDATE SET
                     embedding     = EXCLUDED.embedding,
                     content_hash  = EXCLUDED.content_hash,
                     content       = EXCLUDED.content,
-                    model_version = EXCLUDED.model_version,
-                    updated_at    = NOW()
+                    model_version = EXCLUDED.model_version
                 """,
                 product_id, seller_id, embedding, content_hash, content, EMBEDDING_MODEL_VERSION,
             )
@@ -278,14 +285,16 @@ class PgVectorStore:
                     """
                     INSERT INTO product_embeddings
                       (product_id, seller_id, embedding, content_hash, content,
-                       model_version, updated_at)
-                    VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NOW())
+                       model_version)
+                    VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)
+                    -- See upsert_product for rationale: tenant-scoped conflict
+                    -- target preserves multi-tenant integrity; trigger handles
+                    -- updated_at; seller_id is immutable.
                     ON CONFLICT (seller_id, product_id) DO UPDATE SET
                         embedding     = EXCLUDED.embedding,
                         content_hash  = EXCLUDED.content_hash,
                         content       = EXCLUDED.content,
-                        model_version = EXCLUDED.model_version,
-                        updated_at    = NOW()
+                        model_version = EXCLUDED.model_version
                     """,
                     rows,
                 )

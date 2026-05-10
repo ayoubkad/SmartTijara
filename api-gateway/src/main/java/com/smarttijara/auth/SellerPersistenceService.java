@@ -1,5 +1,6 @@
 package com.smarttijara.auth;
 
+import com.smarttijara.common.PhoneNormalizer;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -20,7 +21,7 @@ public class SellerPersistenceService {
         seller.setName(name);
         seller.setEmail(email);
         seller.setPassword(passwordEncoder.encode(rawPassword));
-        seller.setPersonalPhone(personalPhone);
+        seller.setPersonalPhone(PhoneNormalizer.normalizeMoroccan(personalPhone));
         return sellerRepository.saveAndFlush(seller);
     }
 

@@ -310,7 +310,7 @@ async def chat_with_agent(req: ChatRequest):
         # 4. Check for Function Calls
         candidate = response.candidates[0]
         # نقلبو على الـ function_call فـ كاع الأجزاء ماشي غير الأول
-        fc = next((part.function_call for part in candidate.content.parts if part.function_call), None)
+        fc = next((part.function_call for part in (candidate.content.parts if candidate.content else []) if part.function_call), None)
 
         if fc:
             db_text = ""
