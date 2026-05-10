@@ -76,8 +76,12 @@ jobs:
           cache: maven
       - name: Enable Database Extensions
         run: |
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          sleep 5
           docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'GRANT ALL ON SCHEMA public TO testuser;'
+          echo "Verified extensions:"
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c '\dx'
       - name: Build and test api-gateway
         run: cd api-gateway && mvn -B clean verify
         env:
@@ -143,15 +147,20 @@ jobs:
           flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
       - name: Initialize Database Schema
         run: |
+          sleep 5
           # 1. Enable required extensions as superuser
           docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
           docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'GRANT ALL ON SCHEMA public TO testuser;'
           
-          # 2. Apply all migrations in order
-          # We use the migration files from the api-gateway module
+          # Verification
+          echo "Verified extensions:"
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c '\dx'
+
+          # 2. Apply all migrations in order as the app user (testuser)
           for f in $(ls api-gateway/src/main/resources/db/migration/V*.sql | sort -V); do
             echo "Applying $f..."
-            cat "$f" | docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d testdb
+            cat "$f" | docker exec -i ${{ job.services.postgres.id }} psql -U testuser -d testdb
           done
       - name: Run Tests
         run: |

@@ -1,5 +1,3 @@
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
 CREATE TABLE products (
     id               UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
     seller_id        UUID          NOT NULL,
