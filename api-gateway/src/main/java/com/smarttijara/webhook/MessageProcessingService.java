@@ -6,6 +6,8 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import com.smarttijara.ai.AiModels;
+import com.smarttijara.ai.AiServiceClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -23,6 +25,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -72,6 +75,11 @@ public class MessageProcessingService {
                         webhookMessage.key().remoteJid(),
                         StringUtils.hasText(debugText),
                         debugText);
+
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.warn("🔍 DEBUG WEBHOOK: Skipping delivery acknowledgment sellerId={} messageId={} status={}", sellerId, webhookMessage.key().id(), webhookMessage.status());
+                    continue;
+                }
 
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.warn("🔍 DEBUG WEBHOOK: Skipping message fromMe=true sellerId={} messageId={}", sellerId, webhookMessage.key().id());
@@ -137,16 +145,24 @@ public class MessageProcessingService {
                                 messageText
                         );
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={}", messageId);
-                        
-                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
-                        streamData.put("sellerId", sellerId.toString());
-                        streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
-                        
-                        redisTemplate.opsForStream().add("chat:events", streamData);
-                        log.info("🔍 DEBUG WEBHOOK: Published message to chat:events successfully for messageId={}", messageId);
+                        String storeName = resolveStoreName(sellerId);
+                        AiModels.ChatRequest request = new AiModels.ChatRequest(
+                                sellerId,
+                                senderPhone,
+                                messageText,
+                                storeName
+                        );
+
+                        log.info("🔍 DEBUG WEBHOOK: Calling aiServiceClient.chat for messageId={}", messageId);
+                        AiModels.ChatResponse response = aiServiceClient.chat(request);
+
+                        if (response != null && StringUtils.hasText(response.agentReply())) {
+                            log.info("🔍 DEBUG WEBHOOK: Sending WhatsApp reply via evolutionApiService for messageId={}", messageId);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, response.agentReply());
+                            log.info("🔍 DEBUG WEBHOOK: WhatsApp reply sent successfully for messageId={}", messageId);
+                        } else {
+                            log.warn("🔍 DEBUG WEBHOOK: Received empty agent reply from FastAPI for messageId={}", messageId);
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
@@ -169,7 +185,8 @@ public class MessageProcessingService {
 
     private static String extractSenderPhone(String remoteJid) {
         int atIndex = remoteJid.indexOf('@');
-        return atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        String phone = atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        return phone.replaceAll("[^0-9]", "");
     }
 
     private static String extractMessageText(EvolutionWebhookPayload.MessageContent messageContent) {
