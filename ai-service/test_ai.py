@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 import json
+import uuid
 
 # Initialize the TestClient
 client = TestClient(app)
@@ -10,17 +11,17 @@ client = TestClient(app)
 SELLER_ID = "a75fb482-5acc-4c21-9086-e093666814d1"
 USER_ID = "212658957078"
 
-# Sample products for testing
+# Sample products for testing (using valid UUIDs to satisfy database constraints)
 products = [
     {
         "seller_id": SELLER_ID,
-        "product_id": "p1",
+        "product_id": str(uuid.uuid4()),
         "content": "حذاء رياضي مريح للجري والمشي لمسافات طويلة، متوفر باللون الأسود والأبيض.",
         "metadata": {"price": "450", "category": "shoes"}
     },
     {
         "seller_id": SELLER_ID,
-        "product_id": "p2",
+        "product_id": str(uuid.uuid4()),
         "content": "قميص صيفي قطني خفيف بأكمام قصيرة، مثالي للأجواء الحارة.",
         "metadata": {"price": "120", "category": "clothing"}
     }
