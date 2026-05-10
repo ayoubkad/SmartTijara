@@ -25,7 +25,7 @@
 -- is present.
 CREATE EXTENSION IF NOT EXISTS vector;
 
-CREATE TABLE product_embeddings (
+CREATE TABLE IF NOT EXISTS product_embeddings (
     product_id     UUID         PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
     seller_id      UUID         NOT NULL,
     embedding      vector(768)  NOT NULL,
@@ -44,7 +44,7 @@ CREATE TABLE product_embeddings (
 
 -- B-tree index on seller_id supports the WHERE filter in semantic_search and
 -- per-seller maintenance queries (delete on store off-boarding).
-CREATE INDEX idx_product_embeddings_seller
+CREATE INDEX IF NOT EXISTS idx_product_embeddings_seller
     ON product_embeddings(seller_id);
 
 -- Keep `updated_at` accurate for any UPDATE path (DEFAULT NOW() only fires on
@@ -57,6 +57,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+DROP TRIGGER IF EXISTS trg_product_embeddings_updated_at ON product_embeddings;
 CREATE TRIGGER trg_product_embeddings_updated_at
     BEFORE UPDATE ON product_embeddings
     FOR EACH ROW EXECUTE FUNCTION set_product_embeddings_updated_at();

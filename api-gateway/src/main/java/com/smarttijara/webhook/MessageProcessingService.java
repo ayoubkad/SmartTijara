@@ -28,16 +28,19 @@ public class MessageProcessingService {
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
         MDC.put("sellerId", sellerId.toString());
         try {
-            log.info("🔍 DEBUG WEBHOOK: Full payload received for sellerId={}: {}", sellerId, payload);
             if (payload == null) {
                 log.warn("🔍 DEBUG WEBHOOK: Ignoring null payload for sellerId={}", sellerId);
                 return;
             }
 
+            // Tâche 2 : Filtrer les logs inutiles - ne logger succinctement que les événements non traités
             if (!"messages.upsert".equalsIgnoreCase(payload.event())) {
-                log.warn("🔍 DEBUG WEBHOOK: Ignoring unsupported event type sellerId={} event={}", sellerId, payload.event());
+                log.info("🔍 DEBUG WEBHOOK: Received unhandled event sellerId={} event={}", sellerId, payload.event());
                 return;
             }
+
+            // Si c'est messages.upsert, on logge plus de détails mais sans l'apiKey (déjà géré par toString de payload)
+            log.info("🔍 DEBUG WEBHOOK: Processing messages.upsert for sellerId={}", sellerId);
 
             List<EvolutionWebhookPayload.WebhookMessage> messages;
             if (payload.data() != null && payload.data().messages() != null) {
@@ -50,60 +53,42 @@ public class MessageProcessingService {
                         payload.data().message(),
                         payload.data().status()
                 ));
-                log.info("🔍 DEBUG WEBHOOK: Using single message fallback from data object for sellerId={}", sellerId);
             } else {
                 messages = List.of();
             }
 
-            log.info("🔍 DEBUG WEBHOOK: Processing {} messages for sellerId={}", messages.size(), sellerId);
-
             for (EvolutionWebhookPayload.WebhookMessage webhookMessage : messages) {
                 if (webhookMessage == null || webhookMessage.key() == null) {
-                    log.warn("🔍 DEBUG WEBHOOK: Skipping null message or message without key for sellerId={}", sellerId);
-                    continue;
-                }
-
-                String debugText = extractMessageText(webhookMessage.message());
-                log.warn("🔍 DEBUG WEBHOOK: START messageId={}, event={}, status={}, fromMe={}, remoteJid={}, hasText={}, extractedText='{}'",
-                        webhookMessage.key().id(),
-                        payload.event(),
-                        webhookMessage.status(),
-                        webhookMessage.key().fromMe(),
-                        webhookMessage.key().remoteJid(),
-                        StringUtils.hasText(debugText),
-                        debugText);
-
-                if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
-                    log.warn("🔍 DEBUG WEBHOOK: Skipping message fromMe=true sellerId={} messageId={}", sellerId, webhookMessage.key().id());
-                    continue;
-                }
-
-                String remoteJid = webhookMessage.key().remoteJid();
-                if (!StringUtils.hasText(remoteJid)) {
-                    log.warn("🔍 DEBUG WEBHOOK: Skipping message without remoteJid sellerId={} messageId={}", sellerId, webhookMessage.key().id());
-                    continue;
-                }
-
-                if (remoteJid.contains("@g.us")) {
-                    log.warn("🔍 DEBUG WEBHOOK: Skipping group message remoteJid={} sellerId={} messageId={}", remoteJid, sellerId, webhookMessage.key().id());
-                    continue;
-                }
-
-                String senderPhone = extractSenderPhone(remoteJid);
-                if (!StringUtils.hasText(senderPhone)) {
-                    log.warn("🔍 DEBUG WEBHOOK: Could not extract sender phone from remoteJid={} sellerId={} messageId={}", remoteJid, sellerId, webhookMessage.key().id());
                     continue;
                 }
 
                 String messageId = webhookMessage.key().id();
+                String remoteJid = webhookMessage.key().remoteJid();
+
+                if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message messageId={}", messageId);
+                    continue;
+                }
+
+                if (!StringUtils.hasText(remoteJid) || remoteJid.contains("@g.us")) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping invalid or group message remoteJid={} messageId={}", remoteJid, messageId);
+                    continue;
+                }
+
+                String senderPhone = extractSenderPhone(remoteJid);
+                String maskedPhone = maskPhone(senderPhone);
+
+                // Tâche 3 : Masquage des données sensibles dans les logs
+                log.info("🔍 DEBUG WEBHOOK: Processing messageId={} from={}", messageId, maskedPhone);
+
                 if (!StringUtils.hasText(messageId)) {
-                    log.warn("🔍 DEBUG WEBHOOK: Skipping message without id sellerId={} senderPhone={}", sellerId, senderPhone);
+                    log.warn("🔍 DEBUG WEBHOOK: Skipping message without id sellerId={}", sellerId);
                     continue;
                 }
 
                 String processedKey = "smarttijara:webhook:processed:" + messageId;
                 if (Boolean.TRUE.equals(redisTemplate.hasKey(processedKey))) {
-                    log.warn("🔍 DEBUG WEBHOOK: Message already processed sellerId={} messageId={}", sellerId, messageId);
+                    log.debug("🔍 DEBUG WEBHOOK: Message already processed messageId={}", messageId);
                     continue;
                 }
 
@@ -115,29 +100,18 @@ public class MessageProcessingService {
                             .setIfAbsent(processingKey, "1", WEBHOOK_PROCESSING_TTL);
 
                     if (!Boolean.TRUE.equals(acquiredProcessingLock)) {
-                        log.warn(
-                                "🔍 DEBUG WEBHOOK: Lock already acquired for messageId={} sellerId={}",
-                                messageId,
-                                sellerId
-                        );
                         continue;
                     }
 
                     try {
                         String messageText = extractMessageText(webhookMessage.message());
                         if (!StringUtils.hasText(messageText)) {
-                            log.warn("🔍 DEBUG WEBHOOK: Empty message text for messageId={} sellerId={}", messageId, sellerId);
+                            log.debug("🔍 DEBUG WEBHOOK: Empty message text for messageId={}", messageId);
                             continue;
                         }
 
-                        log.info(
-                                "🔍 DEBUG WEBHOOK: Forwarding to FastAPI sellerId={} senderPhone={} messageText={}",
-                                sellerId,
-                                senderPhone,
-                                messageText
-                        );
-
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={}", messageId);
+                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
+                                messageId, messageText.length());
                         
                         java.util.Map<String, String> streamData = new java.util.HashMap<>();
                         streamData.put("messageId", messageId);
@@ -146,25 +120,26 @@ public class MessageProcessingService {
                         streamData.put("messageText", messageText);
                         
                         redisTemplate.opsForStream().add("chat:events", streamData);
-                        log.info("🔍 DEBUG WEBHOOK: Published message to chat:events successfully for messageId={}", messageId);
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
                         redisTemplate.delete(processingKey);
                     }
                 } catch (Exception exception) {
-                    log.error(
-                            "🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
-                            messageId,
-                            sellerId,
-                            exception.getMessage(),
-                            exception
-                    );
+                    log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
+                            messageId, sellerId, exception.getMessage());
                 }
             }
         } finally {
             MDC.remove("sellerId");
         }
+    }
+
+    private static String maskPhone(String phone) {
+        if (!StringUtils.hasText(phone) || phone.length() < 4) {
+            return "****";
+        }
+        return "****" + phone.substring(phone.length() - 4);
     }
 
     private static String extractSenderPhone(String remoteJid) {

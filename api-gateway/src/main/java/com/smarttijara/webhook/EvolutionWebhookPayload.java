@@ -53,4 +53,14 @@ public record EvolutionWebhookPayload(
             String text
     ) {
     }
+
+    @Override
+    public String toString() {
+        return "EvolutionWebhookPayload[" +
+                "event='" + event + '\'' +
+                ", instance='" + instance + '\'' +
+                ", apiKey='[MASKED]'" +
+                ", data=" + data +
+                ']';
+    }
 }

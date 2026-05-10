@@ -49,8 +49,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   useEffect(() => {
     // Try to get seller info if available
-    const name = localStorage.getItem('seller_name') || 'Admin';
-    setSellerName(name);
+    const updateName = () => {
+      const name = localStorage.getItem('seller_name') || 'Admin';
+      setSellerName(name);
+    };
+    
+    updateName();
+    
+    window.addEventListener('storage', updateName);
+    // Also listen to a custom event for local updates
+    window.addEventListener('profileUpdate', updateName);
+    
+    return () => {
+      window.removeEventListener('storage', updateName);
+      window.removeEventListener('profileUpdate', updateName);
+    };
   }, []);
 
   const handleLogout = useCallback(() => {

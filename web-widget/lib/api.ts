@@ -8,6 +8,7 @@ import axios, {
 
 const TOKEN_KEY = 'token';
 const SELLER_ID_KEY = 'sellerId';
+const SELLER_NAME_KEY = 'seller_name';
 
 export const authStorage = {
   getToken: (): string | null =>
@@ -16,14 +17,18 @@ export const authStorage = {
   getSellerId: (): string | null =>
       typeof window !== 'undefined' ? localStorage.getItem(SELLER_ID_KEY) : null,
 
-  setSession: (token: string, sellerId: string): void => {
+  setSession: (token: string, sellerId: string, name?: string): void => {
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(SELLER_ID_KEY, sellerId);
+    if (name) {
+      localStorage.setItem(SELLER_NAME_KEY, name);
+    }
   },
 
   clearSession: (): void => {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(SELLER_ID_KEY);
+    localStorage.removeItem(SELLER_NAME_KEY);
   },
 };
 
@@ -66,6 +71,20 @@ export interface WhatsAppOnboardingResponse {
   status: WhatsAppProvisioningStatus;
   qrCodeBase64: string | null;
   detail: string | null;
+}
+
+export interface ProfileResponse {
+  id: string;
+  name: string;
+  email: string;
+  personalPhone: string;
+  plan: 'FREE' | 'STARTER' | 'PRO';
+}
+
+export interface UpdateProfileRequest {
+  name: string;
+  personalPhone: string;
+  currentPassword?: string;
 }
 
 export interface ProblemDetail {

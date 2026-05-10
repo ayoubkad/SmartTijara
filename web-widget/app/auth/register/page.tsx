@@ -192,8 +192,8 @@ export default function RegisterPage() {
         const response = await api.post<RegisterResponse>('/api/auth/register', normalizedFormData);
 
         if (response.status === 201 || response.status === 200) {
-          const { sellerId, token } = response.data;
-          authStorage.setSession(token, sellerId);
+          const { sellerId, token, name } = response.data;
+          authStorage.setSession(token, sellerId, name);
           void router.prefetch('/dashboard/products');
           setSuccessData(response.data);
         }

@@ -11,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -21,6 +22,21 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+
+    @GetMapping("/profile")
+    public AuthDTOs.ProfileResponse getProfile(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+    ) {
+        return authService.getProfile(requireSellerId(authenticatedSeller));
+    }
+
+    @PutMapping("/profile")
+    public AuthDTOs.ProfileResponse updateProfile(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @Valid @RequestBody AuthDTOs.UpdateProfileRequest request
+    ) {
+        return authService.updateProfile(requireSellerId(authenticatedSeller), request);
+    }
 
     @PostMapping("/register")
     public ResponseEntity<AuthDTOs.RegisterResponse> register(@Valid @RequestBody AuthDTOs.RegisterRequest request) {

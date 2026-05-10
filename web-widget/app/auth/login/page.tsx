@@ -65,8 +65,8 @@ export default function LoginPage() {
         const response = await api.post<LoginResponse>('/api/auth/login', payload);
 
         if (response.status === 200 || response.status === 201) {
-          const { sellerId, token } = response.data;
-          authStorage.setSession(token, sellerId);
+          const { sellerId, token, name } = response.data;
+          authStorage.setSession(token, sellerId, name);
           router.push('/dashboard/products');
         }
       } catch (err) {

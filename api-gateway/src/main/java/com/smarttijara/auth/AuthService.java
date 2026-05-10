@@ -108,6 +108,40 @@ public class AuthService {
         return new AuthDTOs.AuthResponse(token, seller.getId(), seller.getName());
     }
 
+    public AuthDTOs.ProfileResponse getProfile(UUID sellerId) {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found"));
+        return AuthDTOs.ProfileResponse.fromEntity(seller);
+    }
+
+    public AuthDTOs.ProfileResponse updateProfile(UUID sellerId, AuthDTOs.UpdateProfileRequest request) {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found"));
+
+        // Security: Verify current password for critical changes
+        if (StringUtils.hasText(request.currentPassword())) {
+            if (!passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+                throw new InvalidLoginPasswordException(); // Reusing existing exception
+            }
+        } else if (StringUtils.hasText(request.personalPhone()) && !request.personalPhone().equals(seller.getPersonalPhone())) {
+            // For now, if they change the phone, we could force the password. 
+            // Optional: throw new RuntimeException("Password required to change notification phone.");
+        }
+
+        seller.setName(request.name().trim());
+        
+        // Robustness: Normalize phone number before saving
+        String normalizedPhone = PhoneNumberUtils.normalize(request.personalPhone());
+        seller.setPersonalPhone(normalizedPhone);
+
+        Seller saved = sellerRepository.save(seller);
+
+        // Consistency: Invalidate cache rather than overwrite (safer)
+        redisTemplate.delete(SELLER_NAME_KEY_PREFIX + sellerId);
+
+        return AuthDTOs.ProfileResponse.fromEntity(saved);
+    }
+
     public AuthDTOs.WhatsAppOnboardingResponse getWhatsAppOnboarding(UUID sellerId) {
         String statusValue = redisTemplate.opsForValue().get(WHATSAPP_STATUS_KEY_PREFIX + sellerId);
         AuthDTOs.WhatsAppProvisioningStatus status = parseWhatsAppStatus(statusValue);

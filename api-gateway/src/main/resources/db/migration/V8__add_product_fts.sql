@@ -4,11 +4,16 @@
 -- SKU-like identifiers, and technical terms. Hybrid search (Vector + FTS) using
 -- Reciprocal Rank Fusion (RRF) provides the best of both worlds.
 
--- 1. Add the tsvector column
-ALTER TABLE products ADD COLUMN fts tsvector;
+-- 1. Add the tsvector column if it doesn't exist
+DO $$ 
+BEGIN 
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='fts') THEN
+        ALTER TABLE products ADD COLUMN fts tsvector;
+    END IF;
+END $$;
 
 -- 2. Create the GIN index for high-performance search
-CREATE INDEX idx_products_fts ON products USING GIN(fts);
+CREATE INDEX IF NOT EXISTS idx_products_fts ON products USING GIN(fts);
 
 -- 3. Create the trigger function to automatically update the fts column
 -- Weights: name (A - highest), category (B), description (C - lowest)
@@ -22,7 +27,8 @@ BEGIN
 END
 $$ LANGUAGE plpgsql;
 
--- 4. Attach the trigger
+-- 4. Attach the trigger (drop if exists to ensure idempotency)
+DROP TRIGGER IF EXISTS trg_products_fts_update ON products;
 CREATE TRIGGER trg_products_fts_update
     BEFORE INSERT OR UPDATE ON products
     FOR EACH ROW EXECUTE FUNCTION update_product_fts();
