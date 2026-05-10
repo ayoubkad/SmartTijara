@@ -366,7 +366,7 @@ export default function RegisterPage() {
 
           <p className="mx-auto mt-4 max-w-md leading-relaxed text-slate-600">
             {successData.qrCodeBase64
-              ? 'Scan this QR code with your WhatsApp to activate your SmartTijara AI assistant and start selling.'
+              ? 'Scan this QR code with your WhatsApp to activate your SmartTijara&apos;s AI assistant and start selling.'
               : ` ${successData.registrationMessage}`}
           </p>
 
@@ -453,7 +453,7 @@ export default function RegisterPage() {
             Build your store <span className="text-transparent bg-clip-text bg-premium-gradient">in seconds.</span>
           </h1>
           <p className="text-xl text-slate-400 mb-12">
-            Join thousands of sellers who are modernizing their business with SmartTijara's AI-powered WhatsApp commerce.
+            Join thousands of sellers who are modernizing their business with SmartTijara&apos;s AI-powered WhatsApp commerce.
           </p>
 
           <div className="grid grid-cols-1 gap-6">

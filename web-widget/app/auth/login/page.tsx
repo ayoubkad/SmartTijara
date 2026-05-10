@@ -258,7 +258,7 @@ export default function LoginPage() {
 
             <div className="mt-10 border-t border-slate-200 pt-8 text-center">
               <p className="text-slate-400 text-sm">
-                Don't have an account?{' '}
+                Don&apos;t have an account?{' '}
                 <Link href="/auth/register" className="font-bold text-slate-950 transition-colors hover:text-brand-700">
                   Create one for free
                 </Link>

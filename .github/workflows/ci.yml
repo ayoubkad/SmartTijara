@@ -77,11 +77,11 @@ jobs:
       - name: Enable Database Extensions
         run: |
           sleep 5
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'GRANT ALL ON SCHEMA public TO testuser;'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c 'GRANT ALL ON SCHEMA public TO testuser;'
           echo "Verified extensions:"
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c '\dx'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c '\dx'
       - name: Build and test api-gateway
         run: cd api-gateway && mvn -B clean verify
         env:
@@ -149,13 +149,13 @@ jobs:
         run: |
           sleep 5
           # 1. Enable required extensions as superuser
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'GRANT ALL ON SCHEMA public TO testuser;'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c 'GRANT ALL ON SCHEMA public TO testuser;'
           
           # Verification
           echo "Verified extensions:"
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c '\dx'
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d testdb -c '\dx'
 
           # 2. Apply all migrations in order as the app user (testuser)
           for f in $(ls api-gateway/src/main/resources/db/migration/V*.sql | sort -V); do
