@@ -74,6 +74,10 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - name: Enable Database Extensions
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
       - name: Build and test api-gateway
         run: cd api-gateway && mvn -B clean verify
         env:
@@ -137,6 +141,18 @@ jobs:
         run: |
           cd ai-service
           flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+      - name: Initialize Database Schema
+        run: |
+          # 1. Enable required extensions as superuser
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
+          
+          # 2. Apply all migrations in order
+          # We use the migration files from the api-gateway module
+          for f in $(ls api-gateway/src/main/resources/db/migration/V*.sql | sort -V); do
+            echo "Applying $f..."
+            cat "$f" | docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d testdb
+          done
       - name: Run Tests
         run: |
           cd ai-service
