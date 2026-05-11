@@ -1,0 +1,3 @@
+## 2024-05-11 - Offloading Synchronous I/O in FastAPI Event Loops
+**Learning:** Calling synchronous libraries like ChromaDB directly within `async def` FastAPI endpoints blocks the main asyncio event loop. This fundamentally degrades concurrency and severely limits throughput because no other tasks can run while the synchronous I/O operation (like `collection.upsert` or `collection.query`) is executing.
+**Action:** Always wrap synchronous I/O or blocking CPU-bound calls in FastAPI with `await asyncio.to_thread()` (for I/O bound) or dispatch them to a `ThreadPoolExecutor` (for CPU bound, as already done for embeddings) to ensure the event loop remains unblocked and responsive.

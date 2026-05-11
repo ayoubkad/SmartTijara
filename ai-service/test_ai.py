@@ -1,4 +1,4 @@
-import requests
+import httpx
 import json
 
 BASE_URL = "http://127.0.0.1:8080"
@@ -29,7 +29,7 @@ products = [
 def test_ingestion():
     print("--- Ingesting Products ---")
     for p in products:
-        res = requests.post(f"{BASE_URL}/ingest", json=p)
+        res = httpx.post(f"{BASE_URL}/ingest", json=p)
         print(f"Product {p['product_id']}: {res.status_code} - {res.json()['message']}")
 
 def test_search(query_text):
@@ -39,7 +39,7 @@ def test_search(query_text):
         "query": query_text,
         "limit": 2
     }
-    res = requests.post(f"{BASE_URL}/search", json=payload)
+    res = httpx.post(f"{BASE_URL}/search", json=payload)
     if res.status_code == 200:
         results = res.json()
         for r in results:
@@ -61,7 +61,7 @@ def test_chat(user_message):
         "seller_id": SELLER_ID,
         "message": user_message
     }
-    res = requests.post(f"{BASE_URL}/chat", json=payload)
+    res = httpx.post(f"{BASE_URL}/chat", json=payload)
     if res.status_code == 200:
         print(f"[المندوب]: {res.json()['agent_reply']}")
     else:
