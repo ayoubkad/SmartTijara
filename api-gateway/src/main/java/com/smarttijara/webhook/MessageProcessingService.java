@@ -10,6 +10,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import com.smarttijara.ai.AiServiceClient;
+import com.smarttijara.ai.AiModels;
 
 @Slf4j
 @Service
@@ -23,6 +25,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -64,6 +67,11 @@ public class MessageProcessingService {
 
                 String messageId = webhookMessage.key().id();
                 String remoteJid = webhookMessage.key().remoteJid();
+
+                if (webhookMessage.status() != null) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping message acknowledgment messageId={}", messageId);
+                    continue;
+                }
 
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message messageId={}", messageId);
@@ -110,16 +118,30 @@ public class MessageProcessingService {
                             continue;
                         }
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
-                                messageId, messageText.length());
+                        log.info("📩 [ÉTAPE 1] Réception - Message extrait: id={}, from={}, text={}",
+                                messageId, maskedPhone, messageText);
+
+                        log.info("🤖 [ÉTAPE 2] Envoi vers FastAPI - sellerId={}, userId={}", sellerId, senderPhone);
                         
-                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
-                        streamData.put("sellerId", sellerId.toString());
-                        streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
+                        String sellerName = resolveStoreName(sellerId);
+                        AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
+                                sellerId,
+                                senderPhone,
+                                messageText,
+                                sellerName
+                        );
                         
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
+                        String agentReply = chatResponse.agentReply();
+                        log.info("🤖 [ÉTAPE 3] Réception de FastAPI - agent_reply={}", agentReply);
+
+                        if (StringUtils.hasText(agentReply)) {
+                            log.info("💬 [ÉTAPE 4] Envoi vers Evolution - target={}", maskedPhone);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, agentReply);
+                            log.info("✅ [ÉTAPE 4] Succès de l'envoi vers Evolution pour target={}", maskedPhone);
+                        } else {
+                            log.warn("⚠️ [ÉTAPE 4] Pas de réponse de l'agent à envoyer pour messageId={}", messageId);
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
@@ -128,6 +150,10 @@ public class MessageProcessingService {
                 } catch (Exception exception) {
                     log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
                             messageId, sellerId, exception.getMessage());
+                    if (exception instanceof RuntimeException) {
+                        throw (RuntimeException) exception;
+                    }
+                    throw new RuntimeException(exception);
                 }
             }
         } finally {
@@ -144,7 +170,8 @@ public class MessageProcessingService {
 
     private static String extractSenderPhone(String remoteJid) {
         int atIndex = remoteJid.indexOf('@');
-        return atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        String phone = atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        return phone.replaceAll("\\D+", "");
     }
 
     private static String extractMessageText(EvolutionWebhookPayload.MessageContent messageContent) {

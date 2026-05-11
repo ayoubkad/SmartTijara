@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import com.smarttijara.ai.AiServiceClient;
+import com.smarttijara.ai.AiModels;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StreamOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -25,6 +27,9 @@ class MessageProcessingServiceTest {
     private StringRedisTemplate redisTemplate;
     @Mock
     private EvolutionApiService evolutionApiService;
+
+    @Mock
+    private AiServiceClient aiServiceClient;
     @Mock
     private ValueOperations<String, String> valueOperations;
     @Mock
@@ -40,7 +45,7 @@ class MessageProcessingServiceTest {
 
     @BeforeEach
     void setUp() {
-        messageProcessingService = new MessageProcessingService(redisTemplate, evolutionApiService);
+        messageProcessingService = new MessageProcessingService(redisTemplate, evolutionApiService, aiServiceClient);
     }
 
     private EvolutionWebhookPayload createPayload(String status, String conversationText) {
@@ -64,6 +69,9 @@ class MessageProcessingServiceTest {
     @Test
     void ignoresEmptyMessageText() {
         EvolutionWebhookPayload payload = createPayload(null, "");
+        when(redisTemplate.hasKey(any())).thenReturn(false);
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent(any(), any(), any())).thenReturn(true);
         messageProcessingService.processIncomingMessage(sellerId, payload);
         verify(redisTemplate, never()).opsForStream();
     }
@@ -81,10 +89,10 @@ class MessageProcessingServiceTest {
     void processesMessageSuccessfullyByPublishingToStream() {
         // Setup
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(aiServiceClient.chat(any(AiModels.ChatRequest.class))).thenReturn(new AiModels.ChatResponse("Agent Reply", "convId", java.util.List.of()));
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
         when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
                 .thenReturn(true);
-        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
         EvolutionWebhookPayload payload = createPayload(null, messageText);
         
@@ -92,8 +100,8 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload);
 
         // Verify
-        // Check stream publication
-        verify(streamOperations).add(eq("chat:events"), any(Map.class));
+        verify(aiServiceClient).chat(any(AiModels.ChatRequest.class));
+        verify(evolutionApiService).sendTextMessage(sellerId, senderPhone, "Agent Reply");
         
         // Verify idempotence key set
         verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
@@ -106,14 +114,18 @@ class MessageProcessingServiceTest {
     void handlesStreamPublishFailure() {
         // Setup
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(aiServiceClient.chat(any(AiModels.ChatRequest.class))).thenThrow(new RuntimeException("FastAPI down"));
         when(redisTemplate.hasKey(any())).thenReturn(false);
         when(valueOperations.setIfAbsent(any(), any(), any())).thenReturn(true);
-        when(redisTemplate.opsForStream()).thenThrow(new RuntimeException("Redis down"));
 
         EvolutionWebhookPayload payload = createPayload(null, messageText);
         
         // Execute
-        messageProcessingService.processIncomingMessage(sellerId, payload);
+        try {
+            messageProcessingService.processIncomingMessage(sellerId, payload);
+        } catch (Exception e) {
+            // expected
+        }
 
         // Lock should still be released even on failure
         verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
