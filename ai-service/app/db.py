@@ -212,17 +212,21 @@ class PgVectorStore:
 
         content_hash = compute_content_hash(content)
 
+        # Read current hash first, then release the connection before any CPU-bound embedding work.
         async with self._postgres.pool.acquire() as conn:
             existing = await conn.fetchrow(
                 "SELECT content_hash FROM product_embeddings WHERE product_id = $1::uuid",
                 product_id,
             )
-            if existing and existing["content_hash"] == content_hash:
-                log.debug("pgvector upsert skipped (unchanged) product_id=%s", product_id)
-                return
 
-            if embedding is None:
-                embedding = await encode_passage(content)
+        if existing and existing["content_hash"] == content_hash:
+            log.debug("pgvector upsert skipped (unchanged) product_id=%s", product_id)
+            return
+
+        if embedding is None:
+            embedding = await encode_passage(content)
+
+        async with self._postgres.pool.acquire() as conn:
             await conn.execute(
                 """
                 INSERT INTO product_embeddings
@@ -257,29 +261,31 @@ class PgVectorStore:
         contents = [c for _, _, c, _ in items]
         hashes = [compute_content_hash(c) for c in contents]
 
+        # Fetch existing hashes first, then release the connection before embedding generation.
         async with self._postgres.pool.acquire() as conn:
             existing_rows = await conn.fetch(
                 "SELECT product_id::text AS pid, content_hash FROM product_embeddings WHERE product_id = ANY($1::uuid[])",
                 [pid for _, pid, _, _ in items],
             )
-            existing = {r["pid"]: r["content_hash"] for r in existing_rows}
+        existing = {r["pid"]: r["content_hash"] for r in existing_rows}
 
-            to_embed_idx = [i for i, (_, pid, _, _) in enumerate(items) if existing.get(pid) != hashes[i]]
-            if not to_embed_idx:
-                log.info("pgvector batch upsert: all %d items unchanged", len(items))
-                return
+        to_embed_idx = [i for i, (_, pid, _, _) in enumerate(items) if existing.get(pid) != hashes[i]]
+        if not to_embed_idx:
+            log.info("pgvector batch upsert: all %d items unchanged", len(items))
+            return
 
-            if embeddings is None:
-                texts = [contents[i] for i in to_embed_idx]
-                computed = await encode_passages_batch(texts)
-            else:
-                computed = [embeddings[i] for i in to_embed_idx]
+        if embeddings is None:
+            texts = [contents[i] for i in to_embed_idx]
+            computed = await encode_passages_batch(texts)
+        else:
+            computed = [embeddings[i] for i in to_embed_idx]
 
-            rows = []
-            for k, i in enumerate(to_embed_idx):
-                seller_id, product_id, content, _meta = items[i]
-                rows.append((product_id, seller_id, computed[k], hashes[i], content, EMBEDDING_MODEL_VERSION))
+        rows = []
+        for k, i in enumerate(to_embed_idx):
+            seller_id, product_id, content, _meta = items[i]
+            rows.append((product_id, seller_id, computed[k], hashes[i], content, EMBEDDING_MODEL_VERSION))
 
+        async with self._postgres.pool.acquire() as conn:
             async with conn.transaction():
                 await conn.executemany(
                     """

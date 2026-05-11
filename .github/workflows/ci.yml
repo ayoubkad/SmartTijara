@@ -44,6 +44,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.java == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: pgvector/pgvector:pg15
@@ -129,8 +130,7 @@ jobs:
       REDIS_HOST: localhost
       REDIS_PORT: 6379
       REDIS_URL: redis://localhost:6379
-      GEMINI_API_KEY: "dummy_key_for_testing"
-
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Python 3.12
