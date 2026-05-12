@@ -1,0 +1,3 @@
+## 2025-05-12 - Synchronous ChromaDB I/O Blocks FastAPI Event Loop
+**Learning:** In FastAPI, calling synchronous, blocking I/O functions (like `collection.upsert()`, `collection.query()`, `collection.count()`, and `collection.peek()` from the ChromaDB client) inside `async def` endpoints will block the main asyncio event loop. This leads to degraded concurrency and poor performance when the application handles multiple concurrent requests.
+**Action:** Always wrap synchronous third-party library calls or blocking I/O operations in `asyncio.to_thread()` within FastAPI `async def` endpoints to offload them to a background thread pool, keeping the event loop responsive.
