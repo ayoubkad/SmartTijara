@@ -23,6 +23,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final com.smarttijara.ai.AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -70,6 +71,11 @@ public class MessageProcessingService {
                     continue;
                 }
 
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping delivery acknowledgment messageId={} status={}", messageId, webhookMessage.status());
+                    continue;
+                }
+
                 if (!StringUtils.hasText(remoteJid) || remoteJid.contains("@g.us")) {
                     log.debug("🔍 DEBUG WEBHOOK: Skipping invalid or group message remoteJid={} messageId={}", remoteJid, messageId);
                     continue;
@@ -110,18 +116,31 @@ public class MessageProcessingService {
                             continue;
                         }
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
-                                messageId, messageText.length());
+                        log.info("Réception du message valide: messageId={} text={}", messageId, messageText);
                         
-                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
-                        streamData.put("sellerId", sellerId.toString());
-                        streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
+                        String storeName = resolveStoreName(sellerId);
+                        com.smarttijara.ai.AiModels.ChatRequest chatRequest = new com.smarttijara.ai.AiModels.ChatRequest(
+                                sellerId,
+                                senderPhone,
+                                messageText,
+                                storeName
+                        );
+
+                        log.info("Envoi vers FastAPI... sellerId={} userId={}", sellerId, senderPhone);
                         
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        com.smarttijara.ai.AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
+
+                        log.info("Réception de FastAPI... reply={}", chatResponse.agentReply());
+
+                        if (StringUtils.hasText(chatResponse.agentReply())) {
+                            log.info("Envoi vers Evolution... userId={}", senderPhone);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, chatResponse.agentReply());
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
+                    } catch (Exception e) {
+                        log.error("Erreur lors de l'appel à FastAPI ou Evolution", e);
+                        throw e; // Rethrow to avoid setting idempotency key on failure
                     } finally {
                         redisTemplate.delete(processingKey);
                     }
