@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import uuid
 from datetime import datetime, timezone
 
 import asyncpg
@@ -29,9 +28,8 @@ def _pg_dsn() -> str:
     )
 
 
-async def _seed(seller_id: str) -> None:
-    conn = await asyncpg.connect(_pg_dsn())
-    try:
+async def _seed(pool: asyncpg.Pool, seller_id: str) -> None:
+    async with pool.acquire() as conn:
         now = datetime.now(timezone.utc)
         # Seller row (idempotent upsert on primary key).
         await conn.execute(
@@ -46,13 +44,10 @@ async def _seed(seller_id: str) -> None:
             "test-password-hash",
             now,
         )
-    finally:
-        await conn.close()
 
 
-async def _seed_product(seller_id: str, product_id: str) -> None:
-    conn = await asyncpg.connect(_pg_dsn())
-    try:
+async def _seed_product(pool: asyncpg.Pool, seller_id: str, product_id: str) -> None:
+    async with pool.acquire() as conn:
         now = datetime.now(timezone.utc)
         await conn.execute(
             """
@@ -70,14 +65,23 @@ async def _seed_product(seller_id: str, product_id: str) -> None:
             10,
             now,
         )
-    finally:
-        await conn.close()
 
 
 @pytest.fixture(scope="session", autouse=True)
 def seed_seller() -> None:
     """Ensure the shared seller exists before any ingestion test runs."""
-    asyncio.run(_seed(SELLER_ID))
+    async def _run() -> None:
+        pool = await asyncpg.create_pool(
+            dsn=_pg_dsn(),
+            min_size=1,
+            max_size=int(os.getenv("PG_POOL_MAX", "5")),
+        )
+        try:
+            await _seed(pool, SELLER_ID)
+        finally:
+            await pool.close()
+
+    asyncio.run(_run())
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +94,15 @@ def seed_products_for_ingestion(request: pytest.FixtureRequest) -> None:
         return
 
     async def _run() -> None:
-        for p in products:
-            await _seed_product(p["seller_id"], p["product_id"])
+        pool = await asyncpg.create_pool(
+            dsn=_pg_dsn(),
+            min_size=1,
+            max_size=int(os.getenv("PG_POOL_MAX", "5")),
+        )
+        try:
+            for p in products:
+                await _seed_product(pool, p["seller_id"], p["product_id"])
+        finally:
+            await pool.close()
 
     asyncio.run(_run())
