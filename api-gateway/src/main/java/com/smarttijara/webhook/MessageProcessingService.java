@@ -6,6 +6,8 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import com.smarttijara.ai.AiModels;
+import com.smarttijara.ai.AiServiceClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -23,6 +25,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -70,6 +73,11 @@ public class MessageProcessingService {
                     continue;
                 }
 
+                if (webhookMessage.status() != null) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping message acknowledgment status={} messageId={}", webhookMessage.status(), messageId);
+                    continue;
+                }
+
                 if (!StringUtils.hasText(remoteJid) || remoteJid.contains("@g.us")) {
                     log.debug("🔍 DEBUG WEBHOOK: Skipping invalid or group message remoteJid={} messageId={}", remoteJid, messageId);
                     continue;
@@ -110,16 +118,24 @@ public class MessageProcessingService {
                             continue;
                         }
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
-                                messageId, messageText.length());
+                        String storeName = resolveStoreName(sellerId);
+                        AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
+                                sellerId,
+                                senderPhone,
+                                messageText,
+                                storeName
+                        );
+
+                        log.info("Envoi vers FastAPI: sellerId={}, userId={}", sellerId, senderPhone);
+                        AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
                         
-                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
-                        streamData.put("sellerId", sellerId.toString());
-                        streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
-                        
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        if (chatResponse != null && StringUtils.hasText(chatResponse.agentReply())) {
+                            log.info("Réception de FastAPI: agentReply length={}", chatResponse.agentReply().length());
+                            log.info("Envoi vers Evolution: userId={}", senderPhone);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, chatResponse.agentReply());
+                        } else {
+                            log.warn("FastAPI a retourné une réponse vide pour sellerId={}, userId={}", sellerId, senderPhone);
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
@@ -128,6 +144,7 @@ public class MessageProcessingService {
                 } catch (Exception exception) {
                     log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
                             messageId, sellerId, exception.getMessage());
+                    throw exception;
                 }
             }
         } finally {
