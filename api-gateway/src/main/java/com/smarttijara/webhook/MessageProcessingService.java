@@ -1,5 +1,8 @@
 package com.smarttijara.webhook;
 
+import com.smarttijara.ai.AiModels;
+import com.smarttijara.ai.AiServiceClient;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -23,6 +26,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -64,6 +68,11 @@ public class MessageProcessingService {
 
                 String messageId = webhookMessage.key().id();
                 String remoteJid = webhookMessage.key().remoteJid();
+
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping acknowledgment message status={} messageId={}", webhookMessage.status(), messageId);
+                    continue;
+                }
 
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message messageId={}", messageId);
@@ -110,21 +119,34 @@ public class MessageProcessingService {
                             continue;
                         }
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
-                                messageId, messageText.length());
-                        
-                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
-                        streamData.put("sellerId", sellerId.toString());
-                        streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
-                        
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        log.info("Réception de l'étape de traitement pour messageId={}", messageId);
+
+                        String storeName = resolveStoreName(sellerId);
+                        AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(sellerId, senderPhone, messageText, storeName);
+
+                        log.info("Envoi vers FastAPI (Agent RAG) pour sellerId={} userId={}", sellerId, senderPhone);
+                        AiModels.ChatResponse aiResponse = aiServiceClient.chat(chatRequest);
+
+                        if (aiResponse != null && StringUtils.hasText(aiResponse.agentReply())) {
+                            log.info("Réception de FastAPI pour messageId={} : {}", messageId, aiResponse.agentReply());
+
+                            log.info("Envoi vers Evolution API pour sellerId={} userId={}", sellerId, senderPhone);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, aiResponse.agentReply());
+                            log.info("Envoi vers Evolution API réussi");
+                        } else {
+                            log.warn("Réponse vide de FastAPI pour messageId={}", messageId);
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
+                    } catch (com.smarttijara.exception.EvolutionApiException exception) {
+                        log.error("Erreur lors de l'envoi du message via Evolution API pour messageId={} sellerId={} error={}", messageId, sellerId, exception.getMessage());
+                        throw exception;
                     } finally {
                         redisTemplate.delete(processingKey);
                     }
+                } catch (com.smarttijara.exception.EvolutionApiException exception) {
+                    log.error("🔍 DEBUG WEBHOOK: Evolution API Exception during processing for messageId={} sellerId={} error={}", messageId, sellerId, exception.getMessage());
+                    throw exception; // Re-throw to prevent retry mechanism or silent drops
                 } catch (Exception exception) {
                     log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
                             messageId, sellerId, exception.getMessage());
