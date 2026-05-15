@@ -8,6 +8,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
+import com.smarttijara.ai.AiModels;
+import com.smarttijara.ai.AiServiceClient;
+
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -23,6 +26,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -64,6 +68,11 @@ public class MessageProcessingService {
 
                 String messageId = webhookMessage.key().id();
                 String remoteJid = webhookMessage.key().remoteJid();
+
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping message with status (ACK) messageId={} status={}", messageId, webhookMessage.status());
+                    continue;
+                }
 
                 if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
                     log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message messageId={}", messageId);
@@ -110,16 +119,26 @@ public class MessageProcessingService {
                             continue;
                         }
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
-                                messageId, messageText.length());
+                        log.info("🔍 DEBUG WEBHOOK: Sending chat request to FastAPI for messageId={} sellerId={} senderPhone={}",
+                                messageId, sellerId, maskedPhone);
+
+                        AiModels.ChatRequest chatRequest = new AiModels.ChatRequest(
+                                sellerId,
+                                senderPhone,
+                                messageText,
+                                resolveStoreName(sellerId)
+                        );
                         
-                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
-                        streamData.put("sellerId", sellerId.toString());
-                        streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
-                        
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
+                        log.info("🔍 DEBUG WEBHOOK: Received reply from FastAPI for messageId={} sellerId={} senderPhone={}",
+                                messageId, sellerId, maskedPhone);
+
+                        if (chatResponse != null && StringUtils.hasText(chatResponse.agentReply())) {
+                            log.info("🔍 DEBUG WEBHOOK: Sending text message to Evolution API for messageId={} sellerId={} senderPhone={}",
+                                    messageId, sellerId, maskedPhone);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, chatResponse.agentReply());
+                            log.info("🔍 DEBUG WEBHOOK: Successfully sent text message to Evolution API for messageId={}", messageId);
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
@@ -127,7 +146,8 @@ public class MessageProcessingService {
                     }
                 } catch (Exception exception) {
                     log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
-                            messageId, sellerId, exception.getMessage());
+                            messageId, sellerId, exception.getMessage(), exception);
+                    throw exception; // Re-throw to prevent idempotence key from being set and allow retries
                 }
             }
         } finally {
