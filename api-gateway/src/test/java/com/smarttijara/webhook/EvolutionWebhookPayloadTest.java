@@ -57,4 +57,37 @@ class EvolutionWebhookPayloadTest {
 
         assertThat(payload.apiKey()).isEqualTo("test-api-key");
     }
+
+    @Test
+    void deserializesAudioMediaKeyWhenWrappedAsObject() throws Exception {
+        String json = """
+                {
+                  "event": "messages.upsert",
+                  "instance": "smarttijara-test",
+                  "apikey": "test-api-key",
+                  "data": {
+                    "key": {
+                      "id": "message-id-audio",
+                      "remoteJid": "212600000000@s.whatsapp.net",
+                      "fromMe": false
+                    },
+                    "message": {
+                      "audioMessage": {
+                        "mediaKey": {
+                          "mediaKey": "wrapped-media-key"
+                        },
+                        "mimetype": "audio/ogg; codecs=opus",
+                        "seconds": 3
+                      }
+                    }
+                  }
+                }
+                """;
+
+        EvolutionWebhookPayload payload = objectMapper.readValue(json, EvolutionWebhookPayload.class);
+
+        assertThat(payload.data().message().audioMessage().mediaKey()).isEqualTo("wrapped-media-key");
+        assertThat(payload.data().message().audioMessage().mimetype()).isEqualTo("audio/ogg; codecs=opus");
+        assertThat(payload.data().message().audioMessage().seconds()).isEqualTo(3);
+    }
 }

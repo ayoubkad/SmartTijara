@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import traceback
+import base64
 import httpx
 from typing import List, Dict, Tuple
 
@@ -101,27 +102,62 @@ class ChatWorker:
     async def _process_single_message(self, msg_id: str, data: Dict[str, str]):
         seller_id = data.get("sellerId")
         sender_phone = data.get("senderPhone")
-        message_text = data.get("messageText")
+        message_type = data.get("messageType", "text")
+        message_text = data.get("messageText", "")
 
-        if not seller_id or not sender_phone or not message_text:
+        if not seller_id or not sender_phone:
             log.warning(f"Invalid chat message msg_id={msg_id}, missing fields.")
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
         # 1. Call AI Chat Logic directly to avoid local HTTP networking issues
-        from app.main import chat_with_agent, ChatRequest
-        
-        log.info(f"Calling internal AI chat logic for messageId={msg_id}")
+        from app.main import chat_with_agent, ChatRequest, download_audio_from_evolution
+
+        audio_base64 = None
+        audio_mimetype = None
+
+        if message_type == "audio":
+            media_key = data.get("mediaKey")
+            message_json = data.get("messageJson", "")
+            if not media_key:
+                log.warning(f"Audio message without mediaKey msg_id={msg_id}")
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                return
+            if not message_json:
+                log.warning(f"Audio message without messageJson msg_id={msg_id} — cannot download from Evolution")
+                await self._send_fallback_reply(seller_id, sender_phone)
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                return
+
+            try:
+                log.info(f"Downloading audio for messageId={msg_id} mediaKey={media_key}")
+                audio_bytes, audio_mimetype = await download_audio_from_evolution(seller_id, message_json)
+                audio_base64 = base64.b64encode(audio_bytes).decode("utf-8")
+                log.info(f"Audio downloaded: {len(audio_bytes)} bytes, mimetype={audio_mimetype}")
+            except Exception as e:
+                log.error(f"Failed to download audio for msg_id={msg_id}: {e}")
+                await self._send_fallback_reply(seller_id, sender_phone)
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                return
+
+        if message_type == "text" and not message_text:
+            log.warning(f"Text message without text msg_id={msg_id}")
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            return
+
+        log.info(f"Calling internal AI chat logic for messageId={msg_id} type={message_type}")
         chat_req = ChatRequest(
             seller_id=seller_id,
             user_id=sender_phone,
-            message=message_text
+            message=message_text,
+            audio_base64=audio_base64,
+            audio_mimetype=audio_mimetype,
         )
-        
+
         try:
             ai_data = await chat_with_agent(chat_req)
             agent_reply = ai_data.get("agent_reply")
-            
+
             if not agent_reply:
                 raise Exception("Empty reply from AI service")
         except Exception as e:
@@ -168,5 +204,19 @@ class ChatWorker:
         except Exception as e:
             log.error(f"Critical error in failure handler for chat {msg_id}: {e}")
             traceback.print_exc()
+
+    async def _send_fallback_reply(self, seller_id: str, sender_phone: str):
+        """Send a graceful fallback message when audio processing fails."""
+        spring_boot_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080/api/internal/chat/send-reply")
+        reply_payload = {
+            "sellerId": seller_id,
+            "phone": sender_phone,
+            "agentReply": "سمح ليا خويا، ما قدرتش نسمع الرسالة الصوتية ديالك مزيان. تقدر تكتب ليا الرسالة ديالك؟"
+        }
+        try:
+            async with httpx.AsyncClient() as client:
+                await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
+        except Exception as e:
+            log.error(f"Failed to send fallback reply: {e}")
 
 chat_worker = ChatWorker()

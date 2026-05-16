@@ -2,6 +2,7 @@ import os
 import asyncio
 import json
 import hashlib
+import base64
 import logging
 import httpx
 from typing import Any, List, Optional
@@ -166,8 +167,10 @@ WHATSAPP_REGEX = r"^\d{7,15}$"
 class ChatRequest(BaseModel):
     seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
     user_id: str = Field(..., pattern=WHATSAPP_REGEX)
-    message: str = Field(..., min_length=1, max_length=1000)
+    message: str = Field(default="", max_length=1000)
     seller_name: Optional[str] = "المتجر"
+    audio_base64: Optional[str] = None
+    audio_mimetype: Optional[str] = None
 
 class IngestRequest(BaseModel):
     seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
@@ -272,6 +275,25 @@ async def delete_product(seller_id: str, product_id: str):
         log.exception(f"Deletion Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+async def download_audio_from_evolution(seller_id: str, message_json: str) -> tuple[bytes, str]:
+    """Download audio from Evolution API via Spring Boot internal endpoint.
+    message_json is the JSON string of the full webhook message content (incl. audioMessage).
+    Returns (raw_audio_bytes, mimetype)."""
+    if not message_json:
+        raise ValueError("message_json is required to download media from Evolution")
+    gateway_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080")
+    media_url = f"{gateway_url}/api/internal/chat/get-media"
+    payload = {"sellerId": seller_id, "messageJson": message_json}
+
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(media_url, json=payload, timeout=20.0)
+        resp.raise_for_status()
+        data = resp.json()
+        raw_bytes = base64.b64decode(data["base64"])
+        mimetype = data.get("mimetype", "audio/ogg; codecs=opus")
+        return raw_bytes, mimetype
+
+
 @app.post("/chat")
 async def chat_with_agent(req: ChatRequest):
     session_key = get_secure_session_key(req.seller_id, req.user_id)
@@ -286,11 +308,24 @@ async def chat_with_agent(req: ChatRequest):
         if len(history) > 6:
             history = history[-6:]
 
-        # Current user message
-        user_content = types.Content(
-            role="user", 
-            parts=[types.Part(text=req.message)]
-        )
+        # Current user message — multimodal if audio is present
+        if req.audio_base64:
+            audio_bytes = base64.b64decode(req.audio_base64)
+            mime = req.audio_mimetype or "audio/ogg; codecs=opus"
+            user_content = types.Content(
+                role="user",
+                parts=[
+                    types.Part(text=req.message or "🎤 رسالة صوتية"),
+                    types.Part.from_bytes(data=audio_bytes, mime_type=mime),
+                ]
+            )
+            history_text = "[رسالة صوتية]"
+        else:
+            user_content = types.Content(
+                role="user",
+                parts=[types.Part(text=req.message)]
+            )
+            history_text = req.message
         
         # 2 & 3. Construct context and call Gemini with Retry
         config = types.GenerateContentConfig(
@@ -413,7 +448,7 @@ async def chat_with_agent(req: ChatRequest):
 
         # 6. [REDIS]: Append to history
         log.info("Saving history to Redis...")
-        await redis_store.append_history(session_key, "user", req.message)
+        await redis_store.append_history(session_key, "user", history_text)
         await redis_store.append_history(session_key, "model", final_reply)  # هنا كانت assistant
 
         return {

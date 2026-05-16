@@ -1,5 +1,6 @@
 package com.smarttijara.webhook;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.smarttijara.config.EvolutionApiProperties;
 import com.smarttijara.exception.EvolutionApiException;
 import com.smarttijara.exception.EvolutionInstanceNotFoundException;
@@ -33,6 +34,7 @@ public class EvolutionApiService {
 
     private static final String INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
     private static final String SEND_TEXT_PATH = "/message/sendText/{instanceName}";
+    private static final String GET_MEDIA_PATH = "/chat/getBase64FromMediaMessage/{instanceName}";
     private static final String RATE_LIMITED_DETAIL = "RATE_LIMITED";
 
     private final EvolutionApiProperties properties;
@@ -99,6 +101,30 @@ public class EvolutionApiService {
         );
     }
 
+    public GetMediaResponse getBase64FromMediaMessage(UUID sellerId, JsonNode rawMessage) {
+        String instanceName = resolveInstanceName(sellerId);
+
+        return restClient.post()
+                .uri(GET_MEDIA_PATH, instanceName)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new GetMediaRequest(rawMessage, false))
+                .retrieve()
+                .onStatus(
+                        status -> status.value() == HttpStatus.BAD_REQUEST.value(),
+                        this::handleBadRequest
+                )
+                .onStatus(
+                        status -> status.value() == HttpStatus.NOT_FOUND.value(),
+                        this::handleInstanceNotFound
+                )
+                .onStatus(
+                        status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
+                        this::handleRateLimited
+                )
+                .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
+                .body(GetMediaResponse.class);
+    }
+
     private String resolveInstanceName(UUID sellerId) {
         String instanceName = redisTemplate.opsForValue().get(INSTANCE_KEY_PREFIX + sellerId);
         if (!StringUtils.hasText(instanceName)) {
@@ -145,6 +171,21 @@ public class EvolutionApiService {
     private record SendTextRequest(
             String number,
             String text
+    ) {
+    }
+
+    private record GetMediaRequest(
+            @com.fasterxml.jackson.annotation.JsonProperty("message")
+            JsonNode message,
+            @com.fasterxml.jackson.annotation.JsonProperty("convertToMp4")
+            boolean convertToMp4
+    ) {}
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GetMediaResponse(
+            @com.fasterxml.jackson.annotation.JsonProperty("base64")
+            String base64,
+            String mimetype
     ) {
     }
 }

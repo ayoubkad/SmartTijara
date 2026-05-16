@@ -1,7 +1,10 @@
 package com.smarttijara.webhook;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +29,11 @@ public class MessageProcessingService {
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
+        processIncomingMessage(sellerId, payload, null);
+    }
+
+    @Async
+    public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload, JsonNode rawWebhookNode) {
         MDC.put("sellerId", sellerId.toString());
         try {
             if (payload == null) {
@@ -56,6 +64,8 @@ public class MessageProcessingService {
             } else {
                 messages = List.of();
             }
+
+            Map<String, JsonNode> rawWebhookMessagesById = buildRawWebhookMessagesById(rawWebhookNode);
 
             for (EvolutionWebhookPayload.WebhookMessage webhookMessage : messages) {
                 if (webhookMessage == null || webhookMessage.key() == null) {
@@ -104,21 +114,45 @@ public class MessageProcessingService {
                     }
 
                     try {
-                        String messageText = extractMessageText(webhookMessage.message());
-                        if (!StringUtils.hasText(messageText)) {
-                            log.debug("🔍 DEBUG WEBHOOK: Empty message text for messageId={}", messageId);
-                            continue;
-                        }
+                        EvolutionWebhookPayload.MessageContent msgContent = webhookMessage.message();
+                        JsonNode rawWebhookMessage = resolveRawWebhookMessage(messageId, rawWebhookMessagesById);
+                        AudioMessageInfo audio = extractAudioMessage(msgContent, rawWebhookMessage);
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
-                                messageId, messageText.length());
-                        
                         java.util.Map<String, String> streamData = new java.util.HashMap<>();
                         streamData.put("messageId", messageId);
                         streamData.put("sellerId", sellerId.toString());
                         streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
-                        
+                        streamData.put("remoteJid", remoteJid);
+
+                        if (audio != null) {
+                            streamData.put("messageType", "audio");
+                            if (StringUtils.hasText(audio.mediaKey())) {
+                                streamData.put("mediaKey", audio.mediaKey());
+                            }
+                            streamData.put("messageJson", rawWebhookMessage != null ? rawWebhookMessage.toString() : "");
+                            streamData.put("mimetype", audio.mimetype() != null ? audio.mimetype() : "audio/ogg; codecs=opus");
+                            streamData.put("seconds", audio.seconds() != null ? audio.seconds().toString() : "0");
+                            log.info("🔍 DEBUG WEBHOOK: Publishing audio message to chat:events messageId={} mediaKey={} mimetype={} seconds={}",
+                                    messageId, audio.mediaKey(), audio.mimetype(), audio.seconds());
+                        } else {
+                            String messageText = extractMessageText(msgContent);
+                            if (!StringUtils.hasText(messageText)) {
+                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', audio='{}', unknownKeys={}) rawMessage={} for messageId={}",
+                                        msgContent != null ? "present" : "null",
+                                        msgContent != null ? msgContent.conversation() : "N/A",
+                                        msgContent != null && msgContent.extendedTextMessage() != null ? msgContent.extendedTextMessage().text() : "null",
+                                        audio != null ? audio.mediaKey() : "null",
+                                        msgContent != null ? msgContent.unknownKeys() : "N/A",
+                                        rawWebhookMessage != null ? rawWebhookMessage.toString() : "null",
+                                        messageId);
+                                continue;
+                            }
+                            streamData.put("messageType", "text");
+                            streamData.put("messageText", messageText);
+                            log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
+                                    messageId, messageText.length());
+                        }
+
                         redisTemplate.opsForStream().add("chat:events", streamData);
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
@@ -164,8 +198,160 @@ public class MessageProcessingService {
         return null;
     }
 
+    private static EvolutionWebhookPayload.AudioMessage extractAudioMessage(EvolutionWebhookPayload.MessageContent messageContent) {
+        return messageContent != null ? messageContent.audioMessage() : null;
+    }
+
+    private static AudioMessageInfo extractAudioMessage(
+            EvolutionWebhookPayload.MessageContent messageContent,
+            JsonNode rawWebhookMessage
+    ) {
+        EvolutionWebhookPayload.AudioMessage parsedAudio = extractAudioMessage(messageContent);
+        JsonNode rawAudioNode = findAudioMessageNode(rawWebhookMessage != null ? rawWebhookMessage.path("message") : null);
+
+        if (parsedAudio == null && rawAudioNode == null) {
+            return null;
+        }
+
+        String mediaKey = extractMediaKey(parsedAudio, rawAudioNode);
+        String mimetype = extractMimetype(parsedAudio, rawAudioNode);
+        Integer seconds = extractSeconds(parsedAudio, rawAudioNode);
+        return new AudioMessageInfo(mediaKey, mimetype, seconds);
+    }
+
+    private static JsonNode findAudioMessageNode(JsonNode messageContainer) {
+        if (messageContainer == null || messageContainer.isNull() || messageContainer.isMissingNode()) {
+            return null;
+        }
+
+        JsonNode directAudio = messageContainer.get("audioMessage");
+        if (directAudio != null && !directAudio.isNull()) {
+            return directAudio;
+        }
+
+        for (String wrapperField : List.of(
+                "ephemeralMessage",
+                "viewOnceMessage",
+                "viewOnceMessageV2",
+                "viewOnceMessageV2Extension"
+        )) {
+            JsonNode wrappedMessage = messageContainer.path(wrapperField).path("message");
+            JsonNode nestedAudio = findAudioMessageNode(wrappedMessage);
+            if (nestedAudio != null) {
+                return nestedAudio;
+            }
+        }
+
+        return null;
+    }
+
+    private static String extractMediaKey(EvolutionWebhookPayload.AudioMessage parsedAudio, JsonNode rawAudioNode) {
+        if (parsedAudio != null && StringUtils.hasText(parsedAudio.mediaKey())) {
+            return parsedAudio.mediaKey();
+        }
+        if (rawAudioNode == null || rawAudioNode.isNull() || rawAudioNode.isMissingNode()) {
+            return null;
+        }
+
+        JsonNode mediaKeyNode = rawAudioNode.get("mediaKey");
+        if (mediaKeyNode == null || mediaKeyNode.isNull()) {
+            return null;
+        }
+        if (mediaKeyNode.isTextual()) {
+            return mediaKeyNode.asText();
+        }
+
+        JsonNode wrappedMediaKey = mediaKeyNode.get("mediaKey");
+        if (wrappedMediaKey != null && wrappedMediaKey.isTextual()) {
+            return wrappedMediaKey.asText();
+        }
+
+        return mediaKeyNode.toString();
+    }
+
+    private static String extractMimetype(EvolutionWebhookPayload.AudioMessage parsedAudio, JsonNode rawAudioNode) {
+        if (parsedAudio != null && StringUtils.hasText(parsedAudio.mimetype())) {
+            return parsedAudio.mimetype();
+        }
+        if (rawAudioNode == null || rawAudioNode.isNull() || rawAudioNode.isMissingNode()) {
+            return null;
+        }
+        JsonNode mimetype = rawAudioNode.get("mimetype");
+        return mimetype != null && mimetype.isTextual() ? mimetype.asText() : null;
+    }
+
+    private static Integer extractSeconds(EvolutionWebhookPayload.AudioMessage parsedAudio, JsonNode rawAudioNode) {
+        if (parsedAudio != null && parsedAudio.seconds() != null) {
+            return parsedAudio.seconds();
+        }
+        if (rawAudioNode == null || rawAudioNode.isNull() || rawAudioNode.isMissingNode()) {
+            return null;
+        }
+        JsonNode seconds = rawAudioNode.get("seconds");
+        return seconds != null && seconds.canConvertToInt() ? seconds.asInt() : null;
+    }
+
+    private static Map<String, JsonNode> buildRawWebhookMessagesById(JsonNode rawWebhookNode) {
+        Map<String, JsonNode> rawMessagesById = new HashMap<>();
+        if (rawWebhookNode == null || rawWebhookNode.isNull() || rawWebhookNode.isMissingNode()) {
+            return rawMessagesById;
+        }
+
+        JsonNode dataNode = rawWebhookNode.path("data");
+        if (dataNode.isMissingNode() || dataNode.isNull()) {
+            addRawWebhookMessage(rawMessagesById, rawWebhookNode);
+            return rawMessagesById;
+        }
+
+        JsonNode rawMessages = dataNode.path("messages");
+        if (rawMessages.isArray()) {
+            for (JsonNode rawMessage : rawMessages) {
+                addRawWebhookMessage(rawMessagesById, rawMessage);
+            }
+        }
+
+        if (rawMessagesById.isEmpty()) {
+            addRawWebhookMessage(rawMessagesById, dataNode);
+        }
+
+        return rawMessagesById;
+    }
+
+    private static void addRawWebhookMessage(Map<String, JsonNode> rawMessagesById, JsonNode rawWebhookMessage) {
+        if (rawWebhookMessage == null || rawWebhookMessage.isNull() || rawWebhookMessage.isMissingNode()) {
+            return;
+        }
+
+        String messageId = rawWebhookMessage.path("key").path("id").asText(null);
+        if (StringUtils.hasText(messageId)) {
+            rawMessagesById.put(messageId, rawWebhookMessage);
+        }
+    }
+
+    private static JsonNode resolveRawWebhookMessage(String messageId, Map<String, JsonNode> rawWebhookMessagesById) {
+        if (StringUtils.hasText(messageId)) {
+            JsonNode rawMessage = rawWebhookMessagesById.get(messageId);
+            if (rawMessage != null) {
+                return rawMessage;
+            }
+        }
+
+        if (rawWebhookMessagesById.size() == 1) {
+            return rawWebhookMessagesById.values().iterator().next();
+        }
+
+        return null;
+    }
+
     private String resolveStoreName(UUID sellerId) {
         String storeName = redisTemplate.opsForValue().get(SELLER_NAME_KEY_PREFIX + sellerId);
         return StringUtils.hasText(storeName) ? storeName.trim() : DEFAULT_STORE_NAME;
+    }
+
+    private record AudioMessageInfo(
+            String mediaKey,
+            String mimetype,
+            Integer seconds
+    ) {
     }
 }

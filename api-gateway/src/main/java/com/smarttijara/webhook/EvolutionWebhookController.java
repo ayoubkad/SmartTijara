@@ -1,5 +1,7 @@
 package com.smarttijara.webhook;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -22,11 +24,20 @@ public class EvolutionWebhookController {
 
     private final MessageProcessingService messageProcessingService;
     private final EvolutionWebhookCredentialValidator webhookCredentialValidator;
+    private final ObjectMapper objectMapper;
 
     @PostMapping("/api/chat/webhook/{sellerId}")
     public ResponseEntity<Void> receiveWebhook(@PathVariable UUID sellerId,
-                                               @RequestBody EvolutionWebhookPayload payload,
+                                               @RequestBody JsonNode rawNode,
                                                HttpServletRequest request) {
+        EvolutionWebhookPayload payload;
+        try {
+            payload = objectMapper.treeToValue(rawNode, EvolutionWebhookPayload.class);
+        } catch (Exception e) {
+            log.warn("Failed to parse Evolution webhook payload sellerId={} error={}", sellerId, e.getMessage());
+            return ResponseEntity.ok().build();
+        }
+
         log.info("Received Evolution webhook payload sellerId={} event={}", sellerId, payload != null ? payload.event() : null);
         if (!webhookCredentialValidator.validate(request, payload)) {
             if (log.isDebugEnabled()) {
@@ -47,7 +58,9 @@ public class EvolutionWebhookController {
         }
 
         log.info("📩 Webhook received for seller [{}]. Event: {}", sellerId, payload != null ? payload.event() : null);
-        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        // Pass the full raw webhook payload so downstream code can match each message by key.id.
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawNode);
         return ResponseEntity.ok().build();
     }
 
