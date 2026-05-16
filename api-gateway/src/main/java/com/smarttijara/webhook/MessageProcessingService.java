@@ -23,6 +23,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final com.smarttijara.ai.AiServiceClient aiServiceClient;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -59,6 +60,11 @@ public class MessageProcessingService {
 
             for (EvolutionWebhookPayload.WebhookMessage webhookMessage : messages) {
                 if (webhookMessage == null || webhookMessage.key() == null) {
+                    continue;
+                }
+
+                if (StringUtils.hasText(webhookMessage.status())) {
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping message status update messageId={}", webhookMessage.key().id());
                     continue;
                 }
 
@@ -110,23 +116,39 @@ public class MessageProcessingService {
                             continue;
                         }
 
-                        log.info("🔍 DEBUG WEBHOOK: Publishing message to chat:events for messageId={} (text length={})", 
-                                messageId, messageText.length());
-                        
-                        java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
-                        streamData.put("sellerId", sellerId.toString());
-                        streamData.put("senderPhone", senderPhone);
-                        streamData.put("messageText", messageText);
-                        
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        log.info("📩 Message extracted: messageId={}, sellerId={}, from={}, text_length={}",
+                                messageId, sellerId, maskedPhone, messageText.length());
+
+                        String storeName = resolveStoreName(sellerId);
+                        com.smarttijara.ai.AiModels.ChatRequest chatRequest = new com.smarttijara.ai.AiModels.ChatRequest(
+                                sellerId,
+                                senderPhone,
+                                messageText,
+                                storeName
+                        );
+
+                        log.info("🤖 Dispatching message to FastAPI (RAG Agent): sellerId={}, from={}", sellerId, maskedPhone);
+                        com.smarttijara.ai.AiModels.ChatResponse chatResponse = aiServiceClient.chat(chatRequest);
+                        String agentReply = chatResponse.agentReply();
+                        log.info("✅ Received reply from FastAPI: sellerId={}, from={}, reply_length={}", sellerId, maskedPhone, agentReply != null ? agentReply.length() : 0);
+
+                        if (StringUtils.hasText(agentReply)) {
+                            log.info("📤 Dispatching reply to Evolution API: sellerId={}, to={}", sellerId, maskedPhone);
+                            evolutionApiService.sendTextMessage(sellerId, senderPhone, agentReply);
+                        } else {
+                            log.warn("⚠️ FastAPI returned an empty reply for messageId={}", messageId);
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
                         redisTemplate.delete(processingKey);
                     }
+                } catch (com.smarttijara.exception.EvolutionApiException exception) {
+                    log.error("❌ Exception during Evolution API dispatch for messageId={} sellerId={}. Will allow retry. error={}",
+                            messageId, sellerId, exception.getMessage());
+                    throw exception; // Let Spring Retry handle it at the caller level or throw it to let the webhook retry mechanism fail. We throw to not set idempotency key.
                 } catch (Exception exception) {
-                    log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
+                    log.error("❌ Exception during processing for messageId={} sellerId={} error={}",
                             messageId, sellerId, exception.getMessage());
                 }
             }

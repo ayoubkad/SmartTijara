@@ -38,9 +38,12 @@ class MessageProcessingServiceTest {
     private final String messageId = "msg-id-123";
     private final String messageText = "Bonjour, je cherche un produit";
 
+    @Mock
+    private com.smarttijara.ai.AiServiceClient aiServiceClient;
+
     @BeforeEach
     void setUp() {
-        messageProcessingService = new MessageProcessingService(redisTemplate, evolutionApiService);
+        messageProcessingService = new MessageProcessingService(redisTemplate, evolutionApiService, aiServiceClient);
     }
 
     private EvolutionWebhookPayload createPayload(String status, String conversationText) {
@@ -78,13 +81,16 @@ class MessageProcessingServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void processesMessageSuccessfullyByPublishingToStream() {
+    void processesMessageSuccessfullyByCallingAiServiceAndEvolutionApi() {
         // Setup
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
         when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
                 .thenReturn(true);
-        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+        when(valueOperations.get(eq("smarttijara:seller:name:" + sellerId))).thenReturn("Test Store");
+
+        com.smarttijara.ai.AiModels.ChatResponse chatResponse = new com.smarttijara.ai.AiModels.ChatResponse("Hello from AI", null, java.util.List.of());
+        when(aiServiceClient.chat(any(com.smarttijara.ai.AiModels.ChatRequest.class))).thenReturn(chatResponse);
 
         EvolutionWebhookPayload payload = createPayload(null, messageText);
         
@@ -92,9 +98,12 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload);
 
         // Verify
-        // Check stream publication
-        verify(streamOperations).add(eq("chat:events"), any(Map.class));
+        // Check AI service call
+        verify(aiServiceClient).chat(any(com.smarttijara.ai.AiModels.ChatRequest.class));
         
+        // Check Evolution API call
+        verify(evolutionApiService).sendTextMessage(sellerId, senderPhone, "Hello from AI");
+
         // Verify idempotence key set
         verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
         
@@ -103,12 +112,13 @@ class MessageProcessingServiceTest {
     }
 
     @Test
-    void handlesStreamPublishFailure() {
+    void handlesAiServiceFailure() {
         // Setup
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(redisTemplate.hasKey(any())).thenReturn(false);
         when(valueOperations.setIfAbsent(any(), any(), any())).thenReturn(true);
-        when(redisTemplate.opsForStream()).thenThrow(new RuntimeException("Redis down"));
+        when(valueOperations.get(any())).thenReturn("Test Store");
+        when(aiServiceClient.chat(any())).thenThrow(new RuntimeException("AI down"));
 
         EvolutionWebhookPayload payload = createPayload(null, messageText);
         
