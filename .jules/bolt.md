@@ -1,0 +1,3 @@
+## 2024-05-16 - Prevent Event Loop Blocking from ChromaDB Synchronous Calls
+**Learning:** ChromaDB Python client methods (like `upsert`, `query`, `count`, `peek`) are synchronous and execute I/O operations directly. When used inside `async def` FastAPI endpoints without `await`, they block the asyncio event loop, drastically reducing the service's capability to handle concurrent requests efficiently.
+**Action:** Always wrap synchronous I/O operations from third-party libraries (especially ChromaDB) using `await asyncio.to_thread(func, *args, **kwargs)` when calling them inside FastAPI's `async def` endpoints, to ensure the event loop remains unblocked and performance is maintained.
