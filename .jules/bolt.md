@@ -1,0 +1,3 @@
+## 2024-05-17 - FastAPI + ChromaDB Event Loop Blocking
+**Learning:** In FastAPI (or any asyncio-based framework), making synchronous I/O calls directly within `async def` endpoints blocks the main event loop, severely degrading concurrent request handling. Specifically in this codebase, operations on the `chromadb.HttpClient` collection (`upsert`, `query`, `count`, `peek`) are synchronous and take significant time, becoming a major performance bottleneck for the ai-service.
+**Action:** Always wrap synchronous ChromaDB calls (or similar blocking I/O) using `await asyncio.to_thread(func, *args, **kwargs)` when inside an `async def` route handler to ensure the event loop remains unblocked and can process other incoming requests concurrently.
