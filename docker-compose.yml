@@ -69,6 +69,10 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      api-gateway:
+        condition: service_healthy
+      vector-index:
+        condition: service_completed_successfully
 
   api-gateway:
     build:
@@ -98,13 +102,39 @@ services:
       - "127.0.0.1:8080:8080"
     networks:
       - smarttijara_network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      fastapi:
-        condition: service_started
+
+  vector-index:
+    image: pgvector/pgvector:pg15
+    container_name: smarttijara_vector_index
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+    volumes:
+      - ./scripts/db/ensure_vector_index.sh:/usr/local/bin/ensure_vector_index.sh:ro
+    command: ["bash", "/usr/local/bin/ensure_vector_index.sh"]
+    networks:
+      - smarttijara_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api-gateway:
+        condition: service_healthy
+
   web-widget:
     build:
       context: ./web-widget
@@ -147,6 +177,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      vector-index:
+        condition: service_completed_successfully
     networks:
       - smarttijara_network
 volumes:

@@ -8,6 +8,10 @@ RUN mvn -B -Dmaven.test.skip=true -Dmaven.wagon.http.retryHandler.count=5 -Dmave
 FROM eclipse-temurin:21-jre
 
 WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=builder /workspace/target/api-gateway.jar app.jar
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]
