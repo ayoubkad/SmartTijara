@@ -212,6 +212,12 @@ jobs:
       (needs.changes.outputs.docker == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.python == 'true' || needs.changes.outputs.nextjs == 'true')
     steps:
       - uses: actions/checkout@v4
+      - name: Create .env file
+        run: |
+          echo "POSTGRES_USER=testuser" >> .env
+          echo "POSTGRES_PASSWORD=testpassword" >> .env
+          echo "POSTGRES_DB=testdb" >> .env
+          echo "REDIS_PASSWORD=" >> .env
       - name: Build and start services
         run: |
           docker compose up -d --wait --build
