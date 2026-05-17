@@ -44,7 +44,27 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.java == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpassword
+      POSTGRES_DB: testdb
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      PGUSER: testuser
+      PGPASSWORD: testpassword
+      PGDATABASE: testdb
+      PGHOST: localhost
+      PGPORT: 5432
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/testdb
+      SPRING_DATASOURCE_USERNAME: testuser
+      SPRING_DATASOURCE_PASSWORD: testpassword
+      SPRING_REDIS_HOST: localhost
+      SPRING_REDIS_PORT: 6379
+      SPRING_FLYWAY_EXECUTE_IN_TRANSACTION: "false"
+      SPRING_FLYWAY_POSTGRESQL_TRANSACTIONAL_LOCK: "false"
+      TESTCONTAINERS_POSTGRES_IMAGE: pgvector/pgvector:pg15
+      MAVEN_OPTS: -Dmaven.wagon.httpconnectionManager.ttlSeconds=25
     services:
       postgres:
         image: pgvector/pgvector:pg15
@@ -54,7 +74,7 @@ jobs:
           POSTGRES_DB: testdb
         ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U testuser -d testdb"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -74,25 +94,28 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: maven
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-java21-${{ hashFiles('api-gateway/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-java21-
       - name: Enable Database Extensions
-        env:
-          PGPASSWORD: testpassword
         run: |
-          sleep 5
-          psql -h localhost -U testuser -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
-          psql -h localhost -U testuser -d testdb -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
-          psql -h localhost -U testuser -d testdb -c 'GRANT ALL ON SCHEMA public TO testuser;'
+          for i in {1..30}; do
+            pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" && break
+            sleep 2
+          done
+          psql -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
+          psql -c 'CREATE EXTENSION IF NOT EXISTS "vector";'
+          psql -c 'GRANT ALL ON SCHEMA public TO testuser;'
           echo "Verified extensions:"
-          psql -h localhost -U testuser -d testdb -c '\dx'
+          psql -c '\dx'
+      - name: Resolve Maven dependencies
+        run: cd api-gateway && mvn -B -ntp dependency:go-offline
       - name: Build and test api-gateway
-        run: cd api-gateway && mvn -B clean verify
-        env:
-          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/testdb
-          SPRING_DATASOURCE_USERNAME: testuser
-          SPRING_DATASOURCE_PASSWORD: testpassword
-          SPRING_REDIS_HOST: localhost
-          SPRING_REDIS_PORT: 6379
+        run: cd api-gateway && mvn -B -ntp clean verify -Dsmarttijara.test.postgres.image="${TESTCONTAINERS_POSTGRES_IMAGE}"
 
   # ── Python (AI Service) ────────────────────────
   build-python:
@@ -214,10 +237,26 @@ jobs:
       - uses: actions/checkout@v4
       - name: Create .env file
         run: |
-          echo "POSTGRES_USER=testuser" >> .env
-          echo "POSTGRES_PASSWORD=testpassword" >> .env
-          echo "POSTGRES_DB=testdb" >> .env
-          echo "REDIS_PASSWORD=" >> .env
+          cat > .env <<'EOF'
+          POSTGRES_USER=testuser
+          POSTGRES_PASSWORD=testpassword
+          POSTGRES_DB=testdb
+          POSTGRES_HOST=postgres
+          POSTGRES_PORT=5432
+          REDIS_HOST=redis
+          REDIS_PORT=6379
+          REDIS_PASSWORD=testredispassword
+          REDIS_URL=redis://:testredispassword@redis:6379
+          GEMINI_API_KEY=dummy-gemini-api-key
+          EVOLUTION_API_KEY=dummy-evolution-api-key
+          EVOLUTION_WEBHOOK_SECRET=dummy-evolution-webhook-secret
+          AI_SERVICE_URL=http://fastapi:8001
+          EVOLUTION_API_URL=http://evolution:8080
+          SMARTTIJARA_GATEWAY_WEBHOOK_URL=http://api-gateway:8080
+          SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK=false
+          SMARTTIJARA_SECURITY_JWT_SECRET=dummy-jwt-secret-for-ci-only
+          SMARTTIJARA_SECURITY_JWT_ISSUER=smarttijara
+          EOF
       - name: Build and start services
         run: |
           docker compose up -d --wait --build
@@ -227,4 +266,6 @@ jobs:
           curl -f http://localhost:8080/actuator/health || exit 1
       - name: Cleanup
         if: always()
-        run: docker compose down --volumes
+        run: |
+          docker compose down --volumes
+          rm -f .env

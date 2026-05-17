@@ -1,4 +1,4 @@
-import pytest
+import asyncio
 import uuid
 from httpx import AsyncClient
 
@@ -28,8 +28,11 @@ async def test_health(client: AsyncClient):
 
 
 async def test_ingestion(client: AsyncClient):
-    for p in products:
-        response = await client.post("/ingest", json=p)
+    responses = await asyncio.gather(
+        *(client.post("/ingest", json=p) for p in products)
+    )
+
+    for p, response in zip(products, responses):
         assert response.status_code == 200
         data = response.json()
         assert "message" in data

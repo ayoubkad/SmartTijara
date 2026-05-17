@@ -1,13 +1,13 @@
 """Shared pytest fixtures for ai-service tests.
 
-All fixtures are async (pytest-asyncio) so that seeding, the FastAPI lifespan,
-and the test itself share a single event loop.  This avoids the asyncpg
-InterfaceError "cannot perform operation: another operation is in progress"
-that occurs when ``asyncio.run()`` creates a fresh loop whose connections are
-later driven by a different loop inside TestClient / httpx.
+The application owns its asyncpg pool, but tests must not let that pool escape
+the event loop of the current pytest test.  pytest-asyncio >= 0.23 can run async
+fixtures and tests in different loop scopes, so every DB connection/pool created
+here is function-scoped and is closed before the next test starts.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timezone
 from typing import AsyncGenerator
@@ -21,6 +21,9 @@ from app.main import app
 from app.db import postgres_db
 
 SELLER_ID = "a75fb482-5acc-4c21-9086-e093666814d1"
+
+os.environ.setdefault("PG_POOL_MIN", "1")
+os.environ.setdefault("PG_POOL_MAX", "5")
 
 
 def _pg_dsn() -> str:
@@ -61,46 +64,48 @@ async def _seed_product(conn: asyncpg.Connection, seller_id: str, product_id: st
     )
 
 
-@pytest.fixture(scope="session")
-async def _seed_pool() -> AsyncGenerator[asyncpg.Pool, None]:
-    """Session-scoped pool used *only* for seeding rows before tests."""
-    pool = await asyncpg.create_pool(
-        dsn=_pg_dsn(),
-        min_size=1,
-        max_size=int(os.getenv("PG_POOL_MAX", "5")),
-    )
-    try:
-        yield pool
-    finally:
+async def _close_app_postgres_pool() -> None:
+    """Close and forget the app pool so the next test creates it on its own loop."""
+    pool = postgres_db.pool
+    if pool is not None:
         await pool.close()
-
-
-@pytest.fixture(scope="session", autouse=True)
-async def seed_seller(_seed_pool: asyncpg.Pool) -> None:
-    """Ensure the shared seller exists before any test runs."""
-    async with _seed_pool.acquire() as conn:
-        await _seed_seller(conn, SELLER_ID)
+    postgres_db.pool = None
+    postgres_db._lock = asyncio.Lock()
 
 
 @pytest.fixture(autouse=True)
-async def seed_products_for_ingestion(
-    request: pytest.FixtureRequest, _seed_pool: asyncpg.Pool,
-) -> None:
-    """Seed product rows for tests that declare a module-level ``products`` list."""
-    products = getattr(request.module, "products", None)
-    if not products:
-        return
-    async with _seed_pool.acquire() as conn:
-        for p in products:
-            await _seed_product(conn, p["seller_id"], p["product_id"])
+async def isolate_app_postgres_pool() -> AsyncGenerator[None, None]:
+    """Ensure app-level asyncpg resources never leak across pytest tests."""
+    await _close_app_postgres_pool()
+    try:
+        yield
+    finally:
+        await _close_app_postgres_pool()
 
 
-@pytest.fixture(scope="session")
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Session-scoped httpx client whose lifetime matches the FastAPI lifespan."""
+@pytest.fixture(autouse=True)
+async def seed_database(request: pytest.FixtureRequest) -> None:
+    """Seed rows with a short-lived connection local to the current test."""
+    conn = await asyncpg.connect(dsn=_pg_dsn())
+    try:
+        await _seed_seller(conn, SELLER_ID)
+
+        products = getattr(request.module, "products", None)
+        if products:
+            for p in products:
+                await _seed_product(conn, p["seller_id"], p["product_id"])
+    finally:
+        await conn.close()
+
+
+@pytest.fixture
+async def client(
+    seed_database: None, isolate_app_postgres_pool: None,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Function-scoped client with a fresh app-owned asyncpg pool per test."""
+    await postgres_db._ensure_pool()
+
     async with httpx.AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as ac:
-        # Ensure the app's own postgres pool is ready before any test runs.
-        await postgres_db._ensure_pool()
         yield ac
