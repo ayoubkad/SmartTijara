@@ -51,15 +51,18 @@ public record EvolutionWebhookPayload(
         private String conversation;
         private ExtendedTextMessage extendedTextMessage;
         private AudioMessage audioMessage;
+        private ImageMessage imageMessage;
         private final Map<String, Object> extra = new HashMap<>();
 
         public String conversation() { return conversation; }
         public ExtendedTextMessage extendedTextMessage() { return extendedTextMessage; }
         public AudioMessage audioMessage() { return audioMessage; }
+        public ImageMessage imageMessage() { return imageMessage; }
 
         public void setConversation(String conversation) { this.conversation = conversation; }
         public void setExtendedTextMessage(ExtendedTextMessage extendedTextMessage) { this.extendedTextMessage = extendedTextMessage; }
         public void setAudioMessage(AudioMessage audioMessage) { this.audioMessage = audioMessage; }
+        public void setImageMessage(ImageMessage imageMessage) { this.imageMessage = imageMessage; }
 
         @JsonAnySetter
         public void putExtra(String key, Object value) { extra.put(key, value); }
@@ -82,6 +85,14 @@ public record EvolutionWebhookPayload(
             String mediaKey,
             String mimetype,
             Integer seconds
+    ) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ImageMessage(
+            @JsonDeserialize(using = MediaKeyDeserializer.class)
+            String mediaKey,
+            String mimetype
     ) {
     }
 

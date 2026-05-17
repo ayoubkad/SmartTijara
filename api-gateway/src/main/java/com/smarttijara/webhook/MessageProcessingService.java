@@ -116,7 +116,7 @@ public class MessageProcessingService {
                     try {
                         EvolutionWebhookPayload.MessageContent msgContent = webhookMessage.message();
                         JsonNode rawWebhookMessage = resolveRawWebhookMessage(messageId, rawWebhookMessagesById);
-                        AudioMessageInfo audio = extractAudioMessage(msgContent, rawWebhookMessage);
+                        MediaMessageInfo media = extractMediaMessage(msgContent, rawWebhookMessage);
 
                         java.util.Map<String, String> streamData = new java.util.HashMap<>();
                         streamData.put("messageId", messageId);
@@ -124,24 +124,26 @@ public class MessageProcessingService {
                         streamData.put("senderPhone", senderPhone);
                         streamData.put("remoteJid", remoteJid);
 
-                        if (audio != null) {
-                            streamData.put("messageType", "audio");
-                            if (StringUtils.hasText(audio.mediaKey())) {
-                                streamData.put("mediaKey", audio.mediaKey());
+                        if (media != null) {
+                            streamData.put("messageType", media.messageType());
+                            if (StringUtils.hasText(media.mediaKey())) {
+                                streamData.put("mediaKey", media.mediaKey());
                             }
                             streamData.put("messageJson", rawWebhookMessage != null ? rawWebhookMessage.toString() : "");
-                            streamData.put("mimetype", audio.mimetype() != null ? audio.mimetype() : "audio/ogg; codecs=opus");
-                            streamData.put("seconds", audio.seconds() != null ? audio.seconds().toString() : "0");
-                            log.info("🔍 DEBUG WEBHOOK: Publishing audio message to chat:events messageId={} mediaKey={} mimetype={} seconds={}",
-                                    messageId, audio.mediaKey(), audio.mimetype(), audio.seconds());
+                            streamData.put("mimetype", defaultMimetypeIfBlank(media.messageType(), media.mimetype()));
+                            if ("audio".equals(media.messageType())) {
+                                streamData.put("seconds", media.seconds() != null ? media.seconds().toString() : "0");
+                            }
+                            log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
+                                    media.messageType(), messageId, media.mediaKey(), media.mimetype());
                         } else {
                             String messageText = extractMessageText(msgContent);
                             if (!StringUtils.hasText(messageText)) {
-                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', audio='{}', unknownKeys={}) rawMessage={} for messageId={}",
+                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', media='{}', unknownKeys={}) rawMessage={} for messageId={}",
                                         msgContent != null ? "present" : "null",
                                         msgContent != null ? msgContent.conversation() : "N/A",
                                         msgContent != null && msgContent.extendedTextMessage() != null ? msgContent.extendedTextMessage().text() : "null",
-                                        audio != null ? audio.mediaKey() : "null",
+                                        media != null ? media.mediaKey() : "null",
                                         msgContent != null ? msgContent.unknownKeys() : "N/A",
                                         rawWebhookMessage != null ? rawWebhookMessage.toString() : "null",
                                         messageId);
@@ -202,31 +204,44 @@ public class MessageProcessingService {
         return messageContent != null ? messageContent.audioMessage() : null;
     }
 
-    private static AudioMessageInfo extractAudioMessage(
+    private static EvolutionWebhookPayload.ImageMessage extractImageMessage(EvolutionWebhookPayload.MessageContent messageContent) {
+        return messageContent != null ? messageContent.imageMessage() : null;
+    }
+
+    private static MediaMessageInfo extractMediaMessage(
             EvolutionWebhookPayload.MessageContent messageContent,
             JsonNode rawWebhookMessage
     ) {
         EvolutionWebhookPayload.AudioMessage parsedAudio = extractAudioMessage(messageContent);
-        JsonNode rawAudioNode = findAudioMessageNode(rawWebhookMessage != null ? rawWebhookMessage.path("message") : null);
+        JsonNode rawAudioNode = findMediaMessageNode(rawWebhookMessage != null ? rawWebhookMessage.path("message") : null, "audioMessage");
 
-        if (parsedAudio == null && rawAudioNode == null) {
+        if (parsedAudio != null || rawAudioNode != null) {
+            String mediaKey = extractMediaKey(parsedAudio != null ? parsedAudio.mediaKey() : null, rawAudioNode);
+            String mimetype = extractMimetype(parsedAudio != null ? parsedAudio.mimetype() : null, rawAudioNode);
+            Integer seconds = extractSeconds(parsedAudio, rawAudioNode);
+            return new MediaMessageInfo("audio", mediaKey, mimetype, seconds);
+        }
+
+        EvolutionWebhookPayload.ImageMessage parsedImage = extractImageMessage(messageContent);
+        JsonNode rawImageNode = findMediaMessageNode(rawWebhookMessage != null ? rawWebhookMessage.path("message") : null, "imageMessage");
+
+        if (parsedImage == null && rawImageNode == null) {
             return null;
         }
 
-        String mediaKey = extractMediaKey(parsedAudio, rawAudioNode);
-        String mimetype = extractMimetype(parsedAudio, rawAudioNode);
-        Integer seconds = extractSeconds(parsedAudio, rawAudioNode);
-        return new AudioMessageInfo(mediaKey, mimetype, seconds);
+        String mediaKey = extractMediaKey(parsedImage != null ? parsedImage.mediaKey() : null, rawImageNode);
+        String mimetype = extractMimetype(parsedImage != null ? parsedImage.mimetype() : null, rawImageNode);
+        return new MediaMessageInfo("image", mediaKey, mimetype, null);
     }
 
-    private static JsonNode findAudioMessageNode(JsonNode messageContainer) {
+    private static JsonNode findMediaMessageNode(JsonNode messageContainer, String mediaFieldName) {
         if (messageContainer == null || messageContainer.isNull() || messageContainer.isMissingNode()) {
             return null;
         }
 
-        JsonNode directAudio = messageContainer.get("audioMessage");
-        if (directAudio != null && !directAudio.isNull()) {
-            return directAudio;
+        JsonNode directMedia = messageContainer.get(mediaFieldName);
+        if (directMedia != null && !directMedia.isNull()) {
+            return directMedia;
         }
 
         for (String wrapperField : List.of(
@@ -236,24 +251,24 @@ public class MessageProcessingService {
                 "viewOnceMessageV2Extension"
         )) {
             JsonNode wrappedMessage = messageContainer.path(wrapperField).path("message");
-            JsonNode nestedAudio = findAudioMessageNode(wrappedMessage);
-            if (nestedAudio != null) {
-                return nestedAudio;
+            JsonNode nestedMedia = findMediaMessageNode(wrappedMessage, mediaFieldName);
+            if (nestedMedia != null) {
+                return nestedMedia;
             }
         }
 
         return null;
     }
 
-    private static String extractMediaKey(EvolutionWebhookPayload.AudioMessage parsedAudio, JsonNode rawAudioNode) {
-        if (parsedAudio != null && StringUtils.hasText(parsedAudio.mediaKey())) {
-            return parsedAudio.mediaKey();
+    private static String extractMediaKey(String parsedMediaKey, JsonNode rawMediaNode) {
+        if (StringUtils.hasText(parsedMediaKey)) {
+            return parsedMediaKey;
         }
-        if (rawAudioNode == null || rawAudioNode.isNull() || rawAudioNode.isMissingNode()) {
+        if (rawMediaNode == null || rawMediaNode.isNull() || rawMediaNode.isMissingNode()) {
             return null;
         }
 
-        JsonNode mediaKeyNode = rawAudioNode.get("mediaKey");
+        JsonNode mediaKeyNode = rawMediaNode.get("mediaKey");
         if (mediaKeyNode == null || mediaKeyNode.isNull()) {
             return null;
         }
@@ -269,14 +284,14 @@ public class MessageProcessingService {
         return mediaKeyNode.toString();
     }
 
-    private static String extractMimetype(EvolutionWebhookPayload.AudioMessage parsedAudio, JsonNode rawAudioNode) {
-        if (parsedAudio != null && StringUtils.hasText(parsedAudio.mimetype())) {
-            return parsedAudio.mimetype();
+    private static String extractMimetype(String parsedMimetype, JsonNode rawMediaNode) {
+        if (StringUtils.hasText(parsedMimetype)) {
+            return parsedMimetype;
         }
-        if (rawAudioNode == null || rawAudioNode.isNull() || rawAudioNode.isMissingNode()) {
+        if (rawMediaNode == null || rawMediaNode.isNull() || rawMediaNode.isMissingNode()) {
             return null;
         }
-        JsonNode mimetype = rawAudioNode.get("mimetype");
+        JsonNode mimetype = rawMediaNode.get("mimetype");
         return mimetype != null && mimetype.isTextual() ? mimetype.asText() : null;
     }
 
@@ -289,6 +304,13 @@ public class MessageProcessingService {
         }
         JsonNode seconds = rawAudioNode.get("seconds");
         return seconds != null && seconds.canConvertToInt() ? seconds.asInt() : null;
+    }
+
+    private static String defaultMimetypeIfBlank(String messageType, String mimetype) {
+        if (StringUtils.hasText(mimetype)) {
+            return mimetype;
+        }
+        return "image".equals(messageType) ? "image/jpeg" : "audio/ogg; codecs=opus";
     }
 
     private static Map<String, JsonNode> buildRawWebhookMessagesById(JsonNode rawWebhookNode) {
@@ -348,7 +370,8 @@ public class MessageProcessingService {
         return StringUtils.hasText(storeName) ? storeName.trim() : DEFAULT_STORE_NAME;
     }
 
-    private record AudioMessageInfo(
+    private record MediaMessageInfo(
+            String messageType,
             String mediaKey,
             String mimetype,
             Integer seconds

@@ -46,6 +46,9 @@ public class Seller implements Persistable<UUID> {
     @Column(name = "personal_phone")
     private String personalPhone;
 
+    @Column(name = "custom_prompt", columnDefinition = "TEXT")
+    private String customPrompt;
+
     @Column(nullable = false, length = 20)
     @Enumerated(EnumType.STRING)
     private SellerPlan plan = SellerPlan.FREE;
@@ -94,6 +97,9 @@ public class Seller implements Persistable<UUID> {
 
     public String getPersonalPhone() { return personalPhone; }
     public void setPersonalPhone(String personalPhone) { this.personalPhone = personalPhone; }
+
+    public String getCustomPrompt() { return customPrompt; }
+    public void setCustomPrompt(String customPrompt) { this.customPrompt = customPrompt; }
 
     public SellerPlan getPlan() { return plan; }
     public void setPlan(SellerPlan plan) { this.plan = plan; }

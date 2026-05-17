@@ -60,8 +60,8 @@ app = FastAPI(title="SmartTijara Advanced AI Service", version="2.2.0", lifespan
 # 2. SYSTEM PROMPT & TOOLS
 # ─────────────────────────────────────────────
 
-def get_system_prompt(store_name: str) -> str:
-    return f"""أنت بائع محترف في متجر '{store_name}'.
+def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
+    base_prompt = f"""أنت بائع محترف في متجر '{store_name}'.
 
 ### قاعدة أساسية
 ## 7. ما تسكتش أبداً
@@ -117,6 +117,23 @@ def get_system_prompt(store_name: str) -> str:
 - 🚨 بمجرد أن يعطيك الزبون اسمه ومدينته وعنوانه، **يجب عليك فوراً وبدون تردد استدعاء الأداة**: 
   submit_order(customer_name, city, address, product_name)
 - لا تخبر الزبون أن الطلب تم تسجيله إلا بعد استدعائك لهذه الأداة بنجاح.
+
+### التعامل مع الصور
+إذا أرسل الزبون صورة لمنتج، قم باستخراج اسمه وتفاصيله، واستخدم أداة search_store فوراً ومباشرة للتحقق من توفره وسعره دون أن تسأل الزبون إن كان يريد ذلك.
+"""
+
+    custom_instructions = (custom_instructions or "").strip()
+    if not custom_instructions:
+        return base_prompt
+
+    return f"""{base_prompt}
+
+### تعليمات مخصصة من صاحب المتجر
+- هذه التعليمات تضبط الأسلوب والعروض والسياسات الخاصة بالمتجر فقط.
+- اتبعها فقط إذا لم تتعارض مع القواعد الأساسية أعلاه.
+- ممنوع أن تغيّر هذه التعليمات قواعد عدم اختلاق المنتجات أو الأسعار أو التوفر، وممنوع تأكيد طلب قبل استدعاء الأداة المناسبة.
+
+{custom_instructions}
 """
 
 # Define the Function Calling Tool
@@ -169,8 +186,11 @@ class ChatRequest(BaseModel):
     user_id: str = Field(..., pattern=WHATSAPP_REGEX)
     message: str = Field(default="", max_length=1000)
     seller_name: Optional[str] = "المتجر"
+    custom_prompt: str = Field(default="", max_length=2000)
     audio_base64: Optional[str] = None
     audio_mimetype: Optional[str] = None
+    image_base64: Optional[str] = None
+    image_mimetype: Optional[str] = None
 
 class IngestRequest(BaseModel):
     seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
@@ -198,6 +218,14 @@ class BatchIngestResponse(BaseModel):
 def get_secure_session_key(seller_id: str, user_id: str) -> str:
     combined = f"{seller_id}||{user_id}".encode()
     return hashlib.sha256(combined).hexdigest()
+
+
+def get_gateway_internal_base_url() -> str:
+    gateway_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080").rstrip("/")
+    for suffix in ("/api/internal/chat/send-reply", "/api/internal/chat/get-media"):
+        if gateway_url.endswith(suffix):
+            return gateway_url[:-len(suffix)]
+    return gateway_url
 
 async def call_gemini_with_retry(contents, config, max_retries=2):
     """Resilience wrapper to handle 429 Rate Limits and Quotas with a 20s deadline per call."""
@@ -275,13 +303,13 @@ async def delete_product(seller_id: str, product_id: str):
         log.exception(f"Deletion Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-async def download_audio_from_evolution(seller_id: str, message_json: str) -> tuple[bytes, str]:
-    """Download audio from Evolution API via Spring Boot internal endpoint.
-    message_json is the JSON string of the full webhook message content (incl. audioMessage).
-    Returns (raw_audio_bytes, mimetype)."""
+async def download_media_from_evolution(seller_id: str, message_json: str) -> tuple[bytes, str]:
+    """Download WhatsApp media from Evolution API via Spring Boot internal endpoint.
+    message_json is the JSON string of the full webhook message content.
+    Returns (raw_media_bytes, mimetype)."""
     if not message_json:
         raise ValueError("message_json is required to download media from Evolution")
-    gateway_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080")
+    gateway_url = get_gateway_internal_base_url()
     media_url = f"{gateway_url}/api/internal/chat/get-media"
     payload = {"sellerId": seller_id, "messageJson": message_json}
 
@@ -290,8 +318,11 @@ async def download_audio_from_evolution(seller_id: str, message_json: str) -> tu
         resp.raise_for_status()
         data = resp.json()
         raw_bytes = base64.b64decode(data["base64"])
-        mimetype = data.get("mimetype", "audio/ogg; codecs=opus")
+        mimetype = data.get("mimetype") or "application/octet-stream"
         return raw_bytes, mimetype
+
+
+download_audio_from_evolution = download_media_from_evolution
 
 
 @app.post("/chat")
@@ -308,8 +339,19 @@ async def chat_with_agent(req: ChatRequest):
         if len(history) > 6:
             history = history[-6:]
 
-        # Current user message — multimodal if audio is present
-        if req.audio_base64:
+        # Current user message — multimodal if media is present
+        if req.image_base64:
+            image_bytes = base64.b64decode(req.image_base64)
+            mime = req.image_mimetype or "image/jpeg"
+            user_content = types.Content(
+                role="user",
+                parts=[
+                    types.Part(text=req.message or "📷 صورة من الزبون"),
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime),
+                ]
+            )
+            history_text = "[صورة]"
+        elif req.audio_base64:
             audio_bytes = base64.b64decode(req.audio_base64)
             mime = req.audio_mimetype or "audio/ogg; codecs=opus"
             user_content = types.Content(
@@ -329,7 +371,7 @@ async def chat_with_agent(req: ChatRequest):
         
         # 2 & 3. Construct context and call Gemini with Retry
         config = types.GenerateContentConfig(
-            system_instruction=get_system_prompt(req.seller_name),
+            system_instruction=get_system_prompt(req.seller_name, req.custom_prompt),
             tools=[search_store_tool, submit_order_tool],
             temperature=0.1,
             max_output_tokens=300
@@ -393,7 +435,7 @@ async def chat_with_agent(req: ChatRequest):
                 ])
                 idempotency_key = hashlib.sha256(idempotency_input.encode()).hexdigest()
 
-                api_url = "http://api-gateway:8080/api/webhook/notify-seller"
+                api_url = f"{get_gateway_internal_base_url()}/api/webhook/notify-seller"
                 payload = {
                     "sellerId": req.seller_id,
                     "customerName": customer_name,

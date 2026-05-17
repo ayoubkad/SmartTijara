@@ -8,6 +8,7 @@ import {
   Package, 
   Users, 
   Settings, 
+  Sparkles,
   LogOut, 
   ChevronLeft, 
   ChevronRight, 
@@ -77,6 +78,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { icon: LayoutDashboard, label: 'Overview', href: '/dashboard' },
     { icon: Package, label: 'Products', href: '/dashboard/products' },
     { icon: Users, label: 'Customers', href: '/dashboard/customers' },
+    { icon: Sparkles, label: 'Agent Customization', href: '/dashboard/personalization' },
     { icon: Settings, label: 'Settings', href: '/dashboard/settings' },
   ];
 

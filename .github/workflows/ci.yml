@@ -262,8 +262,32 @@ jobs:
           docker compose up -d --wait --build
       - name: Check critical services health
         run: |
-          curl -f http://localhost:8001/health || exit 1
-          curl -f http://localhost:8080/actuator/health || exit 1
+          set -euo pipefail
+
+          wait_for_http() {
+            local service_name="$1"
+            local url="$2"
+            local attempts="${3:-30}"
+            local delay_seconds="${4:-2}"
+
+            for attempt in $(seq 1 "$attempts"); do
+              if curl --fail --silent --show-error --max-time 5 --output /dev/null "$url"; then
+                echo "${service_name} is healthy"
+                return 0
+              fi
+
+              echo "${service_name} is not ready yet (${attempt}/${attempts}); retrying in ${delay_seconds}s..."
+              sleep "$delay_seconds"
+            done
+
+            echo "::error::${service_name} did not become healthy at ${url}"
+            docker compose ps
+            docker compose logs --no-color --tail=200 fastapi api-gateway
+            return 1
+          }
+
+          wait_for_http "AI service" "http://localhost:8001/health"
+          wait_for_http "API Gateway" "http://localhost:8080/actuator/health/readiness" 60
       - name: Cleanup
         if: always()
         run: |

@@ -111,32 +111,41 @@ class ChatWorker:
             return
 
         # 1. Call AI Chat Logic directly to avoid local HTTP networking issues
-        from app.main import chat_with_agent, ChatRequest, download_audio_from_evolution
+        from app.main import chat_with_agent, ChatRequest, download_media_from_evolution
 
         audio_base64 = None
         audio_mimetype = None
+        image_base64 = None
+        image_mimetype = None
 
-        if message_type == "audio":
+        if message_type in {"audio", "image"}:
             media_key = data.get("mediaKey")
             message_json = data.get("messageJson", "")
             if not media_key:
-                log.warning(f"Audio message without mediaKey msg_id={msg_id}")
+                log.warning(f"{message_type.title()} message without mediaKey msg_id={msg_id}")
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
                 return
             if not message_json:
-                log.warning(f"Audio message without messageJson msg_id={msg_id} — cannot download from Evolution")
-                await self._send_fallback_reply(seller_id, sender_phone)
+                log.warning(f"{message_type.title()} message without messageJson msg_id={msg_id} — cannot download from Evolution")
+                await self._send_fallback_reply(seller_id, sender_phone, message_type)
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
                 return
 
             try:
-                log.info(f"Downloading audio for messageId={msg_id} mediaKey={media_key}")
-                audio_bytes, audio_mimetype = await download_audio_from_evolution(seller_id, message_json)
-                audio_base64 = base64.b64encode(audio_bytes).decode("utf-8")
-                log.info(f"Audio downloaded: {len(audio_bytes)} bytes, mimetype={audio_mimetype}")
+                log.info(f"Downloading {message_type} for messageId={msg_id} mediaKey={media_key}")
+                media_bytes, media_mimetype = await download_media_from_evolution(seller_id, message_json)
+                if media_mimetype == "application/octet-stream":
+                    media_mimetype = data.get("mimetype") or media_mimetype
+                if message_type == "audio":
+                    audio_base64 = base64.b64encode(media_bytes).decode("utf-8")
+                    audio_mimetype = media_mimetype or "audio/ogg; codecs=opus"
+                else:
+                    image_base64 = base64.b64encode(media_bytes).decode("utf-8")
+                    image_mimetype = media_mimetype or "image/jpeg"
+                log.info(f"{message_type.title()} downloaded: {len(media_bytes)} bytes, mimetype={media_mimetype}")
             except Exception as e:
-                log.error(f"Failed to download audio for msg_id={msg_id}: {e}")
-                await self._send_fallback_reply(seller_id, sender_phone)
+                log.error(f"Failed to download {message_type} for msg_id={msg_id}: {e}")
+                await self._send_fallback_reply(seller_id, sender_phone, message_type)
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
                 return
 
@@ -146,12 +155,16 @@ class ChatWorker:
             return
 
         log.info(f"Calling internal AI chat logic for messageId={msg_id} type={message_type}")
+        custom_prompt = await self._fetch_custom_prompt(seller_id)
         chat_req = ChatRequest(
             seller_id=seller_id,
             user_id=sender_phone,
             message=message_text,
+            custom_prompt=custom_prompt,
             audio_base64=audio_base64,
             audio_mimetype=audio_mimetype,
+            image_base64=image_base64,
+            image_mimetype=image_mimetype,
         )
 
         try:
@@ -165,7 +178,7 @@ class ChatWorker:
             raise
 
         # 2. Call Spring Boot to send reply
-        spring_boot_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080/api/internal/chat/send-reply")
+        spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
         reply_payload = {
             "sellerId": seller_id,
             "phone": sender_phone,
@@ -205,18 +218,45 @@ class ChatWorker:
             log.error(f"Critical error in failure handler for chat {msg_id}: {e}")
             traceback.print_exc()
 
-    async def _send_fallback_reply(self, seller_id: str, sender_phone: str):
-        """Send a graceful fallback message when audio processing fails."""
-        spring_boot_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080/api/internal/chat/send-reply")
+    async def _send_fallback_reply(self, seller_id: str, sender_phone: str, message_type: str = "audio"):
+        """Send a graceful fallback message when media processing fails."""
+        spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
+        fallback_text = (
+            "سمح ليا خويا، ما قدرتش نشوف الصورة ديالك مزيان. تقدر تكتب ليا شنو بغيتي نعاونك فيه؟"
+            if message_type == "image"
+            else "سمح ليا خويا، ما قدرتش نسمع الرسالة الصوتية ديالك مزيان. تقدر تكتب ليا الرسالة ديالك؟"
+        )
         reply_payload = {
             "sellerId": seller_id,
             "phone": sender_phone,
-            "agentReply": "سمح ليا خويا، ما قدرتش نسمع الرسالة الصوتية ديالك مزيان. تقدر تكتب ليا الرسالة ديالك؟"
+            "agentReply": fallback_text
         }
         try:
             async with httpx.AsyncClient() as client:
                 await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
         except Exception as e:
             log.error(f"Failed to send fallback reply: {e}")
+
+    async def _fetch_custom_prompt(self, seller_id: str) -> str:
+        prompt_url = f"{self._gateway_base_url()}/api/internal/seller/{seller_id}/prompt"
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(prompt_url, timeout=5.0)
+                response.raise_for_status()
+                data = response.json()
+        except Exception as e:
+            log.warning(f"Could not fetch custom prompt for seller={seller_id}: {e}")
+            return ""
+
+        custom_prompt = data.get("customPrompt", "")
+        return custom_prompt if isinstance(custom_prompt, str) else ""
+
+    @staticmethod
+    def _gateway_base_url() -> str:
+        gateway_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080").rstrip("/")
+        for suffix in ("/api/internal/chat/send-reply", "/api/internal/chat/get-media"):
+            if gateway_url.endswith(suffix):
+                return gateway_url[:-len(suffix)]
+        return gateway_url
 
 chat_worker = ChatWorker()

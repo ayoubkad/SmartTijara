@@ -91,6 +91,7 @@ smarttijara:
       - POST:/api/webhook/notify-seller
       - POST:/api/internal/chat/send-reply
       - POST:/api/internal/chat/get-media
+      - GET:/api/internal/seller/*/prompt
       - POST:/api/auth/register
       - POST:/api/auth/login
     tenant-header-name: X-Tenant-ID

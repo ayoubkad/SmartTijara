@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final SellerService sellerService;
 
     @GetMapping("/profile")
     public AuthDTOs.ProfileResponse getProfile(
@@ -36,6 +37,22 @@ public class AuthController {
             @Valid @RequestBody AuthDTOs.UpdateProfileRequest request
     ) {
         return authService.updateProfile(requireSellerId(authenticatedSeller), request);
+    }
+
+    @GetMapping("/prompt")
+    public PromptResponse getPrompt(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+    ) {
+        return new PromptResponse(sellerService.getCustomPrompt(requireSellerId(authenticatedSeller)));
+    }
+
+    @PutMapping("/prompt")
+    public ResponseEntity<Void> updatePrompt(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @Valid @RequestBody UpdatePromptRequest request
+    ) {
+        sellerService.updateCustomPrompt(requireSellerId(authenticatedSeller), request.customPrompt());
+        return ResponseEntity.ok().build();
     }
 
     @PostMapping("/register")

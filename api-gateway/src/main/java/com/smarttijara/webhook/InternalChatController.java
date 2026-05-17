@@ -3,23 +3,26 @@ package com.smarttijara.webhook;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.auth.PromptResponse;
+import com.smarttijara.auth.SellerService;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @Slf4j
 @RestController
-@RequestMapping("/api/internal/chat")
 @RequiredArgsConstructor
 public class InternalChatController {
 
     private final EvolutionApiService evolutionApiService;
     private final ObjectMapper objectMapper;
+    private final SellerService sellerService;
 
     public record SendReplyRequest(UUID sellerId, String phone, String agentReply) {}
 
@@ -27,7 +30,7 @@ public class InternalChatController {
 
     public record GetMediaResponse(String base64, String mimetype) {}
 
-    @PostMapping("/send-reply")
+    @PostMapping("/api/internal/chat/send-reply")
     public ResponseEntity<Void> sendReply(@RequestBody SendReplyRequest request) {
         log.info("📩 Internal request to send reply: sellerId={}, phone={}", request.sellerId(), request.phone());
         String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
@@ -35,7 +38,7 @@ public class InternalChatController {
         return ResponseEntity.ok().build();
     }
 
-    @PostMapping("/get-media")
+    @PostMapping("/api/internal/chat/get-media")
     public ResponseEntity<GetMediaResponse> getMedia(@RequestBody GetMediaRequest request) {
         log.info("📥 Internal request to download media: sellerId={}", request.sellerId());
         if (request.messageJson() == null || request.messageJson().isBlank()) {
@@ -52,5 +55,10 @@ public class InternalChatController {
         EvolutionApiService.GetMediaResponse evoResp = evolutionApiService.getBase64FromMediaMessage(
                 request.sellerId(), messageNode);
         return ResponseEntity.ok(new GetMediaResponse(evoResp.base64(), evoResp.mimetype()));
+    }
+
+    @GetMapping("/api/internal/seller/{sellerId}/prompt")
+    public PromptResponse getSellerPrompt(@PathVariable UUID sellerId) {
+        return new PromptResponse(sellerService.getCustomPrompt(sellerId));
     }
 }

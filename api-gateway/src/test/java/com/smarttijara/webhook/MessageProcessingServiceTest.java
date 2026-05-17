@@ -195,6 +195,121 @@ class MessageProcessingServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void detectsDirectImageAndPublishesMediaPayload() throws Exception {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+                .thenReturn(true);
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+
+        EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(messageId, remoteJid, false);
+        EvolutionWebhookPayload.MessageContent content = new EvolutionWebhookPayload.MessageContent();
+        content.setImageMessage(new EvolutionWebhookPayload.ImageMessage("image-media-key", "image/jpeg"));
+        EvolutionWebhookPayload.WebhookMessage message = new EvolutionWebhookPayload.WebhookMessage(key, "Test", content, null);
+        EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
+
+        JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
+                {
+                  "data": {
+                    "messages": [
+                      {
+                        "key": {
+                          "id": "msg-id-123",
+                          "remoteJid": "212600000000@s.whatsapp.net",
+                          "fromMe": false
+                        },
+                        "message": {
+                          "imageMessage": {
+                            "mediaKey": "raw-image-media-key",
+                            "mimetype": "image/jpeg"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+                """);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        ArgumentCaptor<Map<String, String>> streamDataCaptor = ArgumentCaptor.forClass((Class<Map<String, String>>) (Class<?>) Map.class);
+        verify(streamOperations).add(eq("chat:events"), streamDataCaptor.capture());
+        Map<String, String> streamData = streamDataCaptor.getValue();
+
+        assertThat(streamData).containsEntry("messageType", "image");
+        assertThat(streamData).containsEntry("mediaKey", "image-media-key");
+        assertThat(streamData).containsEntry("mimetype", "image/jpeg");
+        assertThat(streamData).doesNotContainKey("seconds");
+        JsonNode publishedMessageJson = OBJECT_MAPPER.readTree(streamData.get("messageJson"));
+        assertThat(publishedMessageJson.path("key").path("id").asText()).isEqualTo(messageId);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void detectsWrappedImageVariantsAndPublishesMatchingRawMessages() throws Exception {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(redisTemplate.hasKey(any())).thenReturn(false);
+        when(valueOperations.setIfAbsent(any(), eq("1"), any(Duration.class))).thenReturn(true);
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+
+        java.util.List<String> wrappers = java.util.List.of(
+                "ephemeralMessage",
+                "viewOnceMessage",
+                "viewOnceMessageV2",
+                "viewOnceMessageV2Extension"
+        );
+        java.util.List<EvolutionWebhookPayload.WebhookMessage> messages = new java.util.ArrayList<>();
+        var rawWebhook = OBJECT_MAPPER.createObjectNode();
+        var rawMessages = rawWebhook.putObject("data").putArray("messages");
+
+        for (int i = 0; i < wrappers.size(); i++) {
+            String wrappedMessageId = "msg-id-image-" + i;
+            messages.add(new EvolutionWebhookPayload.WebhookMessage(
+                    new EvolutionWebhookPayload.MessageKey(wrappedMessageId, remoteJid, false),
+                    "Test",
+                    new EvolutionWebhookPayload.MessageContent(),
+                    null
+            ));
+
+            var rawMessage = rawMessages.addObject();
+            var keyNode = rawMessage.putObject("key");
+            keyNode.put("id", wrappedMessageId);
+            keyNode.put("remoteJid", remoteJid);
+            keyNode.put("fromMe", false);
+
+            var imageMessage = rawMessage.putObject("message")
+                    .putObject(wrappers.get(i))
+                    .putObject("message")
+                    .putObject("imageMessage");
+            var mediaKey = imageMessage.putObject("mediaKey");
+            mediaKey.put("0", 33 + i);
+            mediaKey.put("1", 44 + i);
+            imageMessage.put("mimetype", "image/png");
+        }
+
+        EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(messages, null, null, null);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        ArgumentCaptor<Map<String, String>> streamDataCaptor = ArgumentCaptor.forClass((Class<Map<String, String>>) (Class<?>) Map.class);
+        verify(streamOperations, times(wrappers.size())).add(eq("chat:events"), streamDataCaptor.capture());
+        java.util.List<Map<String, String>> streamValues = streamDataCaptor.getAllValues();
+
+        assertThat(streamValues).hasSize(wrappers.size());
+        for (int i = 0; i < wrappers.size(); i++) {
+            Map<String, String> streamData = streamValues.get(i);
+            assertThat(streamData).containsEntry("messageType", "image");
+            assertThat(streamData).containsEntry("mimetype", "image/png");
+            assertThat(streamData.get("mediaKey")).contains("\"0\":" + (33 + i));
+            JsonNode publishedMessageJson = OBJECT_MAPPER.readTree(streamData.get("messageJson"));
+            assertThat(publishedMessageJson.path("key").path("id").asText()).isEqualTo("msg-id-image-" + i);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void matchesRawMessageByIdWhenWebhookContainsMultipleMessages() throws Exception {
         String messageIdA = "msg-id-a";
         String messageIdB = "msg-id-b";

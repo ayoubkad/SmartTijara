@@ -90,4 +90,35 @@ class EvolutionWebhookPayloadTest {
         assertThat(payload.data().message().audioMessage().mimetype()).isEqualTo("audio/ogg; codecs=opus");
         assertThat(payload.data().message().audioMessage().seconds()).isEqualTo(3);
     }
+
+    @Test
+    void deserializesImageMediaKeyWhenWrappedAsObject() throws Exception {
+        String json = """
+                {
+                  "event": "messages.upsert",
+                  "instance": "smarttijara-test",
+                  "apikey": "test-api-key",
+                  "data": {
+                    "key": {
+                      "id": "message-id-image",
+                      "remoteJid": "212600000000@s.whatsapp.net",
+                      "fromMe": false
+                    },
+                    "message": {
+                      "imageMessage": {
+                        "mediaKey": {
+                          "mediaKey": "wrapped-image-media-key"
+                        },
+                        "mimetype": "image/jpeg"
+                      }
+                    }
+                  }
+                }
+                """;
+
+        EvolutionWebhookPayload payload = objectMapper.readValue(json, EvolutionWebhookPayload.class);
+
+        assertThat(payload.data().message().imageMessage().mediaKey()).isEqualTo("wrapped-image-media-key");
+        assertThat(payload.data().message().imageMessage().mimetype()).isEqualTo("image/jpeg");
+    }
 }
