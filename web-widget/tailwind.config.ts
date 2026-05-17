@@ -9,20 +9,73 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        border: "hsl(var(--border))",
+        input: "hsl(var(--input))",
+        ring: "hsl(var(--ring))",
+        background: "hsl(var(--background))",
+        foreground: "hsl(var(--foreground))",
+        card: {
+          DEFAULT: "hsl(var(--card))",
+          foreground: "hsl(var(--card-foreground))",
+        },
+        popover: {
+          DEFAULT: "hsl(var(--popover))",
+          foreground: "hsl(var(--popover-foreground))",
+        },
+        primary: {
+          DEFAULT: "hsl(var(--primary))",
+          foreground: "hsl(var(--primary-foreground))",
+        },
+        secondary: {
+          DEFAULT: "hsl(var(--secondary))",
+          foreground: "hsl(var(--secondary-foreground))",
+        },
+        muted: {
+          DEFAULT: "hsl(var(--muted))",
+          foreground: "hsl(var(--muted-foreground))",
+        },
+        destructive: {
+          DEFAULT: "hsl(var(--destructive))",
+          foreground: "hsl(var(--destructive-foreground))",
+        },
+        success: {
+          DEFAULT: "hsl(var(--success))",
+          foreground: "hsl(var(--success-foreground))",
+        },
+        warning: {
+          DEFAULT: "hsl(var(--warning))",
+          foreground: "hsl(var(--warning-foreground))",
+        },
+        ai: {
+          DEFAULT: "hsl(var(--ai))",
+          foreground: "hsl(var(--ai-foreground))",
+        },
+        sidebar: {
+          DEFAULT: "hsl(var(--sidebar))",
+          foreground: "hsl(var(--sidebar-foreground))",
+          primary: "hsl(var(--sidebar-primary))",
+          "primary-foreground": "hsl(var(--sidebar-primary-foreground))",
+          accent: "hsl(var(--sidebar-accent))",
+          "accent-foreground": "hsl(var(--sidebar-accent-foreground))",
+          border: "hsl(var(--sidebar-border))",
+          ring: "hsl(var(--sidebar-ring))",
+        },
         brand: {
-          50: '#EFF6FF',
-          100: '#DBEAFE',
-          200: '#BFDBFE',
-          300: '#93C5FD',
-          400: '#60A5FA',
-          500: '#3B82F6',
-          600: '#2563EB',
-          700: '#1D4ED8',
-          800: '#1E40AF',
-          900: '#1E3A8A',
-          950: '#172554',
+          50: '#EEF4FF',
+          100: '#DCE8FF',
+          200: '#BFD5FF',
+          300: '#95B7FF',
+          400: '#638DFA',
+          500: '#4268EA',
+          600: '#3047C7',
+          700: '#27379F',
+          800: '#243282',
+          900: '#212E66',
+          950: '#141B3D',
         },
         accent: {
+          DEFAULT: "hsl(var(--accent))",
+          foreground: "hsl(var(--accent-foreground))",
           teal: '#0F766E',
           emerald: '#059669',
           violet: '#7C3AED',
@@ -49,13 +102,13 @@ const config: Config = {
       },
       boxShadow: {
         'premium': '0 18px 45px -30px rgba(15, 23, 42, 0.35)',
-        'glow-primary': '0 14px 34px -22px rgba(37, 99, 235, 0.65)',
-        'glow-accent': '0 14px 34px -22px rgba(15, 118, 110, 0.55)',
+        'glow-primary': '0 14px 34px -22px rgba(48, 71, 199, 0.65)',
+        'glow-accent': '0 14px 34px -22px rgba(5, 150, 105, 0.55)',
       },
       backgroundImage: {
         'gradient-radial': 'radial-gradient(var(--tw-gradient-stops))',
         'gradient-conic': 'conic-gradient(from 180deg at 50% 50%, var(--tw-gradient-stops))',
-        'premium-gradient': 'linear-gradient(135deg, #2563EB 0%, #0F766E 100%)',
+        'premium-gradient': 'linear-gradient(135deg, #3047C7 0%, #7C3AED 52%, #059669 100%)',
         'dark-gradient': 'linear-gradient(135deg, #111827 0%, #0F172A 100%)',
       },
       animationDelay: {

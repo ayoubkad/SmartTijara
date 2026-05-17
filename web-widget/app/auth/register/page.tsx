@@ -18,15 +18,11 @@ import {
   Mail,
   Phone,
   RotateCcw,
-  Store,
   User,
-  ShieldCheck,
-  Zap,
-  BarChart3,
-  Rocket
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import AuthShell from '../_components/auth-shell';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const QR_POLL_INTERVAL_MS = 3000;
@@ -430,199 +426,133 @@ export default function RegisterPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col overflow-hidden bg-slate-50 lg:flex-row">
-      {/* Left Side: Hero Section (Visible on LG+) */}
-      <div className="relative hidden flex-col justify-between overflow-hidden border-r border-slate-200 bg-slate-950 p-12 lg:flex lg:w-1/2">
-        <div className="absolute inset-0 opacity-20 [background-image:linear-gradient(rgba(255,255,255,.08)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.08)_1px,transparent_1px)] [background-size:28px_28px]" />
+    <AuthShell
+      mode="register"
+      title="Create account"
+      subtitle="Join the future of WhatsApp commerce with a store built for growth."
+    >
+      {error && (
+        <div className="mb-6 flex items-start rounded-lg border border-red-200 bg-red-50 p-4" role="alert">
+          <AlertCircle className="mr-3 mt-0.5 h-5 w-5 flex-shrink-0 text-red-500" />
+          <p className="text-sm font-medium text-red-700">{error}</p>
+        </div>
+      )}
 
-        <div className="relative z-10">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white">
-              <Store className="h-6 w-6 text-slate-950" />
+      <form className="space-y-5" onSubmit={handleSubmit}>
+        <div className="space-y-2">
+          <label htmlFor="name" className="block text-sm font-semibold text-foreground">
+            Full Name
+          </label>
+          <div className="group relative">
+            <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 transition-colors group-focus-within:text-primary">
+              <User className="h-5 w-5 text-muted-foreground" />
             </div>
-            <span className="text-2xl font-bold text-white">SmartTijara</span>
-          </Link>
+            <input
+              id="name"
+              name="name"
+              type="text"
+              required
+              placeholder="John Doe"
+              value={formData.name}
+              onChange={handleChange}
+              className="input-premium pl-12"
+            />
+          </div>
         </div>
 
-        <div className="relative z-10 max-w-lg">
-          <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-emerald-300/30 bg-emerald-400/10 px-3 py-1 text-xs font-bold uppercase text-emerald-200">
-            <Rocket className="h-3 w-3" />
-            Get Started for Free
+        <div className="space-y-2">
+          <label htmlFor="email" className="block text-sm font-semibold text-foreground">
+            Email Address
+          </label>
+          <div className="group relative">
+            <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 transition-colors group-focus-within:text-primary">
+              <Mail className="h-5 w-5 text-muted-foreground" />
+            </div>
+            <input
+              id="email"
+              name="email"
+              type="email"
+              required
+              placeholder="name@company.com"
+              value={formData.email}
+              onChange={handleChange}
+              className="input-premium pl-12"
+            />
           </div>
-          <h1 className="text-5xl font-extrabold text-white leading-tight mb-6">
-            Build your store <span className="text-transparent bg-clip-text bg-premium-gradient">in seconds.</span>
-          </h1>
-          <p className="text-xl text-slate-400 mb-12">
-            Join thousands of sellers who are modernizing their business with SmartTijara&apos;s AI-powered WhatsApp commerce.
+        </div>
+
+        <div className="space-y-2">
+          <label htmlFor="personalPhone" className="block text-sm font-semibold text-foreground">
+            Personal Phone
+          </label>
+          <div className="group relative">
+            <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 transition-colors group-focus-within:text-primary">
+              <Phone className="h-5 w-5 text-muted-foreground" />
+            </div>
+            <input
+              id="personalPhone"
+              name="personalPhone"
+              type="tel"
+              required
+              placeholder="+212600000000"
+              value={formData.personalPhone}
+              onChange={handleChange}
+              className="input-premium pl-12"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <label htmlFor="password" className="block text-sm font-semibold text-foreground">
+            Password
+          </label>
+          <div className="group relative">
+            <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 transition-colors group-focus-within:text-primary">
+              <Lock className="h-5 w-5 text-muted-foreground" />
+            </div>
+            <input
+              id="password"
+              name="password"
+              type="password"
+              required
+              placeholder="••••••••"
+              value={formData.password}
+              onChange={handleChange}
+              className="input-premium pl-12"
+            />
+          </div>
+          <p className="pt-1 text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
+            Min. 8 characters
           </p>
-
-          <div className="grid grid-cols-1 gap-6">
-            <div className="flex items-start gap-4 rounded-lg border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-500/20">
-                <ShieldCheck className="h-6 w-6 text-brand-300" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-white">Secure Data</h3>
-                <p className="text-sm text-slate-400">Your inventory and customer data are always encrypted.</p>
-              </div>
-            </div>
-            <div className="flex items-start gap-4 rounded-lg border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20">
-                <Zap className="h-6 w-6 text-emerald-300" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-white">Instant Deployment</h3>
-                <p className="text-sm text-slate-400">Connect your WhatsApp and start selling immediately.</p>
-              </div>
-            </div>
-            <div className="flex items-start gap-4 rounded-lg border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-500/20">
-                <BarChart3 className="h-6 w-6 text-amber-300" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-white">Growth Analytics</h3>
-                <p className="text-sm text-slate-400">Understand your customers and optimize your sales flow.</p>
-              </div>
-            </div>
-          </div>
         </div>
 
-        <div className="relative z-10 text-slate-500 text-sm">
-          © {new Date().getFullYear()} SmartTijara Inc. All rights reserved.
-        </div>
+        <button
+          type="submit"
+          disabled={isLoading || !isFormValid}
+          className="btn-brand group flex w-full items-center justify-center py-4 text-base"
+        >
+          {isLoading ? (
+            <>
+              <Loader2 className="-ml-1 mr-2 h-5 w-5 animate-spin text-white" />
+              Creating account...
+            </>
+          ) : (
+            <>
+              Get started
+              <ArrowRight className="ml-2 h-5 w-5 transition-transform group-hover:translate-x-1" />
+            </>
+          )}
+        </button>
+      </form>
+
+      <div className="mt-8 border-t border-border pt-6 text-center">
+        <p className="text-sm text-muted-foreground">
+          Already have an account?{' '}
+          <Link href="/auth/login" className="font-bold text-primary transition-colors hover:text-brand-700">
+            Sign in
+          </Link>
+        </p>
       </div>
-
-      {/* Right Side: Register Form */}
-      <div className="relative flex flex-1 flex-col justify-center overflow-y-auto p-8 sm:p-12 lg:p-24">
-        <div className="lg:hidden flex items-center justify-center gap-2 mb-12">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-950">
-            <Store className="h-6 w-6 text-white" />
-          </div>
-          <span className="text-2xl font-bold text-slate-950">SmartTijara</span>
-        </div>
-
-        <div className="w-full max-w-md mx-auto space-y-10 animate-fade-in-up">
-          <div className="text-center lg:text-left">
-            <h2 className="text-4xl font-bold text-slate-950">Create account</h2>
-            <p className="mt-3 text-slate-500">Join the future of WhatsApp commerce today.</p>
-          </div>
-
-          <div className="card-glass rounded-lg p-8 sm:p-10">
-            {error && (
-              <div className="animate-fade-in-up mb-8 flex items-start rounded-lg border border-red-200 bg-red-50 p-4" role="alert">
-                <AlertCircle className="h-5 w-5 text-red-500 mt-0.5 mr-3 flex-shrink-0" />
-                <p className="text-sm font-medium text-red-700">{error}</p>
-              </div>
-            )}
-
-            <form className="space-y-6" onSubmit={handleSubmit}>
-              <div className="space-y-2">
-                <label htmlFor="name" className="block text-sm font-medium text-slate-700">Full Name</label>
-                <div className="relative group">
-                  <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none group-focus-within:text-brand-400 transition-colors">
-                    <User className="h-5 w-5 text-slate-500" />
-                  </div>
-                  <input
-                    id="name"
-                    name="name"
-                    type="text"
-                    required
-                    placeholder="John Doe"
-                    value={formData.name}
-                    onChange={handleChange}
-                    className="input-premium pl-12"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label htmlFor="email" className="block text-sm font-medium text-slate-700">Email Address</label>
-                <div className="relative group">
-                  <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none group-focus-within:text-brand-400 transition-colors">
-                    <Mail className="h-5 w-5 text-slate-500" />
-                  </div>
-                  <input
-                    id="email"
-                    name="email"
-                    type="email"
-                    required
-                    placeholder="name@company.com"
-                    value={formData.email}
-                    onChange={handleChange}
-                    className="input-premium pl-12"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label htmlFor="personalPhone" className="block text-sm font-medium text-slate-700">Personal Phone</label>
-                <div className="relative group">
-                  <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none group-focus-within:text-brand-400 transition-colors">
-                    <Phone className="h-5 w-5 text-slate-500" />
-                  </div>
-                  <input
-                    id="personalPhone"
-                    name="personalPhone"
-                    type="tel"
-                    required
-                    placeholder="+212600000000"
-                    value={formData.personalPhone}
-                    onChange={handleChange}
-                    className="input-premium pl-12"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label htmlFor="password" className="block text-sm font-medium text-slate-700">Password</label>
-                <div className="relative group">
-                  <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none group-focus-within:text-brand-400 transition-colors">
-                    <Lock className="h-5 w-5 text-slate-500" />
-                  </div>
-                  <input
-                    id="password"
-                    name="password"
-                    type="password"
-                    required
-                    placeholder="••••••••"
-                    value={formData.password}
-                    onChange={handleChange}
-                    className="input-premium pl-12"
-                  />
-                </div>
-                <p className="text-[10px] text-slate-500 uppercase font-bold pt-1">Min. 8 characters</p>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isLoading || !isFormValid}
-                className="btn-brand flex w-full items-center justify-center py-4 text-base"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="-ml-1 mr-2 h-5 w-5 animate-spin text-white" />
-                    Creating account...
-                  </>
-                ) : (
-                  <>
-                    Get started
-                    <ArrowRight className="ml-2 h-5 w-5 group-hover:translate-x-1 transition-transform" />
-                  </>
-                )}
-              </button>
-            </form>
-
-            <div className="mt-10 border-t border-slate-200 pt-8 text-center">
-              <p className="text-slate-400 text-sm">
-                Already have an account?{' '}
-                <Link href="/auth/login" className="font-bold text-slate-950 transition-colors hover:text-brand-700">
-                  Sign in
-                </Link>
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+    </AuthShell>
   );
 }

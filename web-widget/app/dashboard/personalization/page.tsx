@@ -10,6 +10,7 @@ interface PromptResponse {
 }
 
 const MAX_PROMPT_LENGTH = 2000;
+const ARABIC_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 
 export default function PersonalizationPage() {
   const [customPrompt, setCustomPrompt] = useState('');
@@ -18,6 +19,7 @@ export default function PersonalizationPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const isArabicContent = ARABIC_REGEX.test(customPrompt);
 
   useEffect(() => {
     void fetchPrompt();
@@ -130,9 +132,12 @@ export default function PersonalizationPage() {
               name="customPrompt"
               value={customPrompt}
               onChange={handlePromptChange}
+              dir={isArabicContent ? 'rtl' : 'ltr'}
               rows={12}
               placeholder="Example: Always answer in Moroccan Darija when the customer uses Darija. Keep messages concise and focus on conversion."
               className={`w-full rounded-lg border bg-slate-50 p-4 text-sm text-slate-900 outline-none transition-all placeholder:text-slate-400 focus:bg-white focus:ring-4 ${
+                isArabicContent ? 'text-right' : 'text-left'
+              } ${
                 validationError
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-100'
                   : 'border-slate-200 focus:border-brand-500 focus:ring-brand-100'

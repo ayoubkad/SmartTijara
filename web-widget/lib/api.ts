@@ -41,7 +41,7 @@ export type WhatsAppProvisioningStatus =
     | 'FAILED';
 
 export interface RegisterRequest {
-  name: string;       // required — pas optionnel
+  name: string;       // required
   email: string;
   password: string;
   personalPhone: string;
@@ -101,7 +101,7 @@ export interface ProblemDetail {
 const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080',
   withCredentials: true,
-  timeout: 10_000,                          // évite les requêtes qui pendent
+  timeout: 10_000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -117,12 +117,12 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
     }
   }
   return config;
-  // pas de error handler → Axios propage l'erreur naturellement
+  // No error handler here; Axios naturally propagates the error.
 });
 
 // ─── Response Interceptor ────────────────────────────────────────────────────
 
-/** 401 sur login/register = identifiants invalides : laisser la page gérer l'erreur (pas de reload). */
+/** 401 on login/register means invalid credentials; let the page handle the error. */
 function isCredentialAuthRequest(url: string | undefined): boolean {
   if (!url) return false;
   return url.includes('/api/auth/login') || url.includes('/api/auth/register');
