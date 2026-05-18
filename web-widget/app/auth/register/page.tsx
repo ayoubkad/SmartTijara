@@ -3,11 +3,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api, {
   authStorage,
+  extractErrorMessage,
   ProblemDetail,
   RegisterRequest,
   RegisterResponse,
   WhatsAppOnboardingResponse,
 } from '@/lib/api';
+import { normalizePhone } from '@/lib/phone';
 import { AxiosError } from 'axios';
 import {
   AlertCircle,
@@ -148,7 +150,7 @@ export default function RegisterPage() {
       name: formData.name?.trim() ?? '',
       email: formData.email?.trim().toLowerCase() ?? '',
       password: formData.password ?? '',
-      personalPhone: formData.personalPhone?.trim() ?? '',
+      personalPhone: normalizePhone(formData.personalPhone?.trim() ?? ''),
     }),
     [formData]
   );
@@ -370,6 +372,7 @@ export default function RegisterPage() {
             <div className="relative rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
               {successData.qrCodeBase64 ? (
                 <div className="relative">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={`data:image/png;base64,${successData.qrCodeBase64}`}
                     alt="WhatsApp QR Code"

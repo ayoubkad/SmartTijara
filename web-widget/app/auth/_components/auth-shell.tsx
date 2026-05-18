@@ -15,6 +15,8 @@ import {
   Zap,
 } from 'lucide-react';
 
+const CURRENT_YEAR = new Date().getFullYear();
+
 type AuthMode = 'login' | 'register';
 
 interface AuthShellProps {
@@ -235,7 +237,7 @@ export default function AuthShell({ mode, title, subtitle, children }: AuthShell
           </div>
 
           <div className="relative z-10 flex items-center justify-between text-sm text-white/45">
-            <span>© {new Date().getFullYear()} SmartTijara</span>
+            <span>© {CURRENT_YEAR} SmartTijara</span>
             <span className="inline-flex items-center gap-2">
               Morocco-ready
               <ArrowRight className="h-3.5 w-3.5" />

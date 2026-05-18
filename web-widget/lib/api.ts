@@ -96,16 +96,84 @@ export interface ProblemDetail {
   instance?: string;
 }
 
+export type ConversationStatus =
+    | 'REQUIRES_ATTENTION'
+    | 'HOT_LEAD'
+    | 'AI_HANDLING'
+    | 'HUMAN_TAKEN'
+    | 'RESOLVED';
+
+export type ConversationStatusFilter = ConversationStatus | 'ALL';
+
+export interface PageResponse<T> {
+  content: T[];
+  number: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  last: boolean;
+}
+
+export interface ConversationSummary {
+  id: string;
+  customerPhone: string;
+  customerName: string | null;
+  lastMessage: string | null;
+  lastMessageRole?: 'AI' | 'CUSTOMER' | 'HUMAN';
+  status: ConversationStatus;
+  priorityScore: number;
+  unreadCount: number;
+  lastActivity: string;
+}
+
+export interface ChatMessage {
+  id?: string;
+  role: 'CUSTOMER' | 'AI' | 'HUMAN';
+  senderType?: 'CUSTOMER' | 'AI' | 'MERCHANT';
+  content: string;
+  createdAt: string | null;
+}
+
+export interface ConversationDetail {
+  summary: ConversationSummary;
+  messages: ChatMessage[];
+  nextCursor: string | null;
+}
+
+export interface CreateCustomerRequest {
+  name: string;
+  phone: string; // E.164 format, e.g. +212600000000
+}
+
+export interface ConversationCounts {
+  all: number;
+  requiresAttention: number;
+  hotLead: number;
+  aiHandling: number;
+  humanTaken: number;
+  resolved: number;
+}
+
 // ─── Axios Instance ──────────────────────────────────────────────────────────
 
 const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080',
-  withCredentials: true,
   timeout: 10_000,
   headers: {
     'Content-Type': 'application/json',
   },
 });
+
+export function extractErrorMessage(err: unknown, fallback = 'Something went wrong'): string {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as ProblemDetail | undefined;
+    return data?.detail ?? err.message ?? fallback;
+  }
+  if (err instanceof Error) {
+    return err.message || fallback;
+  }
+  return fallback;
+}
 
 // ─── Request Interceptor ─────────────────────────────────────────────────────
 
@@ -143,5 +211,69 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 );
+
+// ─── Conversations ──────────────────────────────────────────────────────────
+
+export async function listConversations(
+    status: ConversationStatusFilter = 'ALL',
+    page = 0,
+    size = 20
+): Promise<PageResponse<ConversationSummary>> {
+  const response = await api.get<PageResponse<ConversationSummary>>('/api/conversations', {
+    params: { status, page, size },
+  });
+  return response.data;
+}
+
+export async function listConversationCounts(): Promise<ConversationCounts> {
+  const response = await api.get<ConversationCounts>('/api/conversations/counts');
+  return response.data;
+}
+
+export async function getConversationDetail(
+    conversationId: string,
+    before?: string | null,
+    limit = 20
+): Promise<ConversationDetail> {
+  const response = await api.get<ConversationDetail>(`/api/conversations/${conversationId}`, {
+    params: { before: before || undefined, limit },
+  });
+  return response.data;
+}
+
+export async function takeoverConversation(conversationId: string): Promise<ConversationSummary> {
+  const response = await api.post<ConversationSummary>(`/api/conversations/${conversationId}/takeover`);
+  return response.data;
+}
+
+export async function releaseConversation(conversationId: string): Promise<ConversationSummary> {
+  const response = await api.post<ConversationSummary>(`/api/conversations/${conversationId}/release`);
+  return response.data;
+}
+
+export async function sendConversationMessage(
+    conversationId: string,
+    message: string
+): Promise<ConversationSummary> {
+  const response = await api.post<ConversationSummary>(`/api/conversations/${conversationId}/send`, { message });
+  return response.data;
+}
+
+export function conversationStreamUrl(): string {
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+  const url = new URL('/api/conversations/stream', baseUrl);
+  const token = authStorage.getToken();
+  if (token) {
+    url.searchParams.set('access_token', token);
+  }
+  return url.toString();
+}
+
+// ─── Customers ──────────────────────────────────────────────────────────────
+
+export async function createCustomer(payload: CreateCustomerRequest): Promise<ConversationSummary> {
+  const response = await api.post<ConversationSummary>('/api/customers', payload);
+  return response.data;
+}
 
 export default api;

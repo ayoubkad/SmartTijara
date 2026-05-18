@@ -1,0 +1,88 @@
+package com.smarttijara.conversation;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+public final class ConversationDTOs {
+
+    private ConversationDTOs() {
+    }
+
+    public record ConversationSummary(
+            UUID id,
+            String customerPhone,
+            String customerName,
+            String lastMessage,
+            String lastMessageRole,
+            String status,
+            int priorityScore,
+            int unreadCount,
+            Instant lastActivity
+    ) {
+        public static ConversationSummary fromEntity(Conversation conversation, int unreadCount) {
+            return new ConversationSummary(
+                    conversation.getId(),
+                    conversation.getCustomerPhone(),
+                    conversation.getCustomerName(),
+                    conversation.getLastMessage(),
+                    conversation.getLastMessageRole(),
+                    conversation.getStatus(),
+                    conversation.getPriorityScore() != null ? conversation.getPriorityScore() : 0,
+                    unreadCount,
+                    conversation.getLastActivity()
+            );
+        }
+    }
+
+    public record ChatMessage(
+            String role,
+            String content,
+            Instant createdAt
+    ) {
+    }
+
+    public record ConversationDetail(
+            ConversationSummary summary,
+            List<ChatMessage> messages,
+            String nextCursor
+    ) {
+    }
+
+    public record SendMessageRequest(
+            @NotBlank
+            @Size(max = 2_000)
+            String message
+    ) {
+    }
+
+    public record ConversationUpsertRequest(
+            @NotNull UUID sellerId,
+            @NotBlank @Size(max = 20) String customerPhone,
+            @Size(max = 100) String customerName,
+            @Size(max = 4_000) String lastMessage,
+            @Size(max = 20) String lastMessageRole,
+            @NotBlank @Size(max = 20) String status,
+            int priorityDelta
+    ) {
+    }
+
+    public record CreateCustomerRequest(
+            @NotBlank @Size(max = 100) String name,
+            @NotBlank @Size(max = 20) String phone
+    ) {
+    }
+
+    public record ConversationCounts(
+            long all,
+            long requiresAttention,
+            long hotLead,
+            long aiHandling,
+            long humanTaken,
+            long resolved
+    ) {
+    }
+}

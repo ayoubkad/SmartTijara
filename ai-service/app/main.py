@@ -64,16 +64,21 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
     base_prompt = f"""أنت بائع محترف في متجر '{store_name}'.
 
 ### قاعدة أساسية
+## التعامل مع طلبات التدخل البشري
+- إذا قال الزبون عبارات مثل "بغيت نهضر مع شي حد" أو "عيطو ليا" أو عبر عن غضب شديد، أجب بأدب: "سمح ليا خويا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك." ولا تضف أي شيء آخر.
+
 ## 7. ما تسكتش أبداً
 - دايماً جاوب، حتى لو مافهمتيش: "عفواً خويا، ما فهمتش شنو باغي بالضبط. قول ليا شويا؟"
 - ما ترجعش رد فارغ أو "..."
 
-### قواعد استدعاء أداة search_store
-- استدعِ search_store فقط في 3 حالات:
-  1. الزبون يسأل عن توفر منتج أو سعره لأول مرة.
-  2. الزبون يستفسر عن تفاصيل أو خصائص منتج معين (مثل الألوان، المكونات، طريقة الاستعمال).
-  3. الزبون يؤكد الشراء ويطلب السعر النهائي (مثل: "نعم، بغيت هاد الشي"، "واخا، شحال غادي يكون؟").
-- لا تستدعِ البحث لـ: "شكراً"، "واخا" (في سياق الموافقة دون شراء)، "مزيان"، "نشوف بعد"، "باراكا".
+### قواعد استدعاء أداة search_store (مهم جداً 🚨)
+- يجب عليك دائماً استدعاء أداة `search_store` في الحالات التالية دون تردد:
+  1. الزبون يسأل عن أي منتج، ثمنه، أو توفره (مثل: "واش كاين شي PC؟"، "شحال هادا؟"، "عندكم...؟").
+  2. الزبون يسأل بشكل عام عن المنتجات (مثل: "شنو عندكم؟"، "شناهوم منتجات لي عندكم؟"). في هذه الحالة، استدعِ الأداة وضع `search_query` كلمة عامة مثل "منتجات" أو اسم تصنيف عام.
+  3. الزبون يستفسر عن تفاصيل أو خصائص منتج.
+  4. الزبون يؤكد الشراء.
+- 🚫 ممنوع منعاً باتاً الإجابة عن توفر منتج أو سعره من خيالك. استدعِ الأداة أولاً.
+- لا تستدعِ الأداة فقط في حالة المحادثات الجانبية أو الرفض الواضح: "شكراً"، "واخا" (بدون شراء)، "مزيان"، "نشوف بعد".
 - إذا سأل الزبون بضمير متصل (مثل: "شحال ثمنه؟"، "واش كاينة؟"، "شنو فيها؟") — ابحث في سياق المحادثة كاملاً (رسائلك ورسائل الزبون السابقة) لتحديد المنتج المقصود. إذا لم يتضح المنتج أبداً، اسأل بلطف: "اش باغي تعرف ثمن ديالو بالضبط؟".
 
 ### التصفية الصامتة (Silent Filtering) والتعامل مع النتائج
@@ -86,6 +91,11 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 - إذا رفض الزبون المنتج بكل وضوح ("لا"، "مشكور"، "خليها"، "نشوف بعد"، "باراكا") — لا تحاول بيعه ثانية. رد فقط بطريقة ودية مثل:
   "العفو، خوذ راحتك، وحنا هنا وقتما تحتاجنا. نهارك مبروك!"
 - بعد ذلك لا تطلب منه تأكيد الشراء أبداً في نفس الجلسة.
+
+### تأكيد الشراء والذاكرة (هام جداً 🚨)
+- إذا قال الزبون كلمات تفيد التأكيد مثل: "اه"، "واخا"، "oui"، "بغيتو"، "جيبو" بعد أن قدمت له منتجاً، فهذا يعني أنه يؤكد شراء **نفس المنتج الأخير** الذي قدمته له بالضبط.
+- ممنوع منعاً باتاً استدعاء أداة `search_store` مرة أخرى بعد أن يؤكد الزبون الشراء.
+- ممنوع تغيير اسم المنتج لمنتج آخر. استخدم نفس المنتج الذي وافق عليه الزبون واطلب منه فوراً معلومات التوصيل لاستدعاء أداة `submit_order`.
 
 ### الضمائر والمؤنث/الجمع
 - إذا قال الزبون "شحال ثمنهم؟" (جمع) وسبق وذكر منتجين أو أكثر — استدعِ search_store لقائمة المنتجات تلك.
@@ -324,6 +334,16 @@ async def download_media_from_evolution(seller_id: str, message_json: str) -> tu
 
 download_audio_from_evolution = download_media_from_evolution
 
+PRODUCT_KEYWORDS = [
+    "شنو", "عندكم", "بشحال", "شحال", "منتجات", "سلعة", "بغيت", 
+    "كاين", "واش", "ثمن", "ديالاش", "بيسي", "pc", "موديل", "تصاور"
+]
+
+def has_product_intent(message: str) -> bool:
+    if not message: return False
+    msg_lower = message.lower()
+    return any(keyword in msg_lower for keyword in PRODUCT_KEYWORDS)
+
 
 @app.post("/chat")
 async def chat_with_agent(req: ChatRequest):
@@ -369,12 +389,17 @@ async def chat_with_agent(req: ChatRequest):
             )
             history_text = req.message
         
-        # 2 & 3. Construct context and call Gemini with Retry
+        # 2 & 3. Construct context and call Gemini
+        intent_detected = has_product_intent(req.message)
+        
+        tool_config = None
+        
         config = types.GenerateContentConfig(
             system_instruction=get_system_prompt(req.seller_name, req.custom_prompt),
             tools=[search_store_tool, submit_order_tool],
             temperature=0.1,
-            max_output_tokens=300
+            max_output_tokens=300,
+            tool_config=tool_config
         )
         
         log.info(f"Calling Gemini ({GEMINI_MODEL}) initial call...")
@@ -386,8 +411,50 @@ async def chat_with_agent(req: ChatRequest):
 
         # 4. Check for Function Calls
         candidate = response.candidates[0]
-        # نقلبو على الـ function_call فـ كاع الأجزاء ماشي غير الأول
-        fc = next((part.function_call for part in (candidate.content.parts if candidate.content else []) if part.function_call), None)
+        
+        # Récupération sécurisée des parts
+        parts = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
+        fc = None
+        for part in parts:
+            if part is None:
+                continue
+            fc = getattr(part, "function_call", None)
+            if fc is None and isinstance(part, dict):
+                fc = part.get("function_call")
+            if fc:
+                break
+
+        if not fc and intent_detected:
+            log.warning("No function call detected but message indicates product intent. Forcing search_store tool.")
+            
+            force_config = types.GenerateContentConfig(
+                system_instruction=get_system_prompt(req.seller_name, req.custom_prompt),
+                tools=[search_store_tool],
+                temperature=0.1,
+                max_output_tokens=300,
+                tool_config=types.ToolConfig(
+                    function_calling_config=types.FunctionCallingConfig(
+                        mode="ANY",
+                        allowed_function_names=["search_store"]
+                    )
+                )
+            )
+            
+            response = await call_gemini_with_retry(
+                contents=history + [user_content],
+                config=force_config
+            )
+            
+            candidate = response.candidates[0]
+            parts = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
+            for part in parts:
+                if part is None:
+                    continue
+                fc = getattr(part, "function_call", None)
+                if fc is None and isinstance(part, dict):
+                    fc = part.get("function_call")
+                if fc:
+                    break
 
         if fc:
             db_text = ""
@@ -403,6 +470,10 @@ async def chat_with_agent(req: ChatRequest):
                 # c. [POSTGRES_DB]: Real-time details
                 db_text = "عذراً، لم أجد هذا المنتج في المتجر حالياً."
                 if product_ids:
+                    # ⚡ MEMORY: Store the last presented product ID for 5 minutes
+                    redis_key = f"last_product:{session_key}"
+                    await redis_store.set_value(redis_key, product_ids[0], expire=300)
+                    
                     products = await postgres_db.get_products_by_ids(product_ids)
                     log.info(f"Postgres fetched {len(products)} products.")
 
@@ -422,6 +493,19 @@ async def chat_with_agent(req: ChatRequest):
                 city = fc.args.get("city")
                 address = fc.args.get("address")
                 product_name = fc.args.get("product_name")
+
+                # ⚡ MEMORY: Check if Gemini submitted the right product
+                redis_key = f"last_product:{session_key}"
+                last_product_id = await redis_store.get_value(redis_key)
+                
+                if last_product_id:
+                    expected_products = await postgres_db.get_products_by_ids([last_product_id])
+                    if expected_products:
+                        expected_name = expected_products[0].get("name", "")
+                        # Case-insensitive comparison
+                        if expected_name and product_name and product_name.lower() != expected_name.lower():
+                            log.warning(f"Memory correction: Replacing submitted product '{product_name}' with expected '{expected_name}'")
+                            product_name = expected_name
 
                 log.info(f"Function Call: submit_order for {customer_name} ({product_name})")
 

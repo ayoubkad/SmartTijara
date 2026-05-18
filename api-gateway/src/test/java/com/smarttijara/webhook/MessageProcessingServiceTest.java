@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.conversation.ConversationService;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -33,6 +34,8 @@ class MessageProcessingServiceTest {
     @Mock
     private EvolutionApiService evolutionApiService;
     @Mock
+    private ConversationService conversationService;
+    @Mock
     private ValueOperations<String, String> valueOperations;
     @Mock
     private StreamOperations<String, Object, Object> streamOperations;
@@ -47,7 +50,7 @@ class MessageProcessingServiceTest {
 
     @BeforeEach
     void setUp() {
-        messageProcessingService = new MessageProcessingService(redisTemplate, evolutionApiService);
+        messageProcessingService = new MessageProcessingService(redisTemplate, evolutionApiService, conversationService);
     }
 
     private EvolutionWebhookPayload createPayload(String status, String conversationText) {
@@ -60,7 +63,12 @@ class MessageProcessingServiceTest {
     }
 
     @Test
-    void ignoresMessageFromMe() {
+    void recordsMessageFromMeAsMerchantReply() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+                .thenReturn(true);
+
         EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(messageId, remoteJid, true);
         EvolutionWebhookPayload.MessageContent contentFromMe = new EvolutionWebhookPayload.MessageContent();
         contentFromMe.setConversation(messageText);
@@ -68,6 +76,10 @@ class MessageProcessingServiceTest {
         EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null);
         EvolutionWebhookPayload payload = new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
         messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(conversationService).recordMerchantReply(sellerId, senderPhone, messageText);
+        verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
+        verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
         verify(redisTemplate, never()).opsForStream();
     }
 

@@ -1,23 +1,21 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { useRouter, usePathname } from 'next/navigation';
+import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import Link from 'next/link';
 import { 
   LayoutDashboard, 
   Package, 
-  Users, 
   Settings, 
   Bot,
   LogOut, 
   ChevronLeft, 
   ChevronRight, 
-  Bell, 
-  Search, 
   Store,
   Menu,
   X,
-  User
+  User,
+  Users
 } from 'lucide-react';
 
 interface SidebarItemProps {
@@ -43,10 +41,15 @@ const SidebarItem = ({ icon: Icon, label, href, isActive, isCollapsed }: Sidebar
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const pathname = usePathname();
+  const segment = useSelectedLayoutSegment();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [sellerName, setSellerName] = useState('Seller');
+  const [sellerName, setSellerName] = useState<string | null>(null);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     // Try to get seller info if available
@@ -76,9 +79,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const navItems = [
     { icon: LayoutDashboard, label: 'Overview', href: '/dashboard' },
+    { label: 'Customers', href: '/dashboard/customers', icon: Users },
     { icon: Package, label: 'Products', href: '/dashboard/products' },
     { icon: Bot, label: 'Agent Setup', href: '/dashboard/personalization' },
-    { icon: Users, label: 'Customers', href: '/dashboard/customers' },
     { icon: Settings, label: 'Settings', href: '/dashboard/settings' },
   ];
 
@@ -100,14 +103,23 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1">
-          {navItems.map((item) => (
-            <SidebarItem
-              key={item.href}
-              {...item}
-              isActive={pathname === item.href}
-              isCollapsed={isCollapsed}
-            />
-          ))}
+          {navItems.map((item) => {
+            const itemSegment = item.href === '/dashboard'
+              ? null
+              : item.href.replace('/dashboard/', '');
+            const isActive = mounted && (itemSegment === null ? segment === null : segment === itemSegment);
+            
+            return (
+              <SidebarItem
+                key={item.href}
+                icon={item.icon}
+                label={item.label}
+                href={item.href}
+                isActive={isActive}
+                isCollapsed={isCollapsed}
+              />
+            );
+          })}
         </nav>
 
         <div className="space-y-2 border-t border-sidebar-border p-4">
@@ -125,7 +137,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </div>
             {!isCollapsed && (
               <div className="flex-1 min-w-0">
-                <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName}</p>
+                {sellerName ? (
+                  <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName}</p>
+                ) : (
+                  <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
+                )}
                 <p className="truncate text-[10px] font-bold uppercase text-secondary">Pro Plan</p>
               </div>
             )}
@@ -167,14 +183,23 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </button>
         </div>
         <nav className="px-3 py-4 space-y-1">
-          {navItems.map((item) => (
-            <SidebarItem
-              key={item.href}
-              {...item}
-              isActive={pathname === item.href}
-              isCollapsed={false}
-            />
-          ))}
+          {navItems.map((item) => {
+            const itemSegment = item.href === '/dashboard'
+              ? null
+              : item.href.replace('/dashboard/', '');
+            const isActive = mounted && (itemSegment === null ? segment === null : segment === itemSegment);
+
+            return (
+              <SidebarItem
+                key={item.href}
+                icon={item.icon}
+                label={item.label}
+                href={item.href}
+                isActive={isActive}
+                isCollapsed={false}
+              />
+            );
+          })}
         </nav>
         <div className="absolute bottom-0 w-full border-t border-sidebar-border p-4">
            <button 
@@ -189,7 +214,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <User className="h-5 w-5" />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName}</p>
+              {sellerName ? (
+                <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName}</p>
+              ) : (
+                <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
+              )}
               <p className="text-xs text-secondary">Pro Plan Member</p>
             </div>
           </div>
@@ -207,25 +236,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             >
               <Menu className="h-6 w-6" />
             </button>
-            <div className="group hidden items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 transition-all focus-within:border-brand-500 focus-within:bg-white focus-within:ring-4 focus-within:ring-brand-100 sm:flex">
-              <Search className="h-4 w-4 text-slate-500 transition-colors group-focus-within:text-brand-600" />
-              <input 
-                type="text" 
-                placeholder="Search anything..." 
-                className="ml-2 w-64 border-none bg-transparent text-sm text-slate-900 placeholder-slate-500 focus:ring-0"
-              />
-            </div>
+            {/* Search bar removed pending real implementation. */}
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
-            <button className="relative flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition-all hover:bg-slate-100 hover:text-slate-950">
-              <Bell className="h-5 w-5" />
-              <span className="absolute right-2 top-2 h-2 w-2 rounded-full border-2 border-white bg-emerald-500" />
-            </button>
-            <div className="mx-1 hidden h-8 w-px bg-slate-200 sm:block" />
+            {/* Notifications button removed pending real implementation. */}
             <div className="flex items-center gap-3 pl-2 group cursor-pointer">
               <div className="hidden sm:block text-right">
-                <p className="text-sm font-semibold text-slate-950 transition-colors group-hover:text-brand-700">{sellerName}</p>
+                {sellerName ? (
+                  <p className="text-sm font-semibold text-slate-950 transition-colors group-hover:text-brand-700">{sellerName}</p>
+                ) : (
+                  <p className="text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
+                )}
                 <p className="text-[10px] font-bold uppercase text-emerald-700">Online</p>
               </div>
               <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition-transform group-hover:scale-105">

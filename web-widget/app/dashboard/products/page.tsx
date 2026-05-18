@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AxiosError } from 'axios';
 import Link from 'next/link';
+import Image from 'next/image';
 
 interface Product {
   id: string;
@@ -404,7 +405,7 @@ export default function ProductsPage() {
                       <div className="flex items-center gap-4">
                         <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 transition-transform group-hover:scale-105">
                           {product.coverImageUrl ? (
-                            <img src={product.coverImageUrl} alt={product.name} className="h-full w-full object-cover" />
+                            <Image src={product.coverImageUrl} alt={product.name} width={56} height={56} className="h-full w-full object-cover" />
                           ) : (
                             <div className="h-full w-full flex items-center justify-center">
                               <Package className="h-6 w-6 text-slate-400" />
@@ -489,6 +490,7 @@ export default function ProductsPage() {
                 <div className="relative flex aspect-video w-full cursor-pointer flex-col items-center justify-center gap-3 overflow-hidden rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 transition-all group-hover:border-brand-400 group-hover:bg-brand-50/40">
                   {imagePreview ? (
                     <>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={imagePreview} className="absolute inset-0 h-full w-full object-cover opacity-50" alt="Preview" />
                       <div className="relative z-10 flex flex-col items-center gap-2">
                         <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/90 shadow-sm">

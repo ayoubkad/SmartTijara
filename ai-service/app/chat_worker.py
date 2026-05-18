@@ -3,7 +3,10 @@ import logging
 import os
 import traceback
 import base64
+import hashlib
+import json
 import httpx
+from datetime import datetime, timezone
 from typing import List, Dict, Tuple
 
 import redis.asyncio as aioredis
@@ -16,6 +19,32 @@ GROUP_NAME = os.getenv("CHAT_GROUP", "chat-group")
 CONSUMER_NAME = os.getenv("CHAT_CONSUMER", f"fastapi-chat-worker-{os.getpid()}")
 BATCH_SIZE = int(os.getenv("CHAT_BATCH_SIZE", "10"))
 MAX_RETRIES = 3
+
+ESCALATION_KEYWORDS = (
+    "بغيت نهضر", "عيطو ليا", "مشكل", "غلط", "ما خدمتش", "إرجاع",
+)
+HOT_LEAD_KEYWORDS = (
+    "شحال", "الثمن", "التوصيل", "كيفاش ندفع", "واش كاين", "بغيت نشري",
+)
+
+
+def classify_message(message: str) -> str:
+    if not message:
+        return "AI_HANDLING"
+    if any(keyword in message for keyword in ESCALATION_KEYWORDS):
+        return "REQUIRES_ATTENTION"
+    if any(keyword in message for keyword in HOT_LEAD_KEYWORDS):
+        return "HOT_LEAD"
+    return "AI_HANDLING"
+
+
+def priority_delta(status: str) -> int:
+    if status == "REQUIRES_ATTENTION":
+        return 50
+    if status == "HOT_LEAD":
+        return 20
+    return 0
+
 
 class ChatWorker:
     def __init__(self):
@@ -110,6 +139,28 @@ class ChatWorker:
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
+        if message_type == "text" and not message_text:
+            log.warning(f"Text message without text msg_id={msg_id}")
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            return
+
+        last_message = data.get("lastMessage") or self._last_message_for(message_type, message_text)
+        conversation_status = data.get("conversationStatus") or classify_message(message_text)
+        conversation = await self._upsert_conversation(
+            seller_id=seller_id,
+            sender_phone=sender_phone,
+            customer_name=data.get("customerName") or None,
+            last_message=last_message,
+            status=conversation_status,
+            delta=priority_delta(conversation_status),
+        )
+
+        if conversation.get("status") == "HUMAN_TAKEN":
+            log.info(f"Conversation is HUMAN_TAKEN; ACKing without AI call messageId={msg_id}")
+            await self._append_customer_history(seller_id, sender_phone, last_message)
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            return
+
         # 1. Call AI Chat Logic directly to avoid local HTTP networking issues
         from app.main import chat_with_agent, ChatRequest, download_media_from_evolution
 
@@ -148,11 +199,6 @@ class ChatWorker:
                 await self._send_fallback_reply(seller_id, sender_phone, message_type)
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
                 return
-
-        if message_type == "text" and not message_text:
-            log.warning(f"Text message without text msg_id={msg_id}")
-            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-            return
 
         log.info(f"Calling internal AI chat logic for messageId={msg_id} type={message_type}")
         custom_prompt = await self._fetch_custom_prompt(seller_id)
@@ -236,6 +282,53 @@ class ChatWorker:
                 await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
         except Exception as e:
             log.error(f"Failed to send fallback reply: {e}")
+
+    async def _upsert_conversation(
+            self,
+            seller_id: str,
+            sender_phone: str,
+            customer_name: str | None,
+            last_message: str,
+            status: str,
+            delta: int,
+    ) -> Dict[str, str]:
+        upsert_url = f"{self._gateway_base_url()}/api/internal/conversations/upsert"
+        payload = {
+            "sellerId": seller_id,
+            "customerPhone": sender_phone,
+            "customerName": customer_name,
+            "lastMessage": last_message,
+            "lastMessageRole": "CUSTOMER",
+            "status": status,
+            "priorityDelta": delta,
+        }
+        async with httpx.AsyncClient() as client:
+            response = await client.put(upsert_url, json=payload, timeout=10.0)
+            response.raise_for_status()
+            return response.json()
+
+    async def _append_customer_history(self, seller_id: str, sender_phone: str, content: str):
+        if not content:
+            return
+        session_key = hashlib.sha256(f"{seller_id}||{sender_phone}".encode()).hexdigest()
+        redis_key = f"session:{session_key}"
+        payload = json.dumps({
+            "role": "user",
+            "content": content,
+            "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }, ensure_ascii=False)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.rpush(redis_key, payload)
+            pipe.expire(redis_key, 86400)
+            await pipe.execute()
+
+    @staticmethod
+    def _last_message_for(message_type: str, message_text: str) -> str:
+        if message_type == "image":
+            return "Image message"
+        if message_type == "audio":
+            return "Audio message"
+        return message_text or ""
 
     async def _fetch_custom_prompt(self, seller_id: str) -> str:
         prompt_url = f"{self._gateway_base_url()}/api/internal/seller/{seller_id}/prompt"

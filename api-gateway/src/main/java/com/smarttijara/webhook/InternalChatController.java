@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.PromptResponse;
 import com.smarttijara.auth.SellerService;
+import com.smarttijara.conversation.ConversationService;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +24,7 @@ public class InternalChatController {
     private final EvolutionApiService evolutionApiService;
     private final ObjectMapper objectMapper;
     private final SellerService sellerService;
+    private final ConversationService conversationService;
 
     public record SendReplyRequest(UUID sellerId, String phone, String agentReply) {}
 
@@ -35,6 +37,7 @@ public class InternalChatController {
         log.info("📩 Internal request to send reply: sellerId={}, phone={}", request.sellerId(), request.phone());
         String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
         evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
+        conversationService.recordAiReply(request.sellerId(), request.phone(), request.agentReply());
         return ResponseEntity.ok().build();
     }
 

@@ -1,6 +1,8 @@
 package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.MessageClassifier;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -26,6 +28,7 @@ public class MessageProcessingService {
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
+    private final ConversationService conversationService;
 
     @Async
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -74,11 +77,7 @@ public class MessageProcessingService {
 
                 String messageId = webhookMessage.key().id();
                 String remoteJid = webhookMessage.key().remoteJid();
-
-                if (Boolean.TRUE.equals(webhookMessage.key().fromMe())) {
-                    log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message messageId={}", messageId);
-                    continue;
-                }
+                boolean fromMe = Boolean.TRUE.equals(webhookMessage.key().fromMe());
 
                 if (!StringUtils.hasText(remoteJid) || remoteJid.contains("@g.us")) {
                     log.debug("🔍 DEBUG WEBHOOK: Skipping invalid or group message remoteJid={} messageId={}", remoteJid, messageId);
@@ -116,6 +115,25 @@ public class MessageProcessingService {
                     try {
                         EvolutionWebhookPayload.MessageContent msgContent = webhookMessage.message();
                         JsonNode rawWebhookMessage = resolveRawWebhookMessage(messageId, rawWebhookMessagesById);
+
+                        if (fromMe) {
+                            String merchantMessage = extractMessageText(msgContent);
+                            if (!StringUtils.hasText(merchantMessage)) {
+                                MediaMessageInfo merchantMedia = extractMediaMessage(msgContent, rawWebhookMessage);
+                                if (merchantMedia != null) {
+                                    merchantMessage = "image".equals(merchantMedia.messageType()) ? "Image message" : "Audio message";
+                                }
+                            }
+                            if (!StringUtils.hasText(merchantMessage)) {
+                                log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message without content messageId={}", messageId);
+                                continue;
+                            }
+
+                            conversationService.recordMerchantReply(sellerId, senderPhone, merchantMessage);
+                            redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
+                            continue;
+                        }
+
                         MediaMessageInfo media = extractMediaMessage(msgContent, rawWebhookMessage);
 
                         java.util.Map<String, String> streamData = new java.util.HashMap<>();
@@ -123,9 +141,14 @@ public class MessageProcessingService {
                         streamData.put("sellerId", sellerId.toString());
                         streamData.put("senderPhone", senderPhone);
                         streamData.put("remoteJid", remoteJid);
+                        streamData.put("customerName", StringUtils.hasText(webhookMessage.pushName()) ? webhookMessage.pushName().trim() : "");
+
+                        String messageTextForClassification;
 
                         if (media != null) {
                             streamData.put("messageType", media.messageType());
+                            messageTextForClassification = media.messageType().equals("image") ? "Image message" : "Audio message";
+                            streamData.put("lastMessage", messageTextForClassification);
                             if (StringUtils.hasText(media.mediaKey())) {
                                 streamData.put("mediaKey", media.mediaKey());
                             }
@@ -151,9 +174,15 @@ public class MessageProcessingService {
                             }
                             streamData.put("messageType", "text");
                             streamData.put("messageText", messageText);
+                            streamData.put("lastMessage", messageText);
+                            messageTextForClassification = messageText;
                             log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
                                     messageId, messageText.length());
                         }
+
+                        String conversationStatus = MessageClassifier.classify(messageTextForClassification);
+                        streamData.put("conversationStatus", conversationStatus);
+                        streamData.put("priorityDelta", String.valueOf(MessageClassifier.priorityDelta(conversationStatus)));
 
                         redisTemplate.opsForStream().add("chat:events", streamData);
 

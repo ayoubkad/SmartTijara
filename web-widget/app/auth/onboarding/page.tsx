@@ -318,6 +318,7 @@ export default function WhatsAppOnboardingPage() {
             <div className="flex justify-center">
               <div className="relative rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
                 {qrCode ? (
+                  // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={`data:image/png;base64,${qrCode}`}
                     alt="WhatsApp QR Code"
