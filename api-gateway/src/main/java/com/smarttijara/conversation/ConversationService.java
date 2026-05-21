@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -16,11 +17,15 @@ import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 @Slf4j
@@ -37,6 +42,9 @@ public class ConversationService {
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
     private final ObjectMapper objectMapper;
+
+    @Value("${smarttijara.conversation.auto-release-minutes:5}")
+    private int autoReleaseMinutes;
 
     @Transactional(readOnly = true)
     public Page<ConversationDTOs.ConversationSummary> list(UUID sellerId, String status, int page, int size) {
@@ -76,7 +84,7 @@ public class ConversationService {
     @Transactional(readOnly = true)
     public ConversationDTOs.ConversationDetail detail(UUID sellerId, UUID conversationId, String before, int limit) {
         Conversation conversation = findOwnedConversation(sellerId, conversationId);
-        HistoryPage history = readHistory(sellerId, conversation.getCustomerPhone(), before, limit);
+        HistoryPage history = readHistory(conversation.getSellerId(), conversation.getCustomerPhone(), before, limit);
         return new ConversationDTOs.ConversationDetail(
                 ConversationDTOs.ConversationSummary.fromEntity(conversation, 0),
                 history.messages(),
@@ -88,7 +96,7 @@ public class ConversationService {
     public ConversationDTOs.ConversationSummary takeover(UUID sellerId, UUID conversationId) {
         Conversation conversation = findOwnedConversation(sellerId, conversationId);
         if (!MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
-            redisTemplate.opsForValue().set(previousStatusKey(conversationId), conversation.getStatus());
+            conversation.setPreviousStatus(conversation.getStatus());
             conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
             conversation.setLastActivity(Instant.now());
         }
@@ -109,7 +117,7 @@ public class ConversationService {
         }
 
         evolutionApiService.sendTextMessage(sellerId, toRemoteJid(conversation.getCustomerPhone()), message.trim());
-        appendHistory(sellerId, conversation.getCustomerPhone(), "HUMAN", message.trim());
+        appendHistory(conversation.getSellerId(), conversation.getCustomerPhone(), "HUMAN", message.trim());
 
         conversation.setLastMessage(message.trim());
         conversation.setLastMessageRole("HUMAN");
@@ -126,7 +134,7 @@ public class ConversationService {
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseThrow(() -> new IllegalArgumentException("Conversation not found for AI reply."));
 
-        appendHistory(sellerId, phone, "AI", agentReply);
+        appendHistory(conversation.getSellerId(), phone, "AI", agentReply);
         conversation.setLastMessage(agentReply);
         conversation.setLastMessageRole("AI");
         conversation.setLastActivity(Instant.now());
@@ -155,7 +163,7 @@ public class ConversationService {
                     return created;
                 });
 
-        appendHistory(sellerId, phone, "HUMAN", merchantReply.trim());
+        appendHistory(conversation.getSellerId(), phone, "HUMAN", merchantReply.trim());
         conversation.setLastMessage(merchantReply.trim());
         conversation.setLastMessageRole("HUMAN");
         conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
@@ -169,11 +177,15 @@ public class ConversationService {
     public ConversationDTOs.ConversationSummary release(UUID sellerId, UUID conversationId) {
         Conversation conversation = findOwnedConversation(sellerId, conversationId);
         if (MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
-            String previousStatus = redisTemplate.opsForValue().get(previousStatusKey(conversationId));
+            String previousStatus = conversation.getPreviousStatus();
+            if (previousStatus == null) {
+                previousStatus = redisTemplate.opsForValue().get(previousStatusKey(conversationId));
+            }
             if (!MessageClassifier.isKnownStatus(previousStatus) || MessageClassifier.HUMAN_TAKEN.equals(previousStatus)) {
                 previousStatus = MessageClassifier.classify(conversation.getLastMessage());
             }
             conversation.setStatus(previousStatus);
+            conversation.setPreviousStatus(null);
             conversation.setLastActivity(Instant.now());
             redisTemplate.delete(previousStatusKey(conversationId));
         }
@@ -252,6 +264,10 @@ public class ConversationService {
             conversation.setLastMessageRole(lastMessageRole.trim().toUpperCase());
         }
 
+        if (StringUtils.hasText(lastMessage) && StringUtils.hasText(lastMessageRole)) {
+            appendHistory(conversation.getSellerId(), customerPhone.trim(), lastMessageRole.trim().toUpperCase(), lastMessage.trim());
+        }
+
         if (!MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
             conversation.setStatus(normalizedStatus);
         }
@@ -261,6 +277,32 @@ public class ConversationService {
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
+    }
+
+    @Scheduled(fixedRateString = "${smarttijara.conversation.auto-release-interval-ms:60000}")
+    public void autoReleaseStuckConversations() {
+        Instant cutoff = Instant.now().minus(autoReleaseMinutes, ChronoUnit.MINUTES);
+        List<Conversation> stuck = conversationRepository.findStuckHumanTakenConversations(cutoff);
+        if (stuck.isEmpty()) {
+            return;
+        }
+
+        log.info("Auto-releasing {} stuck HUMAN_TAKEN conversations (cutoff={})", stuck.size(), cutoff);
+        for (Conversation conversation : stuck) {
+            try {
+                String previousStatus = conversation.getPreviousStatus();
+                conversation.setStatus(previousStatus != null ? previousStatus : MessageClassifier.AI_HANDLING);
+                conversation.setPreviousStatus(null);
+                conversation.setLastActivity(Instant.now());
+                conversationRepository.save(conversation);
+                publish(conversation);
+                log.info("Auto-released conversation id={} sellerId={} restoredStatus={}",
+                        conversation.getId(), conversation.getSellerId(), conversation.getStatus());
+            } catch (Exception exception) {
+                log.warn("Failed to auto-release conversation id={} error={}",
+                        conversation.getId(), exception.getMessage());
+            }
+        }
     }
 
     private Conversation findOwnedConversation(UUID sellerId, UUID conversationId) {
@@ -332,6 +374,22 @@ public class ConversationService {
     }
 
     private void publish(Conversation conversation) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            log.info("Deferring publication of conversationId={} to after transaction commit", conversation.getId());
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.info("Transaction committed. Executing deferred publication for conversationId={}", conversation.getId());
+                    doPublish(conversation);
+                }
+            });
+        } else {
+            log.info("No active transaction, publishing conversationId={} immediately", conversation.getId());
+            doPublish(conversation);
+        }
+    }
+
+    private void doPublish(Conversation conversation) {
         try {
             ConversationDTOs.ConversationSummary summary = ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
             String summaryJson = objectMapper.writeValueAsString(summary);
@@ -341,9 +399,11 @@ public class ConversationService {
             event.put("type", "conversation.updated");
             event.put("payload", summaryJson);
             redisTemplate.opsForStream().add(ConversationSseBroker.streamKey(conversation.getSellerId()), event);
+            log.info("Successfully published conversationId={} (status={}, lastMessageRole={}) to inbox stream",
+                    conversation.getId(), conversation.getStatus(), conversation.getLastMessageRole());
         } catch (Exception exception) {
-            log.warn("Could not publish inbox stream event conversationId={} error={}",
-                    conversation.getId(), exception.getMessage());
+            log.error("Could not publish inbox stream event conversationId={} error={}",
+                    conversation.getId(), exception.getMessage(), exception);
         }
     }
 

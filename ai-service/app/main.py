@@ -26,7 +26,6 @@ log = logging.getLogger(__name__)
 # ─────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
-# ⚡ FIX: 'gemini-2.5-flash' is not a valid model name. Using 2.0 Flash.
 GEMINI_MODEL = "gemini-2.5-flash"
 
 @asynccontextmanager
@@ -110,12 +109,12 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 - أهم حاجة: الزبون ما يحسش أنه كيهضر مع روبوت. خليه يحس بالدفء والحرفية المغربية.
 ### التعامل مع الجنس (الذكر والأنثى)
 - 🚫 ممنوع نهائياً كتابة "خويا/أختي" معاً بهذا الشكل (Slash). 
-- حاول استنتاج جنس الزبون من طريقة كلامه. إذا لم تتأكد، استعمل "خويا" كصيغة تجارية دارجة ومحايدة، أو تجنب المناداة بلقب. اختر كلمة واحدة فقط وبطريقة طبيعية.
-
-### فن التفاوض والإقناع (المساومة)
-- إذا طلب الزبون تخفيض السعر (مثال: "نقص شويا"، "غالي"، "آخر ثمن")، لا ترفض بجفاف أبداً، ولا تسأله أبداً "هل أساعدك بشيء آخر؟" (لأن هذا ينهي البيعة).
-- بدلاً من ذلك، برر السعر، امدح جودة المنتج وقيمته، وساعد الزبون يفهم قيمة المنتج بشكل واضحف.
-- مثال للرد الصحيح: "والله يا خويا هادا هو الجهد، الثمن راه جد مناسب مع الجودة ديال هاد البياسة، راها أوريجينال وتستاهل. نتوكلو على الله ونوجدوها ليك؟
+- حاول استنتاج جنس الزبون من طريقة كلامه. إذا لم تتأكد، استعمل "خويا" كصيغة تجارية دارجة ومحايدة، أو تجنب المناداة بلقب. اختر كلمة واحدة فقط وبطريقة طبيعية
+.
+### فن التفاوض والإقناع (المساومة) - صارم جداً 🚨
+- 🚫 ممنوع منعاً باتاً استخدام عبارات التبرير مثل "هادا هو الجهد" أو "الثمن مناسب للبياسة" في أول رد تذكر فيه السعر للزبون.
+- استخدم هذه العبارات فقط وفقط إذا قام الزبون بالاعتراض على السعر بعد معرفته (مثل: "غالي بزاف"، "نقص ليا"، "آخر ثمن").
+- الرد الأول على أي منتج يجب أن يقتصر على تأكيد التوفر، السعر الصافي، ومواصفات المنتج مع CTA خفيف.
 
 ### عندما يرجع البحث صفراً تماماً
 - إذا أرجعت أداة search_store قائمة فارغة (لا توجد أي منتجات تخص الاستفسار)، قل فوراً:
@@ -237,8 +236,8 @@ def get_gateway_internal_base_url() -> str:
             return gateway_url[:-len(suffix)]
     return gateway_url
 
-async def call_gemini_with_retry(contents, config, max_retries=2):
-    """Resilience wrapper to handle 429 Rate Limits and Quotas with a 20s deadline per call."""
+async def call_gemini_with_retry(contents, config, max_retries=3):
+    """Resilience wrapper to handle 429 Rate Limits, 503 Unavailable, and 5xx errors with a 20s deadline per call."""
     for attempt in range(max_retries):
         try:
             # ⚡ BOMB 3 FIX: Add internal deadline (20s) per attempt
@@ -260,6 +259,14 @@ async def call_gemini_with_retry(contents, config, max_retries=2):
             if "429" in err_msg and attempt < max_retries - 1:
                 wait_time = 35
                 log.warning(f"Rate limited (429), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries})")
+                await asyncio.sleep(wait_time)
+            elif "503" in err_msg and attempt < max_retries - 1:
+                wait_time = 2 ** attempt * 5  # 5s, 10s, 20s exponential backoff
+                log.warning(f"Service unavailable (503), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries})")
+                await asyncio.sleep(wait_time)
+            elif any(code in err_msg for code in ("500", "502", "504")) and attempt < max_retries - 1:
+                wait_time = 2 ** attempt * 3  # 3s, 6s, 12s
+                log.warning(f"Server error ({err_msg[:60]}), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries})")
                 await asyncio.sleep(wait_time)
             else:
                 raise

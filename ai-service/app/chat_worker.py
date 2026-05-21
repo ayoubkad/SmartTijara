@@ -1,3 +1,4 @@
+from __future__ import annotations
 import asyncio
 import logging
 import os
@@ -144,6 +145,20 @@ class ChatWorker:
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
+        message_id = data.get("messageId")
+        if message_id:
+            dedup_key = f"chat:processed:{message_id}"
+            try:
+                # Set key with a 1-hour expiration, only if it doesn't exist
+                acquired = await self.redis.set(dedup_key, "1", ex=3600, nx=True)
+                if not acquired:
+                    log.info(f"Duplicate WhatsApp message detected: messageId={message_id}. Performing instant ACK and skipping.")
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                    return
+            except Exception as e:
+                # Fallback: if Redis fails, proceed with processing the message
+                log.error(f"Redis error during deduplication check for messageId={message_id}: {e}. Falling back to processing.")
+
         last_message = data.get("lastMessage") or self._last_message_for(message_type, message_text)
         conversation_status = data.get("conversationStatus") or classify_message(message_text)
         conversation = await self._upsert_conversation(
@@ -242,6 +257,15 @@ class ChatWorker:
 
     async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
         try:
+            message_id = data.get("messageId")
+            if message_id:
+                dedup_key = f"chat:processed:{message_id}"
+                try:
+                    await self.redis.delete(dedup_key)
+                    log.info(f"Cleared dedup key {dedup_key} due to failure, allowing retry.")
+                except Exception as re:
+                    log.error(f"Failed to delete dedup key {dedup_key} on failure: {re}")
+
             retries = int(data.get("retries", 0))
 
             if retries >= MAX_RETRIES:

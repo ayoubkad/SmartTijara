@@ -55,6 +55,9 @@ public class Conversation {
     @Column(name = "last_activity", nullable = false)
     private Instant lastActivity;
 
+    @Column(name = "previous_status", length = 20)
+    private String previousStatus;
+
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -133,6 +136,14 @@ public class Conversation {
 
     public void setLastActivity(Instant lastActivity) {
         this.lastActivity = lastActivity;
+    }
+
+    public String getPreviousStatus() {
+        return previousStatus;
+    }
+
+    public void setPreviousStatus(String previousStatus) {
+        this.previousStatus = previousStatus;
     }
 
     public Instant getCreatedAt() {

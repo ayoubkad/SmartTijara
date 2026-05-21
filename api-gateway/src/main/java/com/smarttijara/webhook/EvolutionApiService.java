@@ -23,6 +23,7 @@ import org.springframework.retry.annotation.Recover;
 import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
@@ -60,7 +61,7 @@ public class EvolutionApiService {
     }
 
     @Retryable(
-            retryFor = EvolutionApiException.class,
+            value = {EvolutionApiException.class, ResourceAccessException.class},
             maxAttempts = 2,
             backoff = @Backoff(delay = 500)
     )
@@ -89,15 +90,29 @@ public class EvolutionApiService {
     }
 
     @Recover
-    public void recoverSendText(EvolutionApiException exception, UUID sellerId, String userId, String text) {
+    public void recoverSendText(Exception exception, UUID sellerId, String userId, String text) {
         meterRegistry.counter("gateway.evolution.send_failed").increment();
-        log.error(
-                "Final failure sending WhatsApp message via Evolution sellerId={} userId={} status={} detail={}",
-                sellerId,
-                userId,
-                exception.status(),
-                exception.detail(),
-                exception
+        if (exception instanceof EvolutionApiException evolutionException) {
+            log.error(
+                    "Final failure sending WhatsApp message via Evolution sellerId={} userId={} status={} detail={}",
+                    sellerId,
+                    userId,
+                    evolutionException.status(),
+                    evolutionException.detail(),
+                    evolutionException
+            );
+        } else {
+            log.error(
+                    "Final failure sending WhatsApp message via Evolution due to connection/system issue. sellerId={} userId={} error={}",
+                    sellerId,
+                    userId,
+                    exception.getMessage(),
+                    exception
+            );
+        }
+        throw new EvolutionApiException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Le service WhatsApp est temporairement indisponible. Veuillez réessayer plus tard."
         );
     }
 

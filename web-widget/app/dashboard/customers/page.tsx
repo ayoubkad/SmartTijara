@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import {
   AlertCircle,
@@ -39,6 +39,7 @@ import { ChatBubble } from './components/ChatBubble';
 import { LoadingState } from './components/LoadingState';
 import { EmptyState } from './components/EmptyState';
 import { NewCustomerDialog } from './components/NewCustomerDialog';
+import { isRtlText } from './utils/isRtlText';
 
 const PAGE_SIZE = 20;
 
@@ -84,6 +85,7 @@ export default function CustomersPage() {
   const [isNewCustomerOpen, setIsNewCustomerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [counts, setCounts] = useState<ConversationCounts | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
 
   const selectedConversation = useMemo(
     () => conversations.find((conversation) => conversation.id === selectedId) ?? detail?.summary ?? null,
@@ -157,6 +159,28 @@ export default function CustomersPage() {
   }, [conversations, selectedId]);
 
   useEffect(() => {
+    if (isLoadingDetail) {
+      return;
+    }
+    const container = messagesContainerRef.current;
+    if (!container) {
+      return;
+    }
+    container.scrollTop = container.scrollHeight;
+  }, [detail?.summary.id, isLoadingDetail]);
+
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container) {
+      return;
+    }
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distanceFromBottom < 140) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [detail?.messages.length]);
+
+  useEffect(() => {
     if (!selectedId) {
       setDetail(null);
       return;
@@ -167,7 +191,7 @@ export default function CustomersPage() {
     async function loadDetail() {
       try {
         setIsLoadingDetail(true);
-        const response = await getConversationDetail(conversationId);
+        const response = await getConversationDetail(conversationId, null, 20, Date.now());
         if (!cancelled) {
           setDetail(response);
         }
@@ -201,17 +225,22 @@ export default function CustomersPage() {
         return { ...current, summary };
       }
 
-      const lastMessage = current.messages[current.messages.length - 1];
-      const sameAsLast = lastMessage && lastMessage.role === role && lastMessage.content === content;
-      if (sameAsLast) {
+      const alreadyExists = current.messages.some(
+        (msg) => msg.role === role && msg.content === content
+      );
+      if (alreadyExists) {
         return { ...current, summary };
       }
+
+      const cleanedMessages = current.messages.filter(
+        (msg) => !msg.id?.startsWith('temp-') || (msg.role === role && msg.content === content)
+      );
 
       return {
         ...current,
         summary,
         messages: [
-          ...current.messages,
+          ...cleanedMessages,
           {
             id: `stream-${summary.id}-${summary.lastActivity}-${role}`,
             role,
@@ -312,6 +341,15 @@ export default function CustomersPage() {
     try {
       const summary = await sendConversationMessage(selectedConversation.id, message);
       updateSummary(summary);
+      setDetail((current) => {
+        if (!current) {
+          return current;
+        }
+        return {
+          ...current,
+          messages: current.messages.filter((chatMessage) => chatMessage.id !== optimisticId),
+        };
+      });
     } catch {
       setDetail((current) => {
         if (!current) {
@@ -328,6 +366,17 @@ export default function CustomersPage() {
       setIsSending(false);
     }
   };
+
+  const handleDraftKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== 'Enter' || event.shiftKey) {
+      return;
+    }
+    event.preventDefault();
+    if (isSending || !selectedConversation || !draft.trim()) {
+      return;
+    }
+    event.currentTarget.form?.requestSubmit();
+  }, [draft, isSending, selectedConversation]);
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-slate-50">
@@ -495,7 +544,11 @@ export default function CustomersPage() {
                 onRelease={handleRelease}
               />
 
-              <div onScroll={handleMessagesScroll} className="custom-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+              <div
+                ref={messagesContainerRef}
+                onScroll={handleMessagesScroll}
+                className="custom-scrollbar whatsapp-chat-bg min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5"
+              >
                 {isLoadingDetail ? (
                   <LoadingState label="Loading history..." />
                 ) : (
@@ -513,14 +566,12 @@ export default function CustomersPage() {
                       const showSeparator = prevDateStr !== currDateStr;
 
                       return (
-                        <React.Fragment key={message.id ?? `${message.createdAt ?? 'message'}-${index}`}>
+                        <React.Fragment key={message.id || `${message.createdAt}-${message.role}-${index}`}>
                           {showSeparator && (
-                            <div className="flex items-center my-4">
-                              <div className="flex-1 border-t border-slate-200"></div>
-                              <div className="mx-4 text-xs font-semibold text-slate-400">
+                            <div className="my-4 flex justify-center">
+                              <div className="rounded-full bg-white/85 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200/70 backdrop-blur">
                                 {currDateStr}
                               </div>
-                              <div className="flex-1 border-t border-slate-200"></div>
                             </div>
                           )}
                           <ChatBubble message={message} />
@@ -537,16 +588,21 @@ export default function CustomersPage() {
               </div>
 
               {selectedConversation.status === 'HUMAN_TAKEN' ? (
-                <form onSubmit={handleSend} className="border-t border-slate-200 bg-white p-4">
-                  <div className="mx-auto flex max-w-4xl items-end gap-3">
+                <form onSubmit={handleSend} className="border-t border-slate-200 bg-slate-100 px-3 py-3 sm:px-4">
+                  <div className="mx-auto flex max-w-4xl items-end gap-2 rounded-2xl border border-slate-200 bg-white px-2 py-2 shadow-sm">
                     <textarea
+                      dir={isRtlText(draft) ? 'rtl' : 'ltr'}
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
+                      onKeyDown={handleDraftKeyDown}
                       rows={2}
-                      className="input-premium min-h-[52px] flex-1 resize-none py-3"
-                      placeholder="Write a reply..."
+                      className="max-h-40 min-h-[44px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[15px] leading-6 text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                      placeholder="Type a message"
                     />
-                    <button disabled={isSending || !draft.trim()} className="btn-brand h-[52px] px-4">
+                    <button
+                      disabled={isSending || !draft.trim()}
+                      className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300"
+                    >
                       {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                     </button>
                   </div>

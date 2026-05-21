@@ -157,8 +157,10 @@ public class MessageProcessingService {
                             if ("audio".equals(media.messageType())) {
                                 streamData.put("seconds", media.seconds() != null ? media.seconds().toString() : "0");
                             }
-                            log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
-                                    media.messageType(), messageId, media.mediaKey(), media.mimetype());
+                            if (!fromMe) {
+                                log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
+                                        media.messageType(), messageId, media.mediaKey(), media.mimetype());
+                            }
                         } else {
                             String messageText = extractMessageText(msgContent);
                             if (!StringUtils.hasText(messageText)) {
@@ -176,15 +178,19 @@ public class MessageProcessingService {
                             streamData.put("messageText", messageText);
                             streamData.put("lastMessage", messageText);
                             messageTextForClassification = messageText;
-                            log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
-                                    messageId, messageText.length());
+                            if (!fromMe) {
+                                log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
+                                        messageId, messageText.length());
+                            }
                         }
 
                         String conversationStatus = MessageClassifier.classify(messageTextForClassification);
                         streamData.put("conversationStatus", conversationStatus);
                         streamData.put("priorityDelta", String.valueOf(MessageClassifier.priorityDelta(conversationStatus)));
 
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        if (!fromMe) {
+                            redisTemplate.opsForStream().add("chat:events", streamData);
+                        }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {

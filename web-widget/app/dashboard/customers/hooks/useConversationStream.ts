@@ -23,12 +23,16 @@ export function useConversationStream(onEvent: (summary: ConversationSummary) =>
     source.addEventListener('conversation', (event) => {
       setState('live');
       try {
+        console.log(`[SSE] Received "conversation" event at ${new Date().toISOString()}`, event);
         const parsed: unknown = JSON.parse((event as MessageEvent).data);
+        console.log("[SSE] Parsed event payload:", parsed);
         if (!isConversationSummary(parsed)) {
+          console.warn("[SSE] Event payload is not a valid ConversationSummary:", parsed);
           return;
         }
         onEventRef.current(parsed);
-      } catch {
+      } catch (error) {
+        console.error("[SSE] Failed to process conversation event:", error);
         setState('offline');
       }
     });

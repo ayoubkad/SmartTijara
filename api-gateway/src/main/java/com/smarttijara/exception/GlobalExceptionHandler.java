@@ -103,6 +103,17 @@ public class GlobalExceptionHandler {
                     "Invalid request.",
                     LogLevel.WARN
             );
+        } else if (exception instanceof EvolutionApiException evolutionException) {
+            HttpStatus status = HttpStatus.resolve(evolutionException.status().value());
+            if (status == null) {
+                status = HttpStatus.INTERNAL_SERVER_ERROR;
+            }
+            return new ErrorMapping(
+                    status,
+                    ApiErrorCode.INTERNAL_ERROR,
+                    evolutionException.getMessage(),
+                    LogLevel.ERROR
+            );
         } else {
             return new ErrorMapping(
                     HttpStatus.INTERNAL_SERVER_ERROR,

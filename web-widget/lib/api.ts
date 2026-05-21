@@ -161,6 +161,8 @@ const api = axios.create({
   timeout: 10_000,
   headers: {
     'Content-Type': 'application/json',
+    'Cache-Control': 'no-cache',
+    'Pragma': 'no-cache',
   },
 });
 
@@ -233,12 +235,28 @@ export async function listConversationCounts(): Promise<ConversationCounts> {
 export async function getConversationDetail(
     conversationId: string,
     before?: string | null,
-    limit = 20
+    limit = 20,
+    cacheBuster?: number
 ): Promise<ConversationDetail> {
-  const response = await api.get<ConversationDetail>(`/api/conversations/${conversationId}`, {
-    params: { before: before || undefined, limit },
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+  const url = new URL(`/api/conversations/${conversationId}`, baseUrl);
+  if (before) url.searchParams.set('before', before);
+  url.searchParams.set('limit', limit.toString());
+  if (cacheBuster) url.searchParams.set('_t', cacheBuster.toString());
+
+  const token = authStorage.getToken();
+  const res = await fetch(url.toString(), {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    cache: 'no-store'
   });
-  return response.data;
+  
+  if (!res.ok) {
+    throw new Error('Failed to load conversation details');
+  }
+  return res.json();
 }
 
 export async function takeoverConversation(conversationId: string): Promise<ConversationSummary> {

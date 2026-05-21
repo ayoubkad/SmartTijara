@@ -1,5 +1,6 @@
 package com.smarttijara.conversation;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,6 +28,13 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
 
     @Query("select c.status as status, count(c) as count from Conversation c where c.sellerId = :sellerId group by c.status")
     List<StatusCountProjection> countBySellerIdGroupByStatus(@Param("sellerId") UUID sellerId);
+
+    @Query("""
+        SELECT c FROM Conversation c
+        WHERE c.status = 'HUMAN_TAKEN'
+          AND c.lastActivity < :cutoff
+        """)
+    List<Conversation> findStuckHumanTakenConversations(@Param("cutoff") Instant cutoff);
 
     interface StatusCountProjection {
         String getStatus();

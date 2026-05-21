@@ -194,6 +194,9 @@ smarttijara:
       claim-min-idle: 10s
       max-deliveries: 3
       dead-letter-stream-key: "smarttijara:webhook:dead"
+  conversation:
+    auto-release-minutes: 5
+    auto-release-interval-ms: 60000
 cloudinary:
   cloud-name: ${CLOUDINARY_CLOUD_NAME}
   api-key: ${CLOUDINARY_API_KEY}

@@ -158,6 +158,14 @@
   .shimmer {
     @apply relative overflow-hidden before:absolute before:inset-0 before:-translate-x-full before:animate-shimmer before:bg-gradient-to-r before:from-transparent before:via-white/10 before:to-transparent;
   }
+
+  .whatsapp-chat-bg {
+    background-color: #ece5dd;
+    background-image:
+      radial-gradient(circle at 25px 25px, rgb(255 255 255 / 0.38) 2px, transparent 2px),
+      radial-gradient(circle at 0 0, rgb(0 0 0 / 0.035) 1px, transparent 1px);
+    background-size: 42px 42px, 18px 18px;
+  }
 }
 
 /* Custom Scrollbar */
