@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Clock3, Phone, UserCheck, UserRound } from 'lucide-react';
+import { CheckCircle2, Clock3, Phone, UserCheck, UserRound, Edit2, Trash2 } from 'lucide-react';
 import { ConversationSummary } from '@/lib/api';
 import { STATUS_META } from '../types';
 import { maskPhone } from '@/lib/phone';
@@ -10,10 +10,14 @@ export function ChatHeader({
   conversation,
   onTakeover,
   onRelease,
+  onEditCustomer,
+  onDeleteCustomer,
 }: {
   conversation: ConversationSummary;
   onTakeover: () => void;
   onRelease: () => void;
+  onEditCustomer?: () => void;
+  onDeleteCustomer?: () => void;
 }) {
   const meta = STATUS_META[conversation.status];
   return (
@@ -44,6 +48,24 @@ export function ChatHeader({
             <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
             {meta.label}
           </span>
+          {onEditCustomer && (
+            <button
+              onClick={onEditCustomer}
+              className="btn-premium px-3 py-2.5 text-slate-500 hover:text-slate-900"
+              title="Edit Customer"
+            >
+              <Edit2 className="h-4 w-4" />
+            </button>
+          )}
+          {onDeleteCustomer && (
+            <button
+              onClick={onDeleteCustomer}
+              className="btn-premium px-3 py-2.5 text-red-500 hover:text-red-700 hover:bg-red-50"
+              title="Delete Customer"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
           {conversation.status === 'HUMAN_TAKEN' ? (
             <button onClick={onRelease} className="btn-premium px-4 py-2.5">
               <CheckCircle2 className="h-4 w-4" />

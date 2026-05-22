@@ -23,7 +23,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class ConversationSseBroker {
 
     private static final long SSE_TIMEOUT_MILLIS = 30L * 60L * 1_000L;
-    private static final String INITIAL_STREAM_ID = "0-0";
+    private static final String INITIAL_STREAM_ID = "$";
 
     private final StringRedisTemplate redisTemplate;
     private final Map<UUID, CopyOnWriteArrayList<SseEmitter>> emittersBySeller = new ConcurrentHashMap<>();

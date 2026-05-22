@@ -1,6 +1,7 @@
 package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.MessageClassifier;
 import java.time.Duration;
@@ -215,7 +216,12 @@ public class MessageProcessingService {
 
     private static String extractSenderPhone(String remoteJid) {
         int atIndex = remoteJid.indexOf('@');
-        return atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        String user = atIndex > 0 ? remoteJid.substring(0, atIndex) : remoteJid;
+        int colonIndex = user.indexOf(':');
+        if (colonIndex > 0) {
+            user = user.substring(0, colonIndex);
+        }
+        return PhoneNormalizer.normalizeMoroccan(user);
     }
 
     private static String extractMessageText(EvolutionWebhookPayload.MessageContent messageContent) {

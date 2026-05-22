@@ -12,10 +12,14 @@ export function ConversationRow({
   conversation,
   isSelected,
   onSelect,
+  onEditCustomer,
+  onDeleteCustomer,
 }: {
   conversation: ConversationSummary;
   isSelected: boolean;
   onSelect: () => void;
+  onEditCustomer?: () => void;
+  onDeleteCustomer?: () => void;
 }) {
   const meta = STATUS_META[conversation.status];
 
@@ -86,6 +90,8 @@ export function ConversationRow({
             onArchive={() => console.log('Archive', conversation.id)}
             onCopyPhone={() => navigator.clipboard.writeText(conversation.customerPhone)}
             onOpenWhatsApp={() => window.open(`https://wa.me/${conversation.customerPhone.replace(/[^0-9]/g, '')}`, '_blank')}
+            onEditCustomer={onEditCustomer}
+            onDeleteCustomer={onDeleteCustomer}
           />
         </div>
       </div>

@@ -120,6 +120,7 @@ export interface ConversationSummary {
   customerName: string | null;
   lastMessage: string | null;
   lastMessageRole?: 'AI' | 'CUSTOMER' | 'HUMAN';
+  lastMessageId?: string | null;
   status: ConversationStatus;
   priorityScore: number;
   unreadCount: number;
@@ -141,8 +142,13 @@ export interface ConversationDetail {
 }
 
 export interface CreateCustomerRequest {
-  name: string;
+  name?: string | null;
   phone: string; // E.164 format, e.g. +212600000000
+}
+
+export interface UpdateCustomerRequest {
+  name?: string | null;
+  phone?: string | null;
 }
 
 export interface ConversationCounts {
@@ -292,6 +298,15 @@ export function conversationStreamUrl(): string {
 export async function createCustomer(payload: CreateCustomerRequest): Promise<ConversationSummary> {
   const response = await api.post<ConversationSummary>('/api/customers', payload);
   return response.data;
+}
+
+export async function updateCustomer(customerId: string, payload: UpdateCustomerRequest): Promise<ConversationSummary> {
+  const response = await api.patch<ConversationSummary>(`/api/customers/${customerId}`, payload);
+  return response.data;
+}
+
+export async function deleteCustomer(customerId: string): Promise<void> {
+  await api.delete(`/api/customers/${customerId}`);
 }
 
 export default api;

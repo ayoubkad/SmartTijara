@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ConversationSummary, conversationStreamUrl } from '@/lib/api';
-import { isConversationSummary } from '../utils/isConversationSummary';
+import { isConversationSummary, normalizeConversationSummary } from '../utils/isConversationSummary';
 
 export type StreamState = 'connecting' | 'live' | 'offline';
 
@@ -30,7 +30,7 @@ export function useConversationStream(onEvent: (summary: ConversationSummary) =>
           console.warn("[SSE] Event payload is not a valid ConversationSummary:", parsed);
           return;
         }
-        onEventRef.current(parsed);
+        onEventRef.current(normalizeConversationSummary(parsed));
       } catch (error) {
         console.error("[SSE] Failed to process conversation event:", error);
         setState('offline');

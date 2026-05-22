@@ -12,16 +12,13 @@ public final class PhoneNormalizer {
             return phone;
         }
 
-        String normalized = phone.strip();
-
-        if (normalized.startsWith("+")) {
-            normalized = normalized.substring(1);
+        String digits = phone.replaceAll("[^0-9]", "");
+        if (digits.startsWith("0") && digits.length() >= 9) {
+            digits = "212" + digits.substring(1);
+        } else if (digits.length() == 9 && (digits.startsWith("6") || digits.startsWith("7"))) {
+            digits = "212" + digits;
         }
 
-        if (normalized.startsWith("0")) {
-            normalized = "212" + normalized.substring(1);
-        }
-
-        return normalized;
+        return digits;
     }
 }

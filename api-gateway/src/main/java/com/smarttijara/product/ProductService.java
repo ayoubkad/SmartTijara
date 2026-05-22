@@ -8,6 +8,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -30,7 +32,7 @@ public class ProductService {
     private final RedisStreamProducer redisStreamProducer;
 
     @Transactional
-    public ProductDTOs.ProductResponse createProduct(UUID sellerId, ProductDTOs.CreateProductRequest request, MultipartFile image) {
+    public ProductDTOs.ProductResponse createProduct(UUID sellerId, ProductDTOs.CreateProductRequest request, String imageUrl) {
         Product product = new Product();
         product.setSellerId(sellerId);
         product.setName(request.name());
@@ -39,20 +41,23 @@ public class ProductService {
         product.setCategory(request.category());
         product.setStockQuantity(request.stockQuantity());
 
-        if (image != null && !image.isEmpty()) {
-            String imageUrl = imageStorageService.uploadImage(image);
+        if (imageUrl != null && !imageUrl.isBlank()) {
             product.setCoverImageUrl(imageUrl);
         }
 
         Product savedProduct = productRepository.save(product);
         
-        // Use Redis Stream for outbox-like reliability
-        redisStreamProducer.publishProductEvent(
-                sellerId, 
-                savedProduct.getId(), 
-                formatContent(savedProduct),
-                Map.of("category", savedProduct.getCategory())
-        );
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                redisStreamProducer.publishProductEvent(
+                        sellerId,
+                        savedProduct.getId(),
+                        formatContent(savedProduct),
+                        Map.of("category", savedProduct.getCategory())
+                );
+            }
+        });
 
         eventPublisher.publishEvent(ProductCreatedEvent.fromEntity(savedProduct));
         return ProductDTOs.ProductResponse.fromEntity(savedProduct);
@@ -65,7 +70,7 @@ public class ProductService {
     }
 
     @Transactional
-    public ProductDTOs.ProductResponse updateProduct(UUID sellerId, UUID productId, ProductDTOs.UpdateProductRequest request, MultipartFile image) {
+    public ProductDTOs.ProductResponse updateProduct(UUID sellerId, UUID productId, ProductDTOs.UpdateProductRequest request, String imageUrl) {
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new RuntimeException("Product not found"));
 
@@ -79,22 +84,24 @@ public class ProductService {
         product.setCategory(request.category());
         product.setStockQuantity(request.stockQuantity());
 
-        if (image != null && !image.isEmpty()) {
-            String imageUrl = imageStorageService.uploadImage(image);
+        if (imageUrl != null && !imageUrl.isBlank()) {
             product.setCoverImageUrl(imageUrl);
         }
 
         Product savedProduct = productRepository.save(product);
 
-        // Publish to Redis Stream for ingestion
-        redisStreamProducer.publishProductEvent(
-                sellerId,
-                savedProduct.getId(),
-                formatContent(savedProduct),
-                Map.of("category", savedProduct.getCategory())
-        );
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                redisStreamProducer.publishProductEvent(
+                        sellerId,
+                        savedProduct.getId(),
+                        formatContent(savedProduct),
+                        Map.of("category", savedProduct.getCategory())
+                );
+            }
+        });
 
-        // Keep local event for any other subscribers (logs, metrics)
         eventPublisher.publishEvent(ProductCreatedEvent.fromEntity(savedProduct));
 
         return ProductDTOs.ProductResponse.fromEntity(savedProduct);
@@ -120,6 +127,8 @@ public class ProductService {
         }
 
         int importedCount = 0;
+        List<String> importErrors = new ArrayList<>();
+
         try (BufferedReader fileReader = new BufferedReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8));
              CSVParser csvParser = new CSVParser(fileReader,
                      CSVFormat.DEFAULT.builder()
@@ -132,7 +141,6 @@ public class ProductService {
 
             List<Product> products = new ArrayList<>();
             for (CSVRecord csvRecord : csvParser) {
-                // Skip rows that are essentially empty
                 if (!csvRecord.isConsistent() || csvRecord.get(0).isBlank() && csvRecord.size() == 1) {
                     continue;
                 }
@@ -146,29 +154,29 @@ public class ProductService {
                     product.setCategory(csvRecord.isMapped("category") ? csvRecord.get("category") : "General");
                     product.setStockQuantity(Integer.parseInt(requireColumn(csvRecord, "stock")));
                     products.add(product);
-                } catch (IllegalArgumentException e) {
-                    throw new IllegalArgumentException("Error at line " + csvRecord.getRecordNumber() + ": " + e.getMessage());
+                } catch (Exception e) {
+                    importErrors.add("Row " + csvRecord.getRecordNumber() + ": " + e.getMessage());
                 }
             }
 
-            if (products.isEmpty()) {
+            if (products.isEmpty() && importErrors.isEmpty()) {
                 throw new IllegalArgumentException("No valid products found in CSV.");
             }
 
             List<Product> savedProducts = productRepository.saveAll(products);
 
-            // PUBLISH TO REDIS STREAMS
-            // This is the core of the Transactional Outbox (Shallow). 
-            // FastAPI will consume these messages at its own pace.
+            List<ProductCreatedEvent> events = new ArrayList<>();
             for (Product savedProduct : savedProducts) {
-                redisStreamProducer.publishProductEvent(
-                        sellerId,
-                        savedProduct.getId(),
-                        formatContent(savedProduct),
-                        Map.of("category", savedProduct.getCategory(), "source", "BULK_IMPORT")
-                );
+                events.add(ProductCreatedEvent.fromEntity(savedProduct));
             }
-            
+
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    eventPublisher.publishEvent(new ProductBulkIngestRequestedEvent(events));
+                }
+            });
+
             importedCount = savedProducts.size();
 
         } catch (IllegalArgumentException e) {
@@ -177,7 +185,7 @@ public class ProductService {
             throw new RuntimeException("Failed to parse CSV file: " + e.getMessage(), e);
         }
 
-        return new ProductDTOs.BulkImportResponse(importedCount);
+        return new ProductDTOs.BulkImportResponse(importedCount, importErrors);
     }
 
     private String formatContent(Product p) {

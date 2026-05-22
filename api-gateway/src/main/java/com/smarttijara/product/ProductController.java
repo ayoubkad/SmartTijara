@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.http.MediaType;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/products")
@@ -26,6 +27,7 @@ import org.springframework.http.MediaType;
 public class ProductController {
 
     private final ProductService productService;
+    private final com.smarttijara.storage.ImageStorageService imageStorageService;
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ProductDTOs.ProductResponse> createProduct(
@@ -34,7 +36,11 @@ public class ProductController {
             @RequestPart(value = "image", required = false) MultipartFile image
     ) {
         UUID sellerId = requireSellerId(authenticatedSeller);
-        ProductDTOs.ProductResponse response = productService.createProduct(sellerId, request, image);
+        String imageUrl = null;
+        if (image != null && !image.isEmpty()) {
+            imageUrl = imageStorageService.uploadImage(image);
+        }
+        ProductDTOs.ProductResponse response = productService.createProduct(sellerId, request, imageUrl);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
@@ -55,7 +61,11 @@ public class ProductController {
             @RequestPart(value = "image", required = false) MultipartFile image
     ) {
         UUID sellerId = requireSellerId(authenticatedSeller);
-        ProductDTOs.ProductResponse response = productService.updateProduct(sellerId, productId, request, image);
+        String imageUrl = null;
+        if (image != null && !image.isEmpty()) {
+            imageUrl = imageStorageService.uploadImage(image);
+        }
+        ProductDTOs.ProductResponse response = productService.updateProduct(sellerId, productId, request, imageUrl);
         return ResponseEntity.ok(response);
     }
 
@@ -81,7 +91,7 @@ public class ProductController {
 
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
         if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
-            throw new IllegalArgumentException("Authenticated seller is required.");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");
         }
         return authenticatedSeller.sellerId();
     }

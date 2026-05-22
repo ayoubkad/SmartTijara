@@ -7,6 +7,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import java.time.Instant;
 import java.util.UUID;
 import org.hibernate.annotations.UuidGenerator;
@@ -17,6 +18,10 @@ import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 @Entity
 @Table(
         name = "conversations",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uq_conversations_seller_customer_phone",
+                columnNames = {"seller_id", "customer_phone"}
+        ),
         indexes = {
                 @Index(name = "idx_conversations_seller_status", columnList = "seller_id,status"),
                 @Index(name = "idx_conversations_seller_last_activity", columnList = "seller_id,last_activity")
@@ -45,6 +50,9 @@ public class Conversation {
 
     @Column(name = "last_message_role", length = 20)
     private String lastMessageRole;
+
+    @Column(name = "last_message_id", length = 64)
+    private String lastMessageId;
 
     @Column(nullable = false, length = 20)
     private String status = MessageClassifier.AI_HANDLING;
@@ -112,6 +120,14 @@ public class Conversation {
 
     public void setLastMessageRole(String lastMessageRole) {
         this.lastMessageRole = lastMessageRole;
+    }
+
+    public String getLastMessageId() {
+        return lastMessageId;
+    }
+
+    public void setLastMessageId(String lastMessageId) {
+        this.lastMessageId = lastMessageId;
     }
 
     public String getStatus() {

@@ -8,6 +8,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/conversations")
@@ -24,7 +26,7 @@ public class ConversationSseController {
 
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
         if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
-            throw new IllegalArgumentException("Authenticated seller is required.");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");
         }
         return authenticatedSeller.sellerId();
     }

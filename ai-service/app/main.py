@@ -200,6 +200,7 @@ class ChatRequest(BaseModel):
     audio_mimetype: Optional[str] = None
     image_base64: Optional[str] = None
     image_mimetype: Optional[str] = None
+    persist_history: bool = True
 
 class IngestRequest(BaseModel):
     seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
@@ -395,6 +396,12 @@ async def chat_with_agent(req: ChatRequest):
                 parts=[types.Part(text=req.message)]
             )
             history_text = req.message
+
+        if history and history[-1].role == "user":
+            last_part = history[-1].parts[0] if history[-1].parts else None
+            last_text = getattr(last_part, "text", None)
+            if last_text and last_text.strip() == (history_text or "").strip():
+                history = history[:-1]
         
         # 2 & 3. Construct context and call Gemini
         intent_detected = has_product_intent(req.message)
@@ -580,9 +587,10 @@ async def chat_with_agent(req: ChatRequest):
         final_reply = final_reply.strip().strip('"').strip("'")
 
         # 6. [REDIS]: Append to history
-        log.info("Saving history to Redis...")
-        await redis_store.append_history(session_key, "user", history_text)
-        await redis_store.append_history(session_key, "model", final_reply)  # هنا كانت assistant
+        if req.persist_history:
+            log.info("Saving history to Redis...")
+            await redis_store.append_history(session_key, "user", history_text)
+            await redis_store.append_history(session_key, "model", final_reply)  # هنا كانت assistant
 
         return {
             "agent_reply": final_reply,

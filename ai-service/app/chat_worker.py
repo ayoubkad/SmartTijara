@@ -4,10 +4,7 @@ import logging
 import os
 import traceback
 import base64
-import hashlib
-import json
 import httpx
-from datetime import datetime, timezone
 from typing import List, Dict, Tuple
 
 import redis.asyncio as aioredis
@@ -172,7 +169,6 @@ class ChatWorker:
 
         if conversation.get("status") == "HUMAN_TAKEN":
             log.info(f"Conversation is HUMAN_TAKEN; ACKing without AI call messageId={msg_id}")
-            await self._append_customer_history(seller_id, sender_phone, last_message)
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
@@ -226,6 +222,7 @@ class ChatWorker:
             audio_mimetype=audio_mimetype,
             image_base64=image_base64,
             image_mimetype=image_mimetype,
+            persist_history=False,
         )
 
         try:
@@ -330,21 +327,6 @@ class ChatWorker:
             response = await client.put(upsert_url, json=payload, timeout=10.0)
             response.raise_for_status()
             return response.json()
-
-    async def _append_customer_history(self, seller_id: str, sender_phone: str, content: str):
-        if not content:
-            return
-        session_key = hashlib.sha256(f"{seller_id}||{sender_phone}".encode()).hexdigest()
-        redis_key = f"session:{session_key}"
-        payload = json.dumps({
-            "role": "user",
-            "content": content,
-            "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        }, ensure_ascii=False)
-        async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.rpush(redis_key, payload)
-            pipe.expire(redis_key, 86400)
-            await pipe.execute()
 
     @staticmethod
     def _last_message_for(message_type: str, message_text: str) -> str:

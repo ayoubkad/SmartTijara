@@ -18,6 +18,7 @@ public final class ConversationDTOs {
             String customerName,
             String lastMessage,
             String lastMessageRole,
+            String lastMessageId,
             String status,
             int priorityScore,
             int unreadCount,
@@ -30,6 +31,7 @@ public final class ConversationDTOs {
                     conversation.getCustomerName(),
                     conversation.getLastMessage(),
                     conversation.getLastMessageRole(),
+                    conversation.getLastMessageId(),
                     conversation.getStatus(),
                     conversation.getPriorityScore() != null ? conversation.getPriorityScore() : 0,
                     unreadCount,
@@ -39,6 +41,7 @@ public final class ConversationDTOs {
     }
 
     public record ChatMessage(
+            String id,
             String role,
             String content,
             Instant createdAt
@@ -71,8 +74,14 @@ public final class ConversationDTOs {
     }
 
     public record CreateCustomerRequest(
-            @NotBlank @Size(max = 100) String name,
+            @Size(max = 100) String name,
             @NotBlank @Size(max = 20) String phone
+    ) {
+    }
+
+    public record UpdateCustomerRequest(
+            @Size(max = 100) String name,
+            @Size(max = 20) String phone
     ) {
     }
 

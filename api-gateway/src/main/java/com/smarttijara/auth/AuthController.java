@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -101,7 +102,7 @@ public class AuthController {
 
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
         if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
-            throw new IllegalArgumentException("Authenticated seller is required.");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");
         }
         return authenticatedSeller.sellerId();
     }

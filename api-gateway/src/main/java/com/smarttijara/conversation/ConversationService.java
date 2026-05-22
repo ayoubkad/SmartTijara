@@ -22,11 +22,16 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
+import com.smarttijara.common.PhoneNormalizer;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
 @Service
@@ -117,10 +122,11 @@ public class ConversationService {
         }
 
         evolutionApiService.sendTextMessage(sellerId, toRemoteJid(conversation.getCustomerPhone()), message.trim());
-        appendHistory(conversation.getSellerId(), conversation.getCustomerPhone(), "HUMAN", message.trim());
+        String messageId = appendHistory(conversation.getSellerId(), conversation.getCustomerPhone(), "HUMAN", message.trim());
 
         conversation.setLastMessage(message.trim());
         conversation.setLastMessageRole("HUMAN");
+        conversation.setLastMessageId(messageId);
         conversation.setLastActivity(Instant.now());
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
@@ -134,9 +140,10 @@ public class ConversationService {
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseThrow(() -> new IllegalArgumentException("Conversation not found for AI reply."));
 
-        appendHistory(conversation.getSellerId(), phone, "AI", agentReply);
+        String messageId = appendHistory(conversation.getSellerId(), phone, "AI", agentReply);
         conversation.setLastMessage(agentReply);
         conversation.setLastMessageRole("AI");
+        conversation.setLastMessageId(messageId);
         conversation.setLastActivity(Instant.now());
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
@@ -150,6 +157,7 @@ public class ConversationService {
         }
 
         String phone = normalizePhone(customerPhone);
+        String trimmedReply = merchantReply.trim();
         Instant now = Instant.now();
         Conversation conversation = conversationRepository
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
@@ -163,12 +171,18 @@ public class ConversationService {
                     return created;
                 });
 
-        appendHistory(conversation.getSellerId(), phone, "HUMAN", merchantReply.trim());
-        conversation.setLastMessage(merchantReply.trim());
+        if (isSameLastMessage(conversation, "HUMAN", trimmedReply)) {
+            log.debug("Skipping duplicate merchant reply sellerId={} phone={}", sellerId, phone);
+            return ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
+        }
+
+        String messageId = appendHistory(conversation.getSellerId(), phone, "HUMAN", trimmedReply);
+        conversation.setLastMessage(trimmedReply);
         conversation.setLastMessageRole("HUMAN");
+        conversation.setLastMessageId(messageId);
         conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
         conversation.setLastActivity(now);
-        Conversation saved = conversationRepository.save(conversation);
+        Conversation saved = persistConversation(conversation);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
     }
@@ -222,7 +236,7 @@ public class ConversationService {
             conversation.setCustomerName(truncate(name.trim(), 100));
         }
 
-        Conversation saved = conversationRepository.save(conversation);
+        Conversation saved = persistConversation(conversation);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
     }
@@ -241,14 +255,15 @@ public class ConversationService {
             throw new IllegalArgumentException("Customer phone is required.");
         }
 
+        String phone = normalizePhone(customerPhone);
         String normalizedStatus = MessageClassifier.normalizeStatus(status);
         Instant now = Instant.now();
         Conversation conversation = conversationRepository
-                .findBySellerIdAndCustomerPhone(sellerId, customerPhone.trim())
+                .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseGet(() -> {
                     Conversation created = new Conversation();
                     created.setSellerId(sellerId);
-                    created.setCustomerPhone(customerPhone.trim());
+                    created.setCustomerPhone(phone);
                     created.setPriorityScore(0);
                     created.setStatus(MessageClassifier.AI_HANDLING);
                     return created;
@@ -265,7 +280,8 @@ public class ConversationService {
         }
 
         if (StringUtils.hasText(lastMessage) && StringUtils.hasText(lastMessageRole)) {
-            appendHistory(conversation.getSellerId(), customerPhone.trim(), lastMessageRole.trim().toUpperCase(), lastMessage.trim());
+            String messageId = appendHistory(conversation.getSellerId(), phone, lastMessageRole.trim().toUpperCase(), lastMessage.trim());
+            conversation.setLastMessageId(messageId);
         }
 
         if (!MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
@@ -274,7 +290,7 @@ public class ConversationService {
         conversation.setPriorityScore(Math.max(0, safePriority(conversation.getPriorityScore()) + priorityDelta));
         conversation.setLastActivity(now);
 
-        Conversation saved = conversationRepository.save(conversation);
+        Conversation saved = persistConversation(conversation);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
     }
@@ -330,7 +346,11 @@ public class ConversationService {
         List<ConversationDTOs.ChatMessage> messages = new ArrayList<>();
         if (rawEntries != null) {
             for (String rawEntry : rawEntries) {
-                toChatMessage(rawEntry).ifPresent(messages::add);
+                toChatMessage(rawEntry).ifPresent(message -> {
+                    if (!isRecentDuplicate(messages, message)) {
+                        messages.add(message);
+                    }
+                });
             }
         }
 
@@ -349,18 +369,21 @@ public class ConversationService {
             if (!StringUtils.hasText(content)) {
                 return java.util.Optional.empty();
             }
+            String id = node.path("id").asText(null);
             String role = normalizeRole(node.path("role").asText(""));
             Instant createdAt = parseInstant(node.path("createdAt").asText(null));
-            return java.util.Optional.of(new ConversationDTOs.ChatMessage(role, content, createdAt));
+            return java.util.Optional.of(new ConversationDTOs.ChatMessage(StringUtils.hasText(id) ? id : null, role, content, createdAt));
         } catch (Exception exception) {
-            return java.util.Optional.of(new ConversationDTOs.ChatMessage("AI", rawEntry, null));
+            return java.util.Optional.of(new ConversationDTOs.ChatMessage(null, "AI", rawEntry, null));
         }
     }
 
-    private void appendHistory(UUID sellerId, String customerPhone, String role, String content) {
+    private String appendHistory(UUID sellerId, String customerPhone, String role, String content) {
+        String messageId = UUID.randomUUID().toString();
         try {
             String historyKey = historyKey(sellerId, customerPhone);
             String payload = objectMapper.writeValueAsString(Map.of(
+                    "id", messageId,
                     "role", role,
                     "content", content,
                     "createdAt", Instant.now().toString()
@@ -371,6 +394,39 @@ public class ConversationService {
             log.warn("Could not append conversation history sellerId={} phone={} error={}",
                     sellerId, customerPhone, exception.getMessage());
         }
+        return messageId;
+    }
+
+    private static boolean isSameLastMessage(Conversation conversation, String role, String content) {
+        return StringUtils.hasText(content)
+                && StringUtils.hasText(conversation.getLastMessage())
+                && StringUtils.hasText(conversation.getLastMessageRole())
+                && role.equalsIgnoreCase(conversation.getLastMessageRole().trim())
+                && content.trim().equals(conversation.getLastMessage().trim());
+    }
+
+    private static boolean isRecentDuplicate(
+            List<ConversationDTOs.ChatMessage> messages,
+            ConversationDTOs.ChatMessage candidate
+    ) {
+        String role = candidate.role();
+        String content = normalizeMessageContent(candidate.content());
+        if (!StringUtils.hasText(role) || !StringUtils.hasText(content)) {
+            return false;
+        }
+
+        int start = Math.max(0, messages.size() - 5);
+        for (int i = start; i < messages.size(); i++) {
+            ConversationDTOs.ChatMessage message = messages.get(i);
+            if (role.equals(message.role()) && content.equals(normalizeMessageContent(message.content()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeMessageContent(String content) {
+        return content == null ? "" : content.strip().replaceAll("\\s+", " ");
     }
 
     private void publish(Conversation conversation) {
@@ -464,11 +520,123 @@ public class ConversationService {
     }
 
     private static String normalizePhone(String rawPhone) {
-        String digits = rawPhone.replaceAll("[^0-9]", "");
-        if (digits.startsWith("0") && digits.length() >= 9) {
-            digits = "212" + digits.substring(1);
+        return PhoneNormalizer.normalizeMoroccan(rawPhone);
+    }
+
+    private static final String SELLER_PHONE_UNIQUE_CONSTRAINT = "uq_conversations_seller_customer_phone";
+
+    /**
+     * Persists a conversation and, on concurrent insert for the same seller + phone,
+     * loads the existing row and applies the pending state (UPDATE instead of duplicate INSERT).
+     */
+    private Conversation persistConversation(Conversation conversation) {
+        try {
+            return conversationRepository.save(conversation);
+        } catch (DataIntegrityViolationException exception) {
+            if (!isSellerCustomerPhoneConflict(exception)) {
+                throw exception;
+            }
+            log.warn("Concurrent insert for sellerId={} phone={}, merging into existing conversation",
+                    conversation.getSellerId(), conversation.getCustomerPhone());
+            Conversation existing = conversationRepository
+                    .findBySellerIdAndCustomerPhone(conversation.getSellerId(), conversation.getCustomerPhone())
+                    .orElseThrow(() -> exception);
+            copyConversationState(conversation, existing);
+            return conversationRepository.save(existing);
         }
-        return digits;
+    }
+
+    private static boolean isSellerCustomerPhoneConflict(DataIntegrityViolationException exception) {
+        Throwable cause = exception.getMostSpecificCause();
+        if (cause instanceof ConstraintViolationException constraintViolation) {
+            String constraintName = constraintViolation.getConstraintName();
+            return constraintName != null && constraintName.contains(SELLER_PHONE_UNIQUE_CONSTRAINT);
+        }
+        String message = exception.getMessage();
+        return message != null && message.contains(SELLER_PHONE_UNIQUE_CONSTRAINT);
+    }
+
+    private static void copyConversationState(Conversation source, Conversation target) {
+        if (source.getCustomerName() != null) {
+            target.setCustomerName(source.getCustomerName());
+        }
+        if (source.getLastMessage() != null) {
+            target.setLastMessage(source.getLastMessage());
+        }
+        if (source.getLastMessageRole() != null) {
+            target.setLastMessageRole(source.getLastMessageRole());
+        }
+        if (source.getLastMessageId() != null) {
+            target.setLastMessageId(source.getLastMessageId());
+        }
+        if (source.getStatus() != null) {
+            target.setStatus(source.getStatus());
+        }
+        if (source.getPriorityScore() != null) {
+            target.setPriorityScore(source.getPriorityScore());
+        }
+        if (source.getLastActivity() != null) {
+            target.setLastActivity(source.getLastActivity());
+        }
+        if (source.getPreviousStatus() != null) {
+            target.setPreviousStatus(source.getPreviousStatus());
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ConversationDTOs.ConversationSummary> listCustomers(UUID sellerId, int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        PageRequest pageable = PageRequest.of(safePage, safeSize);
+        Page<Conversation> conversations = conversationRepository.findBySellerIdOrderByLastActivityDesc(sellerId, pageable);
+        return conversations.map(c -> ConversationDTOs.ConversationSummary.fromEntity(c, 0));
+    }
+
+    @Transactional(readOnly = true)
+    public ConversationDTOs.ConversationSummary getCustomer(UUID sellerId, UUID customerId) {
+        Conversation conversation = conversationRepository.findBySellerIdAndId(sellerId, customerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
+        return ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
+    }
+
+    @Transactional
+    public ConversationDTOs.ConversationSummary updateCustomer(UUID sellerId, UUID id, String name, String rawPhone) {
+        Conversation conversation = conversationRepository.findBySellerIdAndId(sellerId, id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
+
+        if (name != null) {
+            conversation.setCustomerName(StringUtils.hasText(name) ? truncate(name.trim(), 100) : null);
+        }
+
+        if (rawPhone != null) {
+            if (!StringUtils.hasText(rawPhone)) {
+                throw new IllegalArgumentException("Phone must not be empty.");
+            }
+            String phone = normalizePhone(rawPhone.trim());
+            if (phone.length() < 8 || phone.length() > 15) {
+                throw new IllegalArgumentException("Phone must be 8-15 digits after normalization.");
+            }
+            java.util.Optional<Conversation> existing = conversationRepository.findBySellerIdAndCustomerPhone(sellerId, phone);
+            if (existing.isPresent() && !existing.get().getId().equals(id)) {
+                throw new IllegalArgumentException("Phone number already in use by another customer.");
+            }
+            conversation.setCustomerPhone(phone);
+        }
+
+        conversation.setLastActivity(Instant.now());
+        Conversation saved = conversationRepository.save(conversation);
+        publish(saved);
+        return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
+    }
+
+    @Transactional
+    public void deleteCustomer(UUID sellerId, UUID id) {
+        Conversation conversation = conversationRepository.findBySellerIdAndId(sellerId, id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
+        conversationRepository.delete(conversation);
+
+        String key = historyKey(sellerId, conversation.getCustomerPhone());
+        redisTemplate.delete(key);
     }
 
     private static String truncate(String value, int maxLength) {

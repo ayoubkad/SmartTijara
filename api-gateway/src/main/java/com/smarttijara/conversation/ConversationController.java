@@ -5,9 +5,11 @@ import jakarta.validation.Valid;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -76,7 +78,7 @@ public class ConversationController {
 
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
         if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
-            throw new IllegalArgumentException("Authenticated seller is required.");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");
         }
         return authenticatedSeller.sellerId();
     }

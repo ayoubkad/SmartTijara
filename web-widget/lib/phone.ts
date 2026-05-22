@@ -3,6 +3,9 @@ export function normalizePhone(rawPhone: string) {
   if (digits.startsWith('0') && digits.length >= 9) {
     return `212${digits.slice(1)}`;
   }
+  if (digits.length === 9 && (digits.startsWith('6') || digits.startsWith('7'))) {
+    return `212${digits}`;
+  }
   return digits;
 }
 

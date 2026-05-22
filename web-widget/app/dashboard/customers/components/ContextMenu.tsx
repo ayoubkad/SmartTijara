@@ -8,9 +8,11 @@ interface ContextMenuProps {
   onArchive?: () => void;
   onCopyPhone?: () => void;
   onOpenWhatsApp?: () => void;
+  onEditCustomer?: () => void;
+  onDeleteCustomer?: () => void;
 }
 
-export function ContextMenu({ onAddTag, onAddNote, onMute, onArchive, onCopyPhone, onOpenWhatsApp }: ContextMenuProps) {
+export function ContextMenu({ onAddTag, onAddNote, onMute, onArchive, onCopyPhone, onOpenWhatsApp, onEditCustomer, onDeleteCustomer }: ContextMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -54,6 +56,15 @@ export function ContextMenu({ onAddTag, onAddNote, onMute, onArchive, onCopyPhon
           aria-labelledby="menu-button"
         >
           <div className="py-1" role="none">
+            {onEditCustomer && (
+              <button
+                onClick={(e) => handleAction(e, onEditCustomer)}
+                className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                role="menuitem"
+              >
+                Edit Customer
+              </button>
+            )}
             <button
               onClick={(e) => handleAction(e, onAddTag)}
               className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
@@ -95,11 +106,20 @@ export function ContextMenu({ onAddTag, onAddNote, onMute, onArchive, onCopyPhon
             </button>
             <button
               onClick={(e) => handleAction(e, onArchive)}
-              className="block w-full text-left px-4 py-2 text-sm text-rose-600 hover:bg-rose-50 font-medium"
+              className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
               role="menuitem"
             >
               Archive
             </button>
+            {onDeleteCustomer && (
+              <button
+                onClick={(e) => handleAction(e, onDeleteCustomer)}
+                className="block w-full text-left px-4 py-2 text-sm text-rose-600 hover:bg-rose-50 font-medium"
+                role="menuitem"
+              >
+                Delete Customer
+              </button>
+            )}
           </div>
         </div>
       )}

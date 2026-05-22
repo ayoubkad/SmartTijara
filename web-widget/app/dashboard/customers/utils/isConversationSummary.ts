@@ -8,20 +8,56 @@ const STATUSES = new Set([
   'RESOLVED',
 ]);
 
+function coerceId(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return null;
+}
+
+function coerceLastActivity(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  return null;
+}
+
 export function isConversationSummary(value: unknown): value is ConversationSummary {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
   const v = value as Record<string, unknown>;
+  const id = coerceId(v.id);
+  const lastActivity = coerceLastActivity(v.lastActivity);
+  const priorityScore = v.priorityScore;
+  const unreadCount = v.unreadCount;
+
   return (
-    typeof v.id === 'string' &&
+    id !== null &&
     typeof v.customerPhone === 'string' &&
-    (v.customerName === null || typeof v.customerName === 'string') &&
-    (v.lastMessage === null || typeof v.lastMessage === 'string') &&
+    (v.customerName === null || v.customerName === undefined || typeof v.customerName === 'string') &&
+    (v.lastMessage === null || v.lastMessage === undefined || typeof v.lastMessage === 'string') &&
+    (v.lastMessageRole === null || v.lastMessageRole === undefined || typeof v.lastMessageRole === 'string') &&
     typeof v.status === 'string' &&
     STATUSES.has(v.status) &&
-    typeof v.priorityScore === 'number' &&
-    typeof v.unreadCount === 'number' &&
-    typeof v.lastActivity === 'string'
+    (priorityScore === null || priorityScore === undefined || typeof priorityScore === 'number') &&
+    (unreadCount === null || unreadCount === undefined || typeof unreadCount === 'number') &&
+    lastActivity !== null
   );
+}
+
+export function normalizeConversationSummary(value: ConversationSummary): ConversationSummary {
+  return {
+    ...value,
+    id: coerceId(value.id) ?? String(value.id),
+    lastActivity: coerceLastActivity(value.lastActivity) ?? value.lastActivity,
+    priorityScore: value.priorityScore ?? 0,
+    unreadCount: value.unreadCount ?? 0,
+  };
 }

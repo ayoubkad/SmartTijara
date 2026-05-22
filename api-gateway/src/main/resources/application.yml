@@ -120,6 +120,9 @@ smarttijara:
         - X-Tenant-ID
         - X-Seller-ID
         - X-Request-ID
+        - Cache-Control
+        - Pragma
+        - Last-Event-ID
       exposed-headers:
         - X-Request-ID
       max-age: 1h

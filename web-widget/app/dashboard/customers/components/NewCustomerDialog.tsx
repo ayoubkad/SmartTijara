@@ -9,7 +9,7 @@ export function NewCustomerDialog({
   onSubmit,
 }: {
   onClose: () => void;
-  onSubmit: (payload: { name: string; phone: string }) => Promise<void>;
+  onSubmit: (payload: { name?: string | null; phone: string }) => Promise<void>;
 }) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -20,8 +20,8 @@ export function NewCustomerDialog({
     event.preventDefault();
     const trimmedName = name.trim();
     const trimmedPhone = phone.trim();
-    if (!trimmedName || !trimmedPhone) {
-      setFormError('Name and phone are required.');
+    if (!trimmedPhone) {
+      setFormError('Phone is required.');
       return;
     }
     const normalizedPhone = normalizePhone(trimmedPhone);
@@ -32,7 +32,7 @@ export function NewCustomerDialog({
     try {
       setIsSubmitting(true);
       setFormError(null);
-      await onSubmit({ name: trimmedName, phone: normalizedPhone });
+      await onSubmit({ name: trimmedName || null, phone: normalizedPhone });
     } catch {
       setFormError('Could not create the customer. Please try again.');
     } finally {

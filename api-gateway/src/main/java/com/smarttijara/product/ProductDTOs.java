@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public final class ProductDTOs {
@@ -58,5 +59,5 @@ public final class ProductDTOs {
         }
     }
     
-    public record BulkImportResponse(int importedCount) {}
+    public record BulkImportResponse(int importedCount, List<String> importErrors) {}
 }
