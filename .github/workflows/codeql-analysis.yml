@@ -1,7 +1,6 @@
 name: "CodeQL Analysis"
 
 on:
-  # Exécution sur les événements à fort signal, alignés sur la CI principale.
   push:
     branches: [main]
   pull_request:
@@ -16,8 +15,6 @@ jobs:
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
 
-    # Stratégie de matrice parallèle : une machine virtuelle dédiée par langage.
-    # L'ordre d'exécution est strictement séquentiel au sein de chaque job.
     strategy:
       fail-fast: false
       matrix:
@@ -30,9 +27,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # ─── CONFIGURATION DES RUNTIMES ─────────────────────────────────────────
-
-      # Configuration Java (API Gateway)
       - name: Setup JDK 21
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@v4
@@ -41,7 +35,6 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # Configuration Node.js (Next.js TypeScript Widget)
       - name: Setup Node.js 22
         if: matrix.language == 'javascript-typescript'
         uses: actions/setup-node@v4
@@ -50,7 +43,6 @@ jobs:
           cache: npm
           cache-dependency-path: web-widget/package-lock.json
 
-      # Configuration Python (FastAPI AI Service)
       - name: Setup Python 3.12
         if: matrix.language == 'python'
         uses: actions/setup-python@v5
@@ -59,18 +51,12 @@ jobs:
           cache: 'pip'
           cache-dependency-path: ai-service/requirements.txt
 
-      # ─── INITIALISATION DE CODEQL ───────────────────────────────────────────
-
-      # Génération dynamique du fichier de configuration pour filtrer le bruit
-      # et appliquer la suite de sécurité étendue via la syntaxe de packs officielle.
       - name: Generate CodeQL config
         shell: bash
         run: |
           cat << 'EOF' > ./codeql-config.yml
           name: SmartTijara CodeQL configuration
           disable-default-queries: false
-          packs:
-            - codeql/security-extended
           paths-ignore:
             - '**/test/**'
             - '**/migration/**'
@@ -81,12 +67,11 @@ jobs:
         uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
+          # ✅ security-extended est résolu nativement par l'action
+          # — ne pas utiliser le bloc packs: du config file
+          queries: security-extended
           config-file: ./codeql-config.yml
 
-      # ─── COMPILATION / INSTALLATION DES DÉPENDANCES ────────────────────────
-
-      # La compilation Maven doit impérativement avoir lieu APRÈS l'init CodeQL
-      # pour que le compilateur Java soit intercepté par le moteur d'analyse.
       - name: Build api-gateway
         if: matrix.language == 'java-kotlin'
         run: mvn -B clean compile -f api-gateway/pom.xml -DskipTests
@@ -98,8 +83,6 @@ jobs:
       - name: Install ai-service dependencies
         if: matrix.language == 'python'
         run: pip install -r ai-service/requirements.txt
-
-      # ─── EXECUTION DE L'ANALYSE ─────────────────────────────────────────────
 
       - name: Analyze with CodeQL
         uses: github/codeql-action/analyze@v3
