@@ -84,7 +84,7 @@ function normalizeMessageContent(value: string | null | undefined): string {
 }
 
 export default function CustomersPage() {
-  const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('REQUIRES_ATTENTION');
+  const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('ALL');
   const activeStatusRef = useRef(activeStatus);
 
   useEffect(() => {

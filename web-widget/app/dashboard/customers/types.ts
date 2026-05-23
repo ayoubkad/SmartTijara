@@ -6,11 +6,11 @@ export const TABS: Array<{
   badgeClass: string;
   countKey: keyof ConversationCounts;
 }> = [
+  { value: 'ALL', label: 'All', badgeClass: 'bg-slate-400', countKey: 'all' },
   { value: 'REQUIRES_ATTENTION', label: 'Requires Attention', badgeClass: 'bg-red-500', countKey: 'requiresAttention' },
   { value: 'HOT_LEAD', label: 'Hot Leads', badgeClass: 'bg-amber-500', countKey: 'hotLead' },
   { value: 'AI_HANDLING', label: 'AI Handling', badgeClass: 'bg-violet-500', countKey: 'aiHandling' },
   { value: 'HUMAN_TAKEN', label: 'Human Taken', badgeClass: 'bg-blue-500', countKey: 'humanTaken' },
-  { value: 'ALL', label: 'All', badgeClass: 'bg-slate-400', countKey: 'all' },
 ];
 
 export const STATUS_META: Record<ConversationStatus, { label: string; className: string; dotClass: string }> = {
