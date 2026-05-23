@@ -1,9 +1,7 @@
-name: CodeQL Analysis
+name: "CodeQL Analysis"
 
 on:
-  # Run CodeQL on the same high-signal events as CI.
-  # No trigger-level path ignores are used so security scanning still sees
-  # repository-wide changes that can affect analysis behavior.
+  # Exécution sur les événements à fort signal, alignés sur la CI principale.
   push:
     branches: [main]
   pull_request:
@@ -18,9 +16,8 @@ jobs:
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
 
-    # One matrix job per CodeQL language family. The three jobs run in parallel,
-    # while each job keeps the required sequence:
-    # Checkout -> Runtime setup -> Inline config -> CodeQL init -> Install/build -> Analyze.
+    # Stratégie de matrice parallèle : une machine virtuelle dédiée par langage.
+    # L'ordre d'exécution est strictement séquentiel au sein de chaque job.
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +30,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Language Runtime Setup: Java API Gateway.
+      # ─── CONFIGURATION DES RUNTIMES ─────────────────────────────────────────
+
+      # Configuration Java (API Gateway)
       - name: Setup JDK 21
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@v4
@@ -42,7 +41,7 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # Language Runtime Setup: Next.js TypeScript widget.
+      # Configuration Node.js (Next.js TypeScript Widget)
       - name: Setup Node.js 22
         if: matrix.language == 'javascript-typescript'
         uses: actions/setup-node@v4
@@ -51,25 +50,27 @@ jobs:
           cache: npm
           cache-dependency-path: web-widget/package-lock.json
 
-      # Language Runtime Setup: FastAPI AI service.
-      # setup-python supports pip caching with cache: 'pip'; do not add
-      # cache-dependency-path here.
+      # Configuration Python (FastAPI AI Service)
       - name: Setup Python 3.12
         if: matrix.language == 'python'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: 'pip'
+          cache-dependency-path: ai-service/requirements.txt
 
-      # Generate the CodeQL config inline so every matrix job uses the same
-      # security-extended query suite and ignores high-noise generated/test paths.
+      # ─── INITIALISATION DE CODEQL ───────────────────────────────────────────
+
+      # Génération dynamique du fichier de configuration pour filtrer le bruit
+      # et appliquer la suite de sécurité étendue via la syntaxe de packs officielle.
       - name: Generate CodeQL config
         shell: bash
         run: |
           cat << 'EOF' > ./codeql-config.yml
           name: SmartTijara CodeQL configuration
-          queries:
-            - uses: security-extended
+          disable-default-queries: false
+          packs:
+            - codeql/security-extended
           paths-ignore:
             - '**/test/**'
             - '**/migration/**'
@@ -82,11 +83,13 @@ jobs:
           languages: ${{ matrix.language }}
           config-file: ./codeql-config.yml
 
-      # Dependency Install / Manual Build: Maven compile is intentionally after
-      # CodeQL init so CodeQL can intercept Java/Kotlin compilation.
+      # ─── COMPILATION / INSTALLATION DES DÉPENDANCES ────────────────────────
+
+      # La compilation Maven doit impérativement avoir lieu APRÈS l'init CodeQL
+      # pour que le compilateur Java soit intercepté par le moteur d'analyse.
       - name: Build api-gateway
         if: matrix.language == 'java-kotlin'
-        run: mvn clean compile -f api-gateway/pom.xml -DskipTests
+        run: mvn -B clean compile -f api-gateway/pom.xml -DskipTests
 
       - name: Install web-widget dependencies
         if: matrix.language == 'javascript-typescript'
@@ -96,7 +99,9 @@ jobs:
         if: matrix.language == 'python'
         run: pip install -r ai-service/requirements.txt
 
+      # ─── EXECUTION DE L'ANALYSE ─────────────────────────────────────────────
+
       - name: Analyze with CodeQL
         uses: github/codeql-action/analyze@v3
         with:
-          category: '/language:${{ matrix.language }}'
+          category: 'language:${{ matrix.language }}'
