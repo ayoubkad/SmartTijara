@@ -1,5 +1,8 @@
 package com.smarttijara.conversation;
 
+import static com.smarttijara.conversation.ConversationStreamConstants.PUB_CHANNEL_PREFIX;
+import static com.smarttijara.conversation.ConversationStreamConstants.STREAM_KEY_PREFIX;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.webhook.EvolutionApiService;
@@ -20,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.hibernate.exception.ConstraintViolationException;
@@ -446,6 +450,8 @@ public class ConversationService {
     }
 
     private void doPublish(Conversation conversation) {
+        String streamKey = STREAM_KEY_PREFIX + conversation.getSellerId();
+        RecordId recordId;
         try {
             ConversationDTOs.ConversationSummary summary = ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
             String summaryJson = objectMapper.writeValueAsString(summary);
@@ -454,9 +460,31 @@ public class ConversationService {
             event.put("data", summaryJson);
             event.put("type", "conversation.updated");
             event.put("payload", summaryJson);
-            redisTemplate.opsForStream().add(ConversationSseBroker.streamKey(conversation.getSellerId()), event);
+            recordId = redisTemplate.opsForStream().add(streamKey, event);
+            try {
+                redisTemplate.opsForStream().trim(streamKey, 1_000L, true);
+            } catch (Exception exception) {
+                log.warn("Could not trim inbox stream conversationId={} streamKey={} error={}",
+                        conversation.getId(), streamKey, exception.getMessage());
+            }
+            String id = recordId != null ? recordId.getValue() : "";
+            if (recordId == null) {
+                log.warn("Redis Stream returned null RecordId for conversationId={} streamKey={}",
+                        conversation.getId(), streamKey);
+                return;
+            }
             log.info("Successfully published conversationId={} (status={}, lastMessageRole={}) to inbox stream",
                     conversation.getId(), conversation.getStatus(), conversation.getLastMessageRole());
+
+            Map<String, String> pubSubEvent = new HashMap<>(event);
+            pubSubEvent.put("id", id);
+            try {
+                redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + conversation.getSellerId(),
+                        objectMapper.writeValueAsString(pubSubEvent));
+            } catch (Exception exception) {
+                log.warn("Could not publish inbox Pub/Sub event conversationId={} error={}",
+                        conversation.getId(), exception.getMessage());
+            }
         } catch (Exception exception) {
             log.error("Could not publish inbox stream event conversationId={} error={}",
                     conversation.getId(), exception.getMessage(), exception);
