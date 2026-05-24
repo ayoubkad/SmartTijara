@@ -72,7 +72,7 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
                 log.info(
                         "logged_at={} request_id={} seller_id={} method={} path={} status={} response_time_ms={} remote_addr={}",
                         Instant.now(clock),
-                        requestId,
+                        LogSanitizer.sanitize(requestId),
                         resolveSellerId(),
                         LogSanitizer.sanitize(request.getMethod()),
                         LogSanitizer.sanitize(request.getRequestURI()),
