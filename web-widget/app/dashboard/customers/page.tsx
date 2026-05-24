@@ -176,11 +176,11 @@ export default function CustomersPage() {
     setPage(0);
     setHasMore(false);
     setSearchQuery('');
-    loadConversations(0);
+    void loadConversations(0);
   }, [activeStatus, loadConversations]);
 
   useEffect(() => {
-    loadCounts();
+    void loadCounts();
   }, [loadCounts, activeStatus]);
 
   useEffect(() => {
@@ -237,7 +237,7 @@ export default function CustomersPage() {
       }
     }
 
-    loadDetail();
+    void loadDetail();
     return () => {
       cancelled = true;
     };
@@ -311,14 +311,14 @@ export default function CustomersPage() {
         messages: [...cleanedMessages, newOfficialMsg],
       };
     });
-    loadCounts();
+    void loadCounts();
   }, [loadCounts]));
 
   const loadNextPage = useCallback(() => {
     if (!hasMore || isLoadingList) {
       return;
     }
-    loadConversations(page + 1);
+    void loadConversations(page + 1);
   }, [hasMore, isLoadingList, loadConversations, page]);
 
   const loadOlderMessages = useCallback(async () => {
@@ -346,7 +346,7 @@ export default function CustomersPage() {
 
   const handleMessagesScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     if (event.currentTarget.scrollTop < 48) {
-      loadOlderMessages();
+      void loadOlderMessages();
     }
   }, [loadOlderMessages]);
 
@@ -376,7 +376,7 @@ export default function CustomersPage() {
     setConversations((current) => mergeConversation(current, summary, activeStatus));
     setSelectedId(summary.id);
     setIsNewCustomerOpen(false);
-    loadCounts();
+    await loadCounts();
   };
 
   const handleUpdateCustomer = async (payload: { name?: string | null; phone: string }) => {
@@ -388,7 +388,7 @@ export default function CustomersPage() {
         setDetail((current) => current ? { ...current, summary } : null);
       }
       setIsEditCustomerOpen(false);
-      loadCounts();
+      await loadCounts();
     } catch (e) {
       throw e;
     }
@@ -409,7 +409,7 @@ export default function CustomersPage() {
         setDetail(null);
       }
       setIsDeleteConfirmOpen(false);
-      loadCounts();
+      await loadCounts();
     } catch (e) {
       throw e;
     }
@@ -568,7 +568,7 @@ export default function CustomersPage() {
               </div>
               <div className="ml-auto flex items-center gap-2 sm:ml-2">
                 <button
-                    onClick={() => loadConversations(0)}
+                    onClick={() => void loadConversations(0)}
                     className="btn-premium px-3 py-2"
                     title="Refresh conversations"
                     aria-label="Refresh conversations"

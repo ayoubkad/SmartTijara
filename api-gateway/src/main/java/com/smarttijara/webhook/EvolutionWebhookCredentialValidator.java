@@ -75,33 +75,35 @@ public class EvolutionWebhookCredentialValidator {
     }
 
     private String resolveApiKey(EvolutionWebhookPayload payload, HttpServletRequest request) {
-        String fromPayload = payload != null ? payload.apiKey() : null;
-        if (StringUtils.hasText(fromPayload)) {
-            return fromPayload.strip();
+        String fromPayload = stripIfHasText(payload != null ? payload.apiKey() : null);
+        if (fromPayload != null) {
+            return fromPayload;
         }
-        String fromApiKeyHeader = request.getHeader("apikey");
-        if (StringUtils.hasText(fromApiKeyHeader)) {
-            return fromApiKeyHeader.strip();
+        String fromApiKeyHeader = stripIfHasText(request.getHeader("apikey"));
+        if (fromApiKeyHeader != null) {
+            return fromApiKeyHeader;
         }
-        String fromGenericHeader = request.getHeader("x-api-key");
-        if (StringUtils.hasText(fromGenericHeader)) {
-            return fromGenericHeader.strip();
+        String fromGenericHeader = stripIfHasText(request.getHeader("x-api-key"));
+        if (fromGenericHeader != null) {
+            return fromGenericHeader;
         }
         return null;
     }
 
     private boolean matchesApiKey(String supplied) {
-        if (!StringUtils.hasText(supplied)) {
+        String normalized = stripIfHasText(supplied);
+        if (normalized == null) {
             return false;
         }
-        return constantTimeEquals(normalizedApiKey, supplied.strip());
+        return constantTimeEquals(normalizedApiKey, normalized);
     }
 
     private boolean matchesWebhookSecret(String raw) {
-        if (!StringUtils.hasText(raw)) {
+        String normalized = stripIfHasText(raw);
+        if (normalized == null) {
             return false;
         }
-        return constantTimeEquals(normalizedWebhookSecret, raw.strip());
+        return constantTimeEquals(normalizedWebhookSecret, normalized);
     }
 
     private boolean validateEvolutionBearerCredential(String authorization) {
@@ -129,5 +131,9 @@ public class EvolutionWebhookCredentialValidator {
                 expected.getBytes(StandardCharsets.UTF_8),
                 actual.getBytes(StandardCharsets.UTF_8)
         );
+    }
+
+    private static String stripIfHasText(String value) {
+        return StringUtils.hasText(value) ? value.strip() : null;
     }
 }

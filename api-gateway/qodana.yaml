@@ -1,15 +1,19 @@
 # Qodana configuration for the Spring Boot API Gateway.
 version: "1.0"
-# baseline: qodana.sarif.json
 
 profile:
   name: qodana.starter
 
 projectJDK: "21"
 
+rootJavaProjects:
+  - "./pom.xml"
+
 exclude:
   - name: All
     paths:
+      - .qodana-baseline-gen
+      - qodana-results-baseline
       - target
       - .m2
       - src/test

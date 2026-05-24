@@ -126,7 +126,7 @@ public class ProductService {
             throw new IllegalArgumentException("File is empty.");
         }
 
-        int importedCount = 0;
+        int importedCount;
         List<String> importErrors = new ArrayList<>();
 
         try (BufferedReader fileReader = new BufferedReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8));

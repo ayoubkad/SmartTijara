@@ -118,14 +118,9 @@ public class AuthService {
         Seller seller = sellerRepository.findById(sellerId)
                 .orElseThrow(() -> new RuntimeException("Seller not found"));
 
-        // Security: Verify current password for critical changes
-        if (StringUtils.hasText(request.currentPassword())) {
-            if (!passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
-                throw new InvalidLoginPasswordException(); // Reusing existing exception
-            }
-        } else if (StringUtils.hasText(request.personalPhone()) && !request.personalPhone().equals(seller.getPersonalPhone())) {
-            // For now, if they change the phone, we could force the password. 
-            // Optional: throw new RuntimeException("Password required to change notification phone.");
+        if (StringUtils.hasText(request.currentPassword())
+                && !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+            throw new InvalidLoginPasswordException();
         }
 
         seller.setName(request.name().trim());

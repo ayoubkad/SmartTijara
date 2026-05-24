@@ -9,6 +9,10 @@ DS_Store# =========================
 *.swp
 .vscode/
 .qodana/
+**/.qodana-baseline-gen/
+**/qodana-results*/
+**/qodana.sarif.json
+cache/
 
 # =========================
 # 2. Environment Variables & Secrets

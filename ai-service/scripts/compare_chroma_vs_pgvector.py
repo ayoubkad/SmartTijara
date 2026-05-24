@@ -27,7 +27,7 @@ log = logging.getLogger("compare")
 
 
 async def _sample_sellers(limit: int):
-    await postgres_db._ensure_pool()
+    await postgres_db.ensure_pool()
     if postgres_db.pool is None:
         raise RuntimeError("Postgres pool unavailable")
     async with postgres_db.pool.acquire() as conn:

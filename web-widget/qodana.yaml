@@ -1,6 +1,5 @@
 # Qodana configuration for the Next.js frontend.
 version: "1.0"
-baseline: qodana.sarif.json
 
 profile:
   name: qodana.starter
@@ -8,6 +7,9 @@ profile:
 exclude:
   - name: All
     paths:
+      - qodana-results-baseline
       - node_modules
       - .next
+      - qodana.sarif.json
+      - tsconfig.tsbuildinfo
       - src/test

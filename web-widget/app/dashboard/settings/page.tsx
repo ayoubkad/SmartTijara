@@ -38,7 +38,7 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    fetchProfile();
+    void fetchProfile();
   }, []);
 
   async function fetchProfile() {

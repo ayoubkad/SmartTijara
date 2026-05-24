@@ -100,7 +100,7 @@ function reducer(state: State, action: Action): State {
 export default function WhatsAppOnboardingPage() {
   const router = useRouter();
   const [state, dispatch] = useReducer(reducer, initialState);
-  const { status, qrCode, detail, isLoading, isRetrying, pollInterval } = state;
+  const { status, qrCode, detail, isRetrying, pollInterval } = state;
 
   const pollingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -5,7 +5,7 @@ import os
 import traceback
 import base64
 import httpx
-from typing import List, Dict, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import redis.asyncio as aioredis
 
@@ -308,7 +308,7 @@ class ChatWorker:
             self,
             seller_id: str,
             sender_phone: str,
-            customer_name: str | None,
+            customer_name: Optional[str],
             last_message: str,
             status: str,
             delta: int,
@@ -326,7 +326,8 @@ class ChatWorker:
         async with httpx.AsyncClient() as client:
             response = await client.put(upsert_url, json=payload, timeout=10.0)
             response.raise_for_status()
-            return response.json()
+            data = response.json()
+        return data
 
     @staticmethod
     def _last_message_for(message_type: str, message_text: str) -> str:

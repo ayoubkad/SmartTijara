@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import api from '@/lib/api';
 import { 
   Plus, 
@@ -23,7 +22,6 @@ import {
   DollarSign
 } from 'lucide-react';
 import { AxiosError } from 'axios';
-import Link from 'next/link';
 import Image from 'next/image';
 
 interface Product {
@@ -41,7 +39,6 @@ interface PageResponse<T> {
 }
 
 export default function ProductsPage() {
-  const router = useRouter();
   const [products, setProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -241,7 +238,7 @@ export default function ProductsPage() {
   };
 
   useEffect(() => {
-    fetchProducts();
+    void fetchProducts();
   }, [fetchProducts]);
 
   if (isLoading && products.length === 0) {

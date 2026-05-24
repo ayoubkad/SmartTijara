@@ -1,6 +1,5 @@
 # Qodana configuration for the FastAPI AI service.
 version: "1.0"
-baseline: qodana.sarif.json
 
 profile:
   name: qodana.starter
@@ -8,10 +7,12 @@ profile:
 exclude:
   - name: All
     paths:
+      - .qodana-baseline-gen
       - venv
       - .venv
       - __pycache__
       - .pytest_cache
+      - qodana.sarif.json
       - test_ai.py
       - test_chat_worker.py
       - conftest.py

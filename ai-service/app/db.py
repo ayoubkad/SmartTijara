@@ -159,6 +159,9 @@ class PostgresDB:
                     except Exception as e:
                         log.error("Failed to create Postgres pool: %s", sanitize_log_value(e))
 
+    async def ensure_pool(self):
+        await self._ensure_pool()
+
     @staticmethod
     async def _register_codecs(conn):
         try:
@@ -210,8 +213,11 @@ class PgVectorStore:
     def __init__(self, postgres: PostgresDB):
         self._postgres = postgres
 
-    async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any], embedding: Optional[List[float]] = None):
-        await self._postgres._ensure_pool()
+    async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any], embedding: Optional[list] = None):
+        if metadata:
+            log.debug("pgvector metadata received product_id=%s keys=%s",
+                      sanitize_log_value(product_id), sorted(metadata.keys()))
+        await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             raise RuntimeError("Postgres pool unavailable for pgvector upsert")
 
@@ -256,10 +262,10 @@ class PgVectorStore:
             )
 
     async def upsert_products_batch(self, items: List[Tuple[str, str, str, Dict[str, Any]]],
-                                   embeddings: Optional[List[List[float]]] = None):
+                                   embeddings: Optional[list] = None):
         if not items:
             return
-        await self._postgres._ensure_pool()
+        await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             raise RuntimeError("Postgres pool unavailable for pgvector batch upsert")
 
@@ -314,17 +320,18 @@ class PgVectorStore:
                  len(items), len(to_embed_idx), len(items) - len(to_embed_idx))
 
     async def delete_product(self, seller_id: str, product_id: str):
-        await self._postgres._ensure_pool()
+        await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             return
         async with self._postgres.pool.acquire() as conn:
             await conn.execute(
-                "DELETE FROM product_embeddings WHERE product_id = $1::uuid",
+                "DELETE FROM product_embeddings WHERE seller_id = $1::uuid AND product_id = $2::uuid",
+                seller_id,
                 product_id,
             )
 
     async def semantic_search(self, query: str, seller_id: str) -> List[str]:
-        await self._postgres._ensure_pool()
+        await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             return []
 
@@ -348,7 +355,7 @@ class PgVectorStore:
         Performs Hybrid Search combining Vector Search and Full-Text Search (FTS)
         using the Reciprocal Rank Fusion (RRF) algorithm.
         """
-        await self._postgres._ensure_pool()
+        await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             return []
 

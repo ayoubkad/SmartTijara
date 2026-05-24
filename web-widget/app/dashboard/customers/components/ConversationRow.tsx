@@ -1,5 +1,5 @@
 import React from 'react';
-import { Phone, Zap } from 'lucide-react';
+import { Zap } from 'lucide-react';
 import { ConversationSummary } from '@/lib/api';
 import { STATUS_META } from '../types';
 import { RelativeTime } from './RelativeTime';

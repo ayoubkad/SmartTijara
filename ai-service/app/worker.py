@@ -6,7 +6,7 @@ import traceback
 from typing import List, Dict, Any, Tuple
 
 import redis.asyncio as aioredis
-from app.db import vector_db, encode_passages_batch, encode_passage
+from app.db import encode_passages_batch, vector_db
 
 log = logging.getLogger(__name__)
 

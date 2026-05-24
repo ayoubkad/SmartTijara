@@ -34,10 +34,10 @@ gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 GEMINI_MODEL = "gemini-2.5-flash"
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_app: FastAPI):
     log.info("Starting AI Service with Advanced RAG Orchestration...")
     # Initialize DB connection pool
-    await postgres_db._ensure_pool()
+    await postgres_db.ensure_pool()
     
     # ⚡ Start Redis Stream Ingestion Worker
     await ingestion_worker.setup()
@@ -244,6 +244,9 @@ def get_gateway_internal_base_url() -> str:
 
 async def call_gemini_with_retry(contents, config, max_retries=3):
     """Resilience wrapper to handle 429 Rate Limits, 503 Unavailable, and 5xx errors with a 20s deadline per call."""
+    if max_retries < 1:
+        raise ValueError("max_retries must be at least 1")
+
     for attempt in range(max_retries):
         try:
             # ⚡ BOMB 3 FIX: Add internal deadline (20s) per attempt
@@ -276,6 +279,8 @@ async def call_gemini_with_retry(contents, config, max_retries=3):
                 await asyncio.sleep(wait_time)
             else:
                 raise
+
+    raise HTTPException(status_code=503, detail="AI Service Unavailable")
 
 # ─────────────────────────────────────────────
 # 4. ADVANCED AI ENDPOINTS
@@ -344,7 +349,7 @@ async def download_media_from_evolution(seller_id: str, message_json: str) -> tu
         data = resp.json()
         raw_bytes = base64.b64decode(data["base64"])
         mimetype = data.get("mimetype") or "application/octet-stream"
-        return raw_bytes, mimetype
+    return raw_bytes, mimetype
 
 
 download_audio_from_evolution = download_media_from_evolution

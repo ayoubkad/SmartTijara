@@ -162,21 +162,18 @@ public class MessageProcessingService {
                             if ("audio".equals(media.messageType())) {
                                 streamData.put("seconds", media.seconds() != null ? media.seconds().toString() : "0");
                             }
-                            if (!fromMe) {
-                                log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
-                                        logSafe(media.messageType()), logSafe(messageId), logSafe(media.mediaKey()),
-                                        logSafe(media.mimetype()));
-                            }
+                            log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
+                                    logSafe(media.messageType()), logSafe(messageId), logSafe(media.mediaKey()),
+                                    logSafe(media.mimetype()));
                         } else {
                             String messageText = extractMessageText(msgContent);
                             if (!StringUtils.hasText(messageText)) {
-                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', media='{}', unknownKeys={}) rawMessage={} for messageId={}",
+                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', unknownKeys={}) rawMessage={} for messageId={}",
                                         msgContent != null ? "present" : "null",
                                         logSafe(msgContent != null ? msgContent.conversation() : "N/A"),
                                         logSafe(msgContent != null && msgContent.extendedTextMessage() != null
                                                 ? msgContent.extendedTextMessage().text()
                                                 : "null"),
-                                        logSafe(media != null ? media.mediaKey() : "null"),
                                         logSafe(msgContent != null ? msgContent.unknownKeys() : "N/A"),
                                         logSafe(rawWebhookMessage != null ? rawWebhookMessage.toString() : "null"),
                                         logSafe(messageId));
@@ -186,19 +183,15 @@ public class MessageProcessingService {
                             streamData.put("messageText", messageText);
                             streamData.put("lastMessage", messageText);
                             messageTextForClassification = messageText;
-                            if (!fromMe) {
-                                log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
-                                        logSafe(messageId), messageText.length());
-                            }
+                            log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
+                                    logSafe(messageId), messageText.length());
                         }
 
                         String conversationStatus = MessageClassifier.classify(messageTextForClassification);
                         streamData.put("conversationStatus", conversationStatus);
                         streamData.put("priorityDelta", String.valueOf(MessageClassifier.priorityDelta(conversationStatus)));
 
-                        if (!fromMe) {
-                            redisTemplate.opsForStream().add("chat:events", streamData);
-                        }
+                        redisTemplate.opsForStream().add("chat:events", streamData);
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {

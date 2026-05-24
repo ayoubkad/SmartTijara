@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 import time
-from typing import List
+from typing import Any, List
 
 # Allow running as `python scripts/backfill_embeddings.py` from the project root.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -43,13 +43,13 @@ def _build_content(name: str, category: str, description: str) -> str:
     return " | ".join(p for p in parts if p)
 
 
-async def _fetch_page(after_id, limit: int):
-    await postgres_db._ensure_pool()
+async def _fetch_page(after_id: Any, limit: int) -> List[Any]:
+    await postgres_db.ensure_pool()
     if postgres_db.pool is None:
         raise RuntimeError("Postgres pool unavailable")
     async with postgres_db.pool.acquire() as conn:
         if after_id is None:
-            return await conn.fetch(
+            rows = await conn.fetch(
                 """
                 SELECT id, seller_id, name, category, description
                 FROM products
@@ -58,17 +58,19 @@ async def _fetch_page(after_id, limit: int):
                 """,
                 limit,
             )
-        return await conn.fetch(
-            """
-            SELECT id, seller_id, name, category, description
-            FROM products
-            WHERE id > $1
-            ORDER BY id
-            LIMIT $2
-            """,
-            after_id,
-            limit,
-        )
+        else:
+            rows = await conn.fetch(
+                """
+                SELECT id, seller_id, name, category, description
+                FROM products
+                WHERE id > $1
+                ORDER BY id
+                LIMIT $2
+                """,
+                after_id,
+                limit,
+            )
+    return list(rows)
 
 
 async def main() -> int:
@@ -118,7 +120,8 @@ async def _count_embeddings() -> int:
     if postgres_db.pool is None:
         return 0
     async with postgres_db.pool.acquire() as conn:
-        return await conn.fetchval("SELECT COUNT(*) FROM product_embeddings")
+        count = await conn.fetchval("SELECT COUNT(*) FROM product_embeddings")
+    return int(count or 0)
 
 
 if __name__ == "__main__":

@@ -566,11 +566,13 @@ public class ConversationService {
             }
             log.warn("Concurrent insert for sellerId={} phone={}, merging into existing conversation",
                     conversation.getSellerId(), conversation.getCustomerPhone());
-            Conversation existing = conversationRepository
+            return conversationRepository
                     .findBySellerIdAndCustomerPhone(conversation.getSellerId(), conversation.getCustomerPhone())
+                    .map(existing -> {
+                        copyConversationState(conversation, existing);
+                        return conversationRepository.save(existing);
+                    })
                     .orElseThrow(() -> exception);
-            copyConversationState(conversation, existing);
-            return conversationRepository.save(existing);
         }
     }
 

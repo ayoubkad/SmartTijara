@@ -1,8 +1,8 @@
 version: "1.0"
 
-# Root Qodana configuration for the Java/Spring Boot API gateway.
-# The repository is a monorepo, so the GitHub Actions workflow runs a dedicated
-# Qodana job per component and points the JVM job at this config.
+# Root Qodana configuration for local API Gateway scans from the repository root.
+# The GitHub Actions workflow runs a dedicated Qodana job per component, so each
+# component also owns a qodana.yaml next to its build manifest.
 profile:
   name: qodana.starter
 
@@ -20,3 +20,5 @@ exclude:
       - api-gateway/src/test
       - api-gateway/src/main/resources/db/migration
       - api-gateway/target
+      - api-gateway/.qodana-baseline-gen
+      - api-gateway/qodana-results-baseline
