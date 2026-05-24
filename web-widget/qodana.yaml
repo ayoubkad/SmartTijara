@@ -1,5 +1,6 @@
 # Qodana configuration for the Next.js frontend.
 version: "1.0"
+baseline: qodana.sarif.json
 
 profile:
   name: qodana.starter
