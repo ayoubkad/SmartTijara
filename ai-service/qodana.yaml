@@ -1,0 +1,18 @@
+# Qodana configuration for the FastAPI AI service.
+version: "1.0"
+
+profile:
+  name: qodana.starter
+
+linter: jetbrains/qodana-python-community:2026.1
+
+exclude:
+  - name: All
+    paths:
+      - venv
+      - .venv
+      - __pycache__
+      - .pytest_cache
+      - test_ai.py
+      - test_chat_worker.py
+      - conftest.py

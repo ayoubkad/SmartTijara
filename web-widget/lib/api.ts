@@ -9,6 +9,50 @@ import axios, {
 const TOKEN_KEY = 'token';
 const SELLER_ID_KEY = 'sellerId';
 const SELLER_NAME_KEY = 'seller_name';
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+const XSRF_COOKIE_NAME = 'XSRF-TOKEN';
+const XSRF_HEADER_NAME = 'X-XSRF-TOKEN';
+const UNSAFE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
+
+let csrfWarmupPromise: Promise<void> | null = null;
+
+function isBrowser(): boolean {
+  return typeof document !== 'undefined';
+}
+
+function isUnsafeMethod(method: string | undefined): boolean {
+  return UNSAFE_METHODS.has((method ?? 'get').toLowerCase());
+}
+
+function readCookie(name: string): string | null {
+  if (!isBrowser()) return null;
+
+  const cookie = document.cookie
+      .split('; ')
+      .find((row) => row.startsWith(`${name}=`));
+
+  return cookie ? decodeURIComponent(cookie.substring(name.length + 1)) : null;
+}
+
+async function ensureCsrfCookie(): Promise<void> {
+  if (!isBrowser() || readCookie(XSRF_COOKIE_NAME)) return;
+
+  if (!csrfWarmupPromise) {
+    csrfWarmupPromise = axios.get('/health', {
+      baseURL: API_BASE_URL,
+      withCredentials: true,
+      headers: {
+        'Cache-Control': 'no-cache',
+        'Pragma': 'no-cache',
+      },
+    }).then(() => undefined)
+        .finally(() => {
+          csrfWarmupPromise = null;
+        });
+  }
+
+  await csrfWarmupPromise;
+}
 
 export const authStorage = {
   getToken: (): string | null =>
@@ -163,8 +207,11 @@ export interface ConversationCounts {
 // ─── Axios Instance ──────────────────────────────────────────────────────────
 
 const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080',
+  baseURL: API_BASE_URL,
   timeout: 10_000,
+  withCredentials: true,
+  xsrfCookieName: XSRF_COOKIE_NAME,
+  xsrfHeaderName: XSRF_HEADER_NAME,
   headers: {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-cache',
@@ -185,7 +232,15 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
 
 // ─── Request Interceptor ─────────────────────────────────────────────────────
 
-api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
+  if (isUnsafeMethod(config.method)) {
+    await ensureCsrfCookie();
+    const csrfToken = readCookie(XSRF_COOKIE_NAME);
+    if (csrfToken && !config.headers[XSRF_HEADER_NAME]) {
+      config.headers[XSRF_HEADER_NAME] = csrfToken;
+    }
+  }
+
   if (!config.headers.Authorization) {
     const token = authStorage.getToken();
     if (token) {
@@ -244,14 +299,14 @@ export async function getConversationDetail(
     limit = 20,
     cacheBuster?: number
 ): Promise<ConversationDetail> {
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
-  const url = new URL(`/api/conversations/${conversationId}`, baseUrl);
+  const url = new URL(`/api/conversations/${conversationId}`, API_BASE_URL);
   if (before) url.searchParams.set('before', before);
   url.searchParams.set('limit', limit.toString());
   if (cacheBuster) url.searchParams.set('_t', cacheBuster.toString());
 
   const token = authStorage.getToken();
   const res = await fetch(url.toString(), {
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {})
@@ -284,8 +339,7 @@ export async function sendConversationMessage(
 }
 
 export function conversationStreamUrl(): string {
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
-  const url = new URL('/api/conversations/stream', baseUrl);
+  const url = new URL('/api/conversations/stream', API_BASE_URL);
   const token = authStorage.getToken();
   if (token) {
     url.searchParams.set('access_token', token);

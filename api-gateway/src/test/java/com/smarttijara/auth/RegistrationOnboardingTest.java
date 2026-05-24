@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.smarttijara.testsupport.CsrfTestSupport.givenWithCsrf;
 import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.JSON;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -118,9 +119,7 @@ class RegistrationOnboardingTest {
     void registerCommitsSellerThenCompletesOnboardingAsync() {
         String name = "QA Seller";
         String email = "register-" + UUID.randomUUID() + "@test.com";
-        Response registerResponse = given()
-                .baseUri("http://localhost")
-                .port(port)
+        Response registerResponse = givenWithCsrf(port)
                 .contentType(JSON)
                 .body(Map.of(
                         "email", email,
@@ -188,9 +187,7 @@ class RegistrationOnboardingTest {
                 .willReturn(aResponse().withStatus(500)));
 
         String email = "wa-fail-" + UUID.randomUUID() + "@test.com";
-        Response registerResponse = given()
-                .baseUri("http://localhost")
-                .port(port)
+        Response registerResponse = givenWithCsrf(port)
                 .contentType(JSON)
                 .body(Map.of(
                         "email", email,
@@ -244,9 +241,7 @@ class RegistrationOnboardingTest {
                                 """)));
 
         String email = "retry-wa-" + UUID.randomUUID() + "@test.com";
-        Response registerResponse = given()
-                .baseUri("http://localhost")
-                .port(port)
+        Response registerResponse = givenWithCsrf(port)
                 .contentType(JSON)
                 .body(Map.of(
                         "email", email,
@@ -281,9 +276,7 @@ class RegistrationOnboardingTest {
                                 {"code":"2@test-qr-code-payload","count":1}
                                 """)));
 
-        Response retryResponse = given()
-                .baseUri("http://localhost")
-                .port(port)
+        Response retryResponse = givenWithCsrf(port)
                 .header("Authorization", "Bearer " + token)
                 .when()
                 .post("/api/auth/whatsapp/onboarding/retry");

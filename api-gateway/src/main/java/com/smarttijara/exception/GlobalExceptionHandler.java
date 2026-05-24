@@ -4,6 +4,7 @@ import com.smarttijara.auth.InvalidLoginPasswordException;
 import com.smarttijara.auth.RegistrationFailedException;
 import com.smarttijara.auth.SellerAlreadyExistsException;
 import com.smarttijara.auth.UnknownLoginAccountException;
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.security.RequestLoggingFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -38,7 +39,7 @@ public class GlobalExceptionHandler {
         if (mapping.logLevel() == LogLevel.ERROR) {
             log.error("Unhandled gateway error requestId={}", RequestLoggingFilter.getRequestId(request), exception);
         } else if (mapping.logLevel() == LogLevel.WARN) {
-            log.warn("Client error requestId={}: {}", RequestLoggingFilter.getRequestId(request), mapping.detail());
+            log.warn("Client error requestId={}: {}", RequestLoggingFilter.getRequestId(request), LogSanitizer.sanitize(mapping.detail()));
         }
 
         return ResponseEntity.status(mapping.status())

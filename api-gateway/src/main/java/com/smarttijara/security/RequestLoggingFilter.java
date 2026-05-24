@@ -1,5 +1,6 @@
 package com.smarttijara.security;
 
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.config.GatewaySecurityProperties;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -73,11 +74,11 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
                         Instant.now(clock),
                         requestId,
                         resolveSellerId(),
-                        request.getMethod(),
-                        request.getRequestURI(),
+                        LogSanitizer.sanitize(request.getMethod()),
+                        LogSanitizer.sanitize(request.getRequestURI()),
                         status,
                         responseTimeMs,
-                        request.getRemoteAddr()
+                        LogSanitizer.sanitize(request.getRemoteAddr())
                 );
             }
         }

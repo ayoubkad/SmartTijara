@@ -1,0 +1,98 @@
+name: Qodana
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+  security-events: write
+  actions: read
+
+jobs:
+  qodana:
+    name: Qodana (${{ matrix.component }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: api-gateway
+            runtime: java
+            project-dir: api-gateway
+          - component: web-widget
+            runtime: node
+            project-dir: web-widget
+          - component: ai-service
+            runtime: python
+            project-dir: ai-service
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      # ─── Runtimes ────────────────────────────────────────────────────────
+      - name: Setup JDK 21
+        if: matrix.runtime == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Setup Node.js 22
+        if: matrix.runtime == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web-widget/package-lock.json
+
+      - name: Setup Python 3.12
+        if: matrix.runtime == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ai-service/requirements.txt
+
+      # ─── Préparation avant scan ─────────────────────────────────────────
+      - name: Prepare api-gateway
+        if: matrix.runtime == 'java'
+        run: mvn -B -ntp clean compile -f api-gateway/pom.xml -DskipTests
+
+      - name: Prepare web-widget
+        if: matrix.runtime == 'node'
+        run: npm ci --prefix web-widget
+
+      - name: Prepare ai-service
+        if: matrix.runtime == 'python'
+        run: pip install -r ai-service/requirements.txt
+
+      # ─── Scan Qodana ─────────────────────────────────────────────────────
+      - name: Qodana Scan
+        id: qodana
+        uses: JetBrains/qodana-action@v2026.1
+        with:
+          args: --project-dir,${{ matrix.project-dir }},--within-docker,false
+          upload-result: true
+          artifact-name: qodana-${{ matrix.component }}-report
+        env:
+          QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
+
+      # ─── Upload SARIF vers GitHub Security ──────────────────────────────
+      - name: Upload Qodana SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.qodana.outputs.results-dir }}/qodana.sarif.json
+          category: qodana-${{ matrix.component }}

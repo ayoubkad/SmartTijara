@@ -17,6 +17,10 @@ log = logging.getLogger(__name__)
 EMBEDDING_MODEL_VERSION = "e5-base-v1"
 EMBEDDING_DIMENSIONS = 768
 
+
+def sanitize_log_value(value: Any) -> str:
+    return str(value).replace("\r", " ").replace("\n", " ")
+
 # ─────────────────────────────────────────────
 # 1. EXECUTORS & EMBEDDING MODEL
 # ─────────────────────────────────────────────
@@ -98,7 +102,7 @@ class RedisStore:
                 ))
             return history
         except Exception as e:
-            log.warning(f"Redis read error: {e}")
+            log.warning("Redis read error: %s", sanitize_log_value(e))
             return []
 
     async def append_history(self, session_key: str, role: str, content: str):
@@ -109,7 +113,7 @@ class RedisStore:
                 pipe.expire(redis_key, 86400)
                 await pipe.execute()
         except Exception as e:
-            log.warning(f"Redis write error: {e}")
+            log.warning("Redis write error: %s", sanitize_log_value(e))
 
     async def get_value(self, key: str) -> Optional[str]:
         return await self.client.get(key)
@@ -153,14 +157,14 @@ class PostgresDB:
                             init=self._register_codecs,
                         )
                     except Exception as e:
-                        log.error(f"Failed to create Postgres pool: {e}")
+                        log.error("Failed to create Postgres pool: %s", sanitize_log_value(e))
 
     @staticmethod
     async def _register_codecs(conn):
         try:
             await register_vector(conn)
         except Exception as e:
-            log.warning(f"pgvector codec registration failed: {e}")
+            log.warning("pgvector codec registration failed: %s", sanitize_log_value(e))
 
     async def get_products_by_ids(self, product_ids: List[str]) -> List[Dict[str, Any]]:
         if not product_ids:
@@ -185,7 +189,7 @@ class PostgresDB:
                 )
                 return [dict(r) for r in rows]
         except Exception as e:
-            log.error(f"Error fetching products from Postgres: {e}")
+            log.error("Error fetching products from Postgres: %s", sanitize_log_value(e))
             return []
 
     async def close(self):
@@ -221,7 +225,7 @@ class PgVectorStore:
             )
 
         if existing and existing["content_hash"] == content_hash:
-            log.debug("pgvector upsert skipped (unchanged) product_id=%s", product_id)
+            log.debug("pgvector upsert skipped (unchanged) product_id=%s", sanitize_log_value(product_id))
             return
 
         if embedding is None:

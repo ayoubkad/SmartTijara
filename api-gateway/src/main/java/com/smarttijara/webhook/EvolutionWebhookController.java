@@ -2,6 +2,7 @@ package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.common.LogSanitizer;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -34,11 +35,11 @@ public class EvolutionWebhookController {
         try {
             payload = objectMapper.treeToValue(rawNode, EvolutionWebhookPayload.class);
         } catch (Exception e) {
-            log.warn("Failed to parse Evolution webhook payload sellerId={} error={}", sellerId, e.getMessage());
+            log.warn("Failed to parse Evolution webhook payload sellerId={} error={}", sellerId, LogSanitizer.sanitize(e.getMessage()));
             return ResponseEntity.ok().build();
         }
 
-        log.info("Received Evolution webhook payload sellerId={} event={}", sellerId, payload != null ? payload.event() : null);
+        log.info("Received Evolution webhook payload sellerId={} event={}", sellerId, LogSanitizer.sanitize(payload != null ? payload.event() : null));
         if (!webhookCredentialValidator.validate(request, payload)) {
             if (log.isDebugEnabled()) {
                 log.debug(
@@ -57,7 +58,7 @@ public class EvolutionWebhookController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        log.info("📩 Webhook received for seller [{}]. Event: {}", sellerId, payload != null ? payload.event() : null);
+        log.info("📩 Webhook received for seller [{}]. Event: {}", sellerId, LogSanitizer.sanitize(payload != null ? payload.event() : null));
 
         // Pass the full raw webhook payload so downstream code can match each message by key.id.
         messageProcessingService.processIncomingMessage(sellerId, payload, rawNode);

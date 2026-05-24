@@ -1,5 +1,6 @@
 package com.smarttijara.security;
 
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.exception.ApiErrorCode;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -64,7 +65,7 @@ public class EvolutionWebhookSecurityFilter extends OncePerRequestFilter {
 
         // Verify the seller is provisioned
         if (!Boolean.TRUE.equals(redisTemplate.hasKey(INSTANCE_KEY_PREFIX + sellerId))) {
-            log.warn("Webhook rejected — unknown sellerId={} remoteAddr={}", sellerId, request.getRemoteAddr());
+            log.warn("Webhook rejected — unknown sellerId={} remoteAddr={}", sellerId, LogSanitizer.sanitize(request.getRemoteAddr()));
             problemWriter.write(request, response, HttpStatus.NOT_FOUND,
                     ApiErrorCode.SELLER_NOT_FOUND,
                     "Seller not found or WhatsApp instance not provisioned.");

@@ -1,5 +1,6 @@
 package com.smarttijara.security;
 
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.exception.ApiErrorCode;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,7 +29,7 @@ public class GatewayAccessDeniedHandler implements AccessDeniedHandler {
                 .orElse("ANONYMOUS");
         log.warn("Access denied: seller={} path={} requestId={}",
                 sellerId,
-                request.getRequestURI(),
+                LogSanitizer.sanitize(request.getRequestURI()),
                 RequestLoggingFilter.getRequestId(request));
 
         apiProblemResponseWriter.write(

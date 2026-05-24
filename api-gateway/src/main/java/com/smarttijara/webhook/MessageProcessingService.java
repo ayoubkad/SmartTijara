@@ -1,6 +1,7 @@
 package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.MessageClassifier;
@@ -47,7 +48,8 @@ public class MessageProcessingService {
 
             // Tâche 2 : Filtrer les logs inutiles - ne logger succinctement que les événements non traités
             if (!"messages.upsert".equalsIgnoreCase(payload.event())) {
-                log.info("🔍 DEBUG WEBHOOK: Received unhandled event sellerId={} event={}", sellerId, payload.event());
+                log.info("🔍 DEBUG WEBHOOK: Received unhandled event sellerId={} event={}",
+                        sellerId, logSafe(payload.event()));
                 return;
             }
 
@@ -81,7 +83,8 @@ public class MessageProcessingService {
                 boolean fromMe = Boolean.TRUE.equals(webhookMessage.key().fromMe());
 
                 if (!StringUtils.hasText(remoteJid) || remoteJid.contains("@g.us")) {
-                    log.debug("🔍 DEBUG WEBHOOK: Skipping invalid or group message remoteJid={} messageId={}", remoteJid, messageId);
+                    log.debug("🔍 DEBUG WEBHOOK: Skipping invalid or group message remoteJid={} messageId={}",
+                            logSafe(remoteJid), logSafe(messageId));
                     continue;
                 }
 
@@ -89,7 +92,7 @@ public class MessageProcessingService {
                 String maskedPhone = maskPhone(senderPhone);
 
                 // Tâche 3 : Masquage des données sensibles dans les logs
-                log.info("🔍 DEBUG WEBHOOK: Processing messageId={} from={}", messageId, maskedPhone);
+                log.info("🔍 DEBUG WEBHOOK: Processing messageId={} from={}", logSafe(messageId), logSafe(maskedPhone));
 
                 if (!StringUtils.hasText(messageId)) {
                     log.warn("🔍 DEBUG WEBHOOK: Skipping message without id sellerId={}", sellerId);
@@ -98,7 +101,7 @@ public class MessageProcessingService {
 
                 String processedKey = "smarttijara:webhook:processed:" + messageId;
                 if (Boolean.TRUE.equals(redisTemplate.hasKey(processedKey))) {
-                    log.debug("🔍 DEBUG WEBHOOK: Message already processed messageId={}", messageId);
+                    log.debug("🔍 DEBUG WEBHOOK: Message already processed messageId={}", logSafe(messageId));
                     continue;
                 }
 
@@ -126,7 +129,8 @@ public class MessageProcessingService {
                                 }
                             }
                             if (!StringUtils.hasText(merchantMessage)) {
-                                log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message without content messageId={}", messageId);
+                                log.debug("🔍 DEBUG WEBHOOK: Skipping outgoing message without content messageId={}",
+                                        logSafe(messageId));
                                 continue;
                             }
 
@@ -160,19 +164,22 @@ public class MessageProcessingService {
                             }
                             if (!fromMe) {
                                 log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
-                                        media.messageType(), messageId, media.mediaKey(), media.mimetype());
+                                        logSafe(media.messageType()), logSafe(messageId), logSafe(media.mediaKey()),
+                                        logSafe(media.mimetype()));
                             }
                         } else {
                             String messageText = extractMessageText(msgContent);
                             if (!StringUtils.hasText(messageText)) {
                                 log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', media='{}', unknownKeys={}) rawMessage={} for messageId={}",
                                         msgContent != null ? "present" : "null",
-                                        msgContent != null ? msgContent.conversation() : "N/A",
-                                        msgContent != null && msgContent.extendedTextMessage() != null ? msgContent.extendedTextMessage().text() : "null",
-                                        media != null ? media.mediaKey() : "null",
-                                        msgContent != null ? msgContent.unknownKeys() : "N/A",
-                                        rawWebhookMessage != null ? rawWebhookMessage.toString() : "null",
-                                        messageId);
+                                        logSafe(msgContent != null ? msgContent.conversation() : "N/A"),
+                                        logSafe(msgContent != null && msgContent.extendedTextMessage() != null
+                                                ? msgContent.extendedTextMessage().text()
+                                                : "null"),
+                                        logSafe(media != null ? media.mediaKey() : "null"),
+                                        logSafe(msgContent != null ? msgContent.unknownKeys() : "N/A"),
+                                        logSafe(rawWebhookMessage != null ? rawWebhookMessage.toString() : "null"),
+                                        logSafe(messageId));
                                 continue;
                             }
                             streamData.put("messageType", "text");
@@ -181,7 +188,7 @@ public class MessageProcessingService {
                             messageTextForClassification = messageText;
                             if (!fromMe) {
                                 log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
-                                        messageId, messageText.length());
+                                        logSafe(messageId), messageText.length());
                             }
                         }
 
@@ -199,7 +206,7 @@ public class MessageProcessingService {
                     }
                 } catch (Exception exception) {
                     log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
-                            messageId, sellerId, exception.getMessage());
+                            logSafe(messageId), sellerId, logSafe(exception.getMessage()));
                 }
             }
         } finally {
@@ -212,6 +219,10 @@ public class MessageProcessingService {
             return "****";
         }
         return "****" + phone.substring(phone.length() - 4);
+    }
+
+    private static String logSafe(Object value) {
+        return value == null ? null : LogSanitizer.sanitize(String.valueOf(value));
     }
 
     private static String extractSenderPhone(String remoteJid) {

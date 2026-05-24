@@ -1,7 +1,7 @@
 package com.smarttijara.product;
 
 import static com.smarttijara.testsupport.PgVectorPostgresContainer.create;
-import static io.restassured.RestAssured.given;
+import static com.smarttijara.testsupport.CsrfTestSupport.givenWithCsrf;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -133,9 +133,7 @@ class AiIngestionResilienceTest {
                 "category", "Electronics",
                 "stockQuantity", 10);
 
-        Response response = given()
-                .baseUri("http://localhost")
-                .port(port)
+        Response response = givenWithCsrf(port)
                 .header("Authorization", "Bearer " + token)
                 .contentType(ContentType.MULTIPART)
                 .multiPart(new MultiPartSpecBuilder(objectMapper.writeValueAsBytes(productJson))

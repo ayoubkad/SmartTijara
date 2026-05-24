@@ -2,6 +2,7 @@ package com.smarttijara.security;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.config.GatewaySecurityProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
@@ -40,7 +41,7 @@ public class TenantCorsConfigurationSource implements CorsConfigurationSource {
 
         String normalizedOrigin = OriginNormalizer.normalize(originHeader).orElse(null);
         if (normalizedOrigin == null) {
-            log.warn("Blocked malformed CORS origin header={}", originHeader);
+            log.warn("Blocked malformed CORS origin header={}", LogSanitizer.sanitize(originHeader));
             return DENY_ALL;
         }
 

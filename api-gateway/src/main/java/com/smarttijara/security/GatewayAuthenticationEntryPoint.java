@@ -1,5 +1,6 @@
 package com.smarttijara.security;
 
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.exception.ApiErrorCode;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -24,8 +25,8 @@ public class GatewayAuthenticationEntryPoint implements AuthenticationEntryPoint
                          HttpServletResponse response,
                          AuthenticationException authException) throws IOException, ServletException {
         log.warn("Authentication required: path={} remoteAddr={} requestId={}",
-                request.getRequestURI(),
-                request.getRemoteAddr(),
+                LogSanitizer.sanitize(request.getRequestURI()),
+                LogSanitizer.sanitize(request.getRemoteAddr()),
                 RequestLoggingFilter.getRequestId(request));
 
         apiProblemResponseWriter.write(

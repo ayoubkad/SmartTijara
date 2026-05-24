@@ -1,12 +1,14 @@
 package com.smarttijara.config;
 
+import com.smarttijara.security.CsrfCookieFilter;
+import com.smarttijara.security.EvolutionWebhookSecurityFilter;
 import com.smarttijara.security.GatewayAccessDeniedHandler;
 import com.smarttijara.security.GatewayAuthenticationEntryPoint;
-import com.smarttijara.security.EvolutionWebhookSecurityFilter;
 import com.smarttijara.security.JwtAuthFilter;
 import com.smarttijara.security.PublicRouteMatcher;
 import com.smarttijara.security.RateLimitFilter;
 import com.smarttijara.security.RequestLoggingFilter;
+import com.smarttijara.security.SpaCsrfTokenRequestHandler;
 import com.smarttijara.security.TenantContextEnrichmentFilter;
 import com.smarttijara.security.TenantCorsConfigurationSource;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +23,7 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
 
 @Configuration
@@ -42,7 +45,14 @@ public class SecurityConfig {
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
-                .csrf(AbstractHttpConfigurer::disable)
+                .csrf(csrf -> csrf
+                        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                        .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
+                        .ignoringRequestMatchers(
+                                "/api/chat/webhook/**",
+                                "/api/internal/**",
+                                "/api/webhook/notify-seller"
+                        ))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
@@ -79,6 +89,7 @@ public class SecurityConfig {
                 .addFilterBefore(requestLoggingFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(evolutionWebhookSecurityFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(new CsrfCookieFilter(), JwtAuthFilter.class)
                 .addFilterAfter(tenantContextEnrichmentFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
 

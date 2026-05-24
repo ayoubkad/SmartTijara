@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.PromptResponse;
 import com.smarttijara.auth.SellerService;
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.conversation.ConversationService;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -34,7 +35,7 @@ public class InternalChatController {
 
     @PostMapping("/api/internal/chat/send-reply")
     public ResponseEntity<Void> sendReply(@RequestBody SendReplyRequest request) {
-        log.info("📩 Internal request to send reply: sellerId={}, phone={}", request.sellerId(), request.phone());
+        log.info("📩 Internal request to send reply: sellerId={}, phone={}", request.sellerId(), LogSanitizer.sanitize(request.phone()));
         String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
         evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
         conversationService.recordAiReply(request.sellerId(), request.phone(), request.agentReply());
@@ -52,7 +53,7 @@ public class InternalChatController {
         try {
             messageNode = objectMapper.readTree(request.messageJson());
         } catch (JsonProcessingException e) {
-            log.warn("Invalid messageJson for sellerId={}: {}", request.sellerId(), e.getMessage());
+            log.warn("Invalid messageJson for sellerId={}: {}", request.sellerId(), LogSanitizer.sanitize(e.getMessage()));
             return ResponseEntity.badRequest().build();
         }
         EvolutionApiService.GetMediaResponse evoResp = evolutionApiService.getBase64FromMediaMessage(

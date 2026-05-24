@@ -4,6 +4,7 @@ import json
 import hashlib
 import base64
 import logging
+import uuid
 import httpx
 from typing import Any, List, Optional
 from fastapi import FastAPI, HTTPException
@@ -20,6 +21,10 @@ from google.genai import types
 # Configure logging early
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
+
+
+def sanitize_log_value(value: Any) -> str:
+    return str(value).replace("\r", " ").replace("\n", " ")
 
 # ─────────────────────────────────────────────
 # 1. CONFIG & CLIENT
@@ -256,7 +261,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3):
                 continue
             raise HTTPException(status_code=504, detail="AI Service Timeout")
         except Exception as e:
-            err_msg = str(e)
+            err_msg = sanitize_log_value(e)
             if "429" in err_msg and attempt < max_retries - 1:
                 wait_time = 35
                 log.warning(f"Rate limited (429), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries})")
@@ -278,7 +283,8 @@ async def call_gemini_with_retry(contents, config, max_retries=3):
 
 @app.post("/ingest")
 async def ingest_product(req: IngestRequest):
-    log.info(f"Ingesting product {req.product_id} for seller {req.seller_id}")
+    log.info("Ingesting product %s for seller %s",
+             sanitize_log_value(req.product_id), sanitize_log_value(req.seller_id))
     try:
         await vector_db.upsert_product(
             seller_id=req.seller_id,
@@ -288,8 +294,8 @@ async def ingest_product(req: IngestRequest):
         )
         return {"status": "success", "message": f"Product {req.product_id} ingested."}
     except Exception as e:
-        log.exception(f"Ingestion Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        log.exception("Ingestion Error: %s", sanitize_log_value(e))
+        raise HTTPException(status_code=500, detail="An error occurred while ingesting the product.")
 
 
 @app.post("/ingest/batch", response_model=BatchIngestResponse)
@@ -308,18 +314,19 @@ async def ingest_batch(req: BatchIngestRequest):
         await vector_db.upsert_products_batch(items)
         return BatchIngestResponse(ingested=len(items), skipped_unchanged=0)
     except Exception as e:
-        log.exception(f"Batch Ingestion Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        log.exception("Batch Ingestion Error: %s", sanitize_log_value(e))
+        raise HTTPException(status_code=500, detail="An error occurred during batch ingestion.")
 
 @app.delete("/ingest/{seller_id}/{product_id}")
 async def delete_product(seller_id: str, product_id: str):
-    log.info(f"Deleting product {product_id} for seller {seller_id}")
+    log.info("Deleting product %s for seller %s",
+             sanitize_log_value(product_id), sanitize_log_value(seller_id))
     try:
         await vector_db.delete_product(seller_id=seller_id, product_id=product_id)
         return {"status": "success", "message": f"Product {product_id} deleted."}
     except Exception as e:
-        log.exception(f"Deletion Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        log.exception("Deletion Error: %s", sanitize_log_value(e))
+        raise HTTPException(status_code=500, detail="An error occurred while deleting the product.")
 
 async def download_media_from_evolution(seller_id: str, message_json: str) -> tuple[bytes, str]:
     """Download WhatsApp media from Evolution API via Spring Boot internal endpoint.
@@ -356,7 +363,8 @@ def has_product_intent(message: str) -> bool:
 @app.post("/chat")
 async def chat_with_agent(req: ChatRequest):
     session_key = get_secure_session_key(req.seller_id, req.user_id)
-    log.info(f"Chat request for seller={req.seller_id}, user={req.user_id}")
+    log.info("Chat request for seller=%s, user=%s",
+             sanitize_log_value(req.seller_id), sanitize_log_value(req.user_id))
     
     try:
         # 1. [REDIS]: Retrieve chat history
@@ -475,11 +483,11 @@ async def chat_with_agent(req: ChatRequest):
 
             if fc.name == "search_store":
                 search_query = fc.args.get("search_query")
-                log.info(f"Function Call: search_store with query='{search_query}'")
+                log.info("Function Call: search_store with query='%s'", sanitize_log_value(search_query))
                 
                 # a & b. [vector_db]: Hybrid search (Vector + FTS)
                 product_ids = await vector_db.hybrid_search(search_query, seller_id=req.seller_id)
-                log.info(f"Hybrid search returned IDs: {product_ids}")
+                log.info("Hybrid search returned IDs: %s", sanitize_log_value(product_ids))
                 
                 # c. [POSTGRES_DB]: Real-time details
                 db_text = "عذراً، لم أجد هذا المنتج في المتجر حالياً."
@@ -518,10 +526,12 @@ async def chat_with_agent(req: ChatRequest):
                         expected_name = expected_products[0].get("name", "")
                         # Case-insensitive comparison
                         if expected_name and product_name and product_name.lower() != expected_name.lower():
-                            log.warning(f"Memory correction: Replacing submitted product '{product_name}' with expected '{expected_name}'")
+                            log.warning("Memory correction: Replacing submitted product '%s' with expected '%s'",
+                                        sanitize_log_value(product_name), sanitize_log_value(expected_name))
                             product_name = expected_name
 
-                log.info(f"Function Call: submit_order for {customer_name} ({product_name})")
+                log.info("Function Call: submit_order for %s (%s)",
+                         sanitize_log_value(customer_name), sanitize_log_value(product_name))
 
                 # Stable idempotency key — same conversation + same order fields
                 # collapse to a single notification even if Gemini fires the
@@ -549,7 +559,7 @@ async def chat_with_agent(req: ChatRequest):
                         resp.raise_for_status()
                     db_text = "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
                 except Exception as e:
-                    log.error(f"Failed to submit order: {e}")
+                    log.error("Failed to submit order: %s", sanitize_log_value(e))
                     db_text = "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
 
             if db_text:
@@ -598,10 +608,11 @@ async def chat_with_agent(req: ChatRequest):
         }
 
     except Exception as e:
-        log.exception(f"Advanced RAG Error: {str(e)}")
+        corr_id = uuid.uuid4().hex[:8].upper()
+        log.exception("Advanced RAG Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(e))
         return {
             "agent_reply": "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية.",
-            "error_detail": str(e) if os.getenv("DEBUG") else None
+            "error_code": f"ERR-{corr_id}"
         }
 
 # ─────────────────────────────────────────────
