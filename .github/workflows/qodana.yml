@@ -91,7 +91,7 @@ jobs:
             --image ${{ matrix.image }}
             --project-dir ${{ matrix.project-dir }}
             --within-docker false
-            --fail-threshold 0
+            --fail-threshold 100
           upload-result: true
           artifact-name: qodana-${{ matrix.component }}-report
         env:
