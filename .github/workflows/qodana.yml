@@ -83,16 +83,32 @@ jobs:
         id: qodana
         uses: JetBrains/qodana-action@v2026.1
         with:
-          args: --project-dir,${{ matrix.project-dir }},--within-docker,false
+          args: --project-dir,${{ matrix.project-dir }},--within-docker,false,--results-dir,${{ github.workspace }}/qodana-results,--fail-threshold,0
           upload-result: true
           artifact-name: qodana-${{ matrix.component }}-report
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
 
+      # ─── Vérification du fichier SARIF ──────────────────────────────────
+      - name: Check SARIF exists
+        if: always()
+        id: sarif
+        shell: bash
+        run: |
+          SARIF_PATH="${{ github.workspace }}/qodana-results/qodana.sarif.json"
+          if [ -f "$SARIF_PATH" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "sarif_path=$SARIF_PATH" >> "$GITHUB_OUTPUT"
+            echo "SARIF file found at $SARIF_PATH"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "SARIF not found at: $SARIF_PATH"
+          fi
+
       # ─── Upload SARIF vers GitHub Security ──────────────────────────────
       - name: Upload Qodana SARIF
-        if: always()
+        if: always() && steps.sarif.outputs.exists == 'true'
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: ${{ steps.qodana.outputs.results-dir }}/qodana.sarif.json
+          sarif_file: ${{ steps.sarif.outputs.sarif_path }}
           category: qodana-${{ matrix.component }}

@@ -1,5 +1,6 @@
 package com.smarttijara.conversation;
 
+import com.smarttijara.common.LogSanitizer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -142,7 +143,7 @@ public class ConversationSseBroker {
             }
         } catch (Exception exception) {
             log.warn("Could not replay inbox stream sellerId={} lastEventId={} error={}",
-                    sellerId, lastEventId, exception.getMessage());
+                    sellerId, LogSanitizer.sanitize(lastEventId), exception.getMessage());
         }
     }
 
