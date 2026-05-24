@@ -6,7 +6,6 @@ version: "1.0"
 profile:
   name: qodana.starter
 
-linter: qodana-jvm
 projectJDK: "21"
 
 # Keep JVM project import explicit so Qodana does not try to infer unrelated
