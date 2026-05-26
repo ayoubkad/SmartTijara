@@ -1,11 +1,15 @@
 from __future__ import annotations
 import asyncio
+import json
 import logging
 import os
+import time
 import traceback
 import base64
 import httpx
-from typing import Dict, List, Optional, Tuple
+import datetime
+import uuid
+from typing import Dict, List, Optional, Tuple, cast
 
 import redis.asyncio as aioredis
 
@@ -17,6 +21,50 @@ GROUP_NAME = os.getenv("CHAT_GROUP", "chat-group")
 CONSUMER_NAME = os.getenv("CHAT_CONSUMER", f"fastapi-chat-worker-{os.getpid()}")
 BATCH_SIZE = int(os.getenv("CHAT_BATCH_SIZE", "10"))
 MAX_RETRIES = 3
+DEDUP_TTL_SECONDS = 3600
+
+MESSAGE_DEBOUNCE_SECONDS = int(os.getenv("MESSAGE_DEBOUNCE_SECONDS", "4"))
+MESSAGE_BUFFER_MAX_SIZE = int(os.getenv("MESSAGE_BUFFER_MAX_SIZE", "5"))
+BUFFER_TTL = MESSAGE_DEBOUNCE_SECONDS * 10
+TIMER_TTL = MESSAGE_DEBOUNCE_SECONDS * 2
+GUARDIAN_INTERVAL = MESSAGE_DEBOUNCE_SECONDS * 2
+GUARDIAN_SET = "smarttijara:active_buffers"
+
+LUA_BUFFER_ADD = """
+-- KEYS[1] = buffer_key       "buffer:{seller_id}:{user_id}"
+-- KEYS[2] = dedup_key        "chat:processed:{message_id}"
+-- KEYS[3] = guardian_set     "smarttijara:active_buffers"
+-- ARGV[1] = message_json     serialized BufferedMessage
+-- ARGV[2] = buffer_ttl       string(int): BUFFER_TTL
+-- ARGV[3] = dedup_ttl        "3600"
+-- Returns: -1 if duplicate, otherwise LLEN after push
+
+local existing = redis.call('GET', KEYS[2])
+if existing then return -1 end
+redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[3]))
+redis.call('RPUSH', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+redis.call('SADD', KEYS[3], KEYS[1])
+redis.call('EXPIRE', KEYS[3], tonumber(ARGV[2]) * 5)
+return redis.call('LLEN', KEYS[1])
+"""
+
+LUA_ATOMIC_FLUSH = """
+-- KEYS[1] = timer_key        "timer:{seller_id}:{user_id}"
+-- KEYS[2] = buffer_key       "buffer:{seller_id}:{user_id}"
+-- KEYS[3] = guardian_set     "smarttijara:active_buffers"
+-- ARGV[1] = expected_ts      string timestamp that spawned this task;
+--                            pass "" to bypass timer check (force-flush)
+-- Returns: [] if mismatch/empty, otherwise array of JSON strings
+
+local stored = redis.call('GET', KEYS[1])
+if ARGV[1] ~= "" and stored ~= ARGV[1] then return {} end
+local msgs = redis.call('LRANGE', KEYS[2], 0, -1)
+if #msgs == 0 then return {} end
+redis.call('DEL', KEYS[1], KEYS[2])
+redis.call('SREM', KEYS[3], KEYS[2])
+return msgs
+"""
 
 ESCALATION_KEYWORDS = (
     "بغيت نهضر", "عيطو ليا", "مشكل", "غلط", "ما خدمتش", "إرجاع",
@@ -52,6 +100,8 @@ class ChatWorker:
         )
         self._running = False
         self._task = None
+        self._guardian_task = None
+        self._debounce_tasks: set[asyncio.Task[None]] = set()
         self.consecutive_failures = 0
 
     async def setup(self):
@@ -67,6 +117,7 @@ class ChatWorker:
     async def start(self):
         self._running = True
         self._task = asyncio.create_task(self._loop())
+        self._guardian_task = asyncio.create_task(self._guardian_loop())
         log.info(f"Chat worker started: {CONSUMER_NAME}")
 
     async def stop(self):
@@ -77,6 +128,17 @@ class ChatWorker:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        if self._guardian_task:
+            self._guardian_task.cancel()
+            try:
+                await self._guardian_task
+            except asyncio.CancelledError:
+                pass
+        if self._debounce_tasks:
+            for task in self._debounce_tasks:
+                task.cancel()
+            await asyncio.gather(*self._debounce_tasks, return_exceptions=True)
+            self._debounce_tasks.clear()
         await self.redis.close()
         log.info("Chat worker stopped.")
 
@@ -85,7 +147,7 @@ class ChatWorker:
             if self.consecutive_failures >= 3:
                 log.critical("Circuit breaker triggered: >= 3 consecutive failures. Backing off for 30 seconds.")
                 await asyncio.sleep(30)
-                
+
             try:
                 # 1. PENDING
                 pending = await self.redis.xreadgroup(
@@ -122,16 +184,17 @@ class ChatWorker:
             except Exception as e:
                 log.error(f"Error processing chat message {msg_id}: {e}")
                 await self._handle_failure(msg_id, data, str(e))
-                
+
         if success_count > 0:
             self.consecutive_failures = 0
 
     async def _process_single_message(self, msg_id: str, data: Dict[str, str]):
-        seller_id = data.get("sellerId")
-        sender_phone = data.get("senderPhone")
-        message_type = data.get("messageType", "text")
-        message_text = data.get("messageText", "")
+        seller_id = self._stream_value(data, "seller_id", "sellerId")
+        sender_phone = self._stream_value(data, "sender_phone", "senderPhone")
+        message_type = self._stream_value(data, "message_type", "messageType") or "text"
+        message_text = self._stream_value(data, "message_text", "messageText") or ""
 
+        # Step 1: Validate required fields (keep existing logic). If missing -> XACK and return.
         if not seller_id or not sender_phone:
             log.warning(f"Invalid chat message msg_id={msg_id}, missing fields.")
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
@@ -142,127 +205,406 @@ class ChatWorker:
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
-        message_id = data.get("messageId")
-        if message_id:
-            dedup_key = f"chat:processed:{message_id}"
-            try:
-                # Set key with a 1-hour expiration, only if it doesn't exist
-                acquired = await self.redis.set(dedup_key, "1", ex=3600, nx=True)
-                if not acquired:
-                    log.info(f"Duplicate WhatsApp message detected: messageId={message_id}. Performing instant ACK and skipping.")
-                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                    return
-            except Exception as e:
-                # Fallback: if Redis fails, proceed with processing the message
-                log.error(f"Redis error during deduplication check for messageId={message_id}: {e}. Falling back to processing.")
-
-        last_message = data.get("lastMessage") or self._last_message_for(message_type, message_text)
-        conversation_status = data.get("conversationStatus") or classify_message(message_text)
-        conversation = await self._upsert_conversation(
-            seller_id=seller_id,
-            sender_phone=sender_phone,
-            customer_name=data.get("customerName") or None,
-            last_message=last_message,
-            status=conversation_status,
-            delta=priority_delta(conversation_status),
-        )
-
-        if conversation.get("status") == "HUMAN_TAKEN":
-            log.info(f"Conversation is HUMAN_TAKEN; ACKing without AI call messageId={msg_id}")
+        if message_type not in {"text", "audio", "image"}:
+            log.warning(f"Unsupported message_type={message_type} msg_id={msg_id}")
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
-        # 1. Call AI Chat Logic directly to avoid local HTTP networking issues
-        from app.main import chat_with_agent, ChatRequest, download_media_from_evolution
+        # Determine timestamp
+        try:
+            timestamp_ms = int(msg_id.split("-")[0])
+            timestamp = timestamp_ms / 1000.0
+        except Exception:
+            timestamp = time.time()
 
-        audio_base64 = None
-        audio_mimetype = None
-        image_base64 = None
-        image_mimetype = None
+        message_id = self._stream_value(data, "message_id", "messageId") or msg_id
 
-        if message_type in {"audio", "image"}:
-            media_key = data.get("mediaKey")
-            message_json = data.get("messageJson", "")
-            if not media_key:
-                log.warning(f"{message_type.title()} message without mediaKey msg_id={msg_id}")
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                return
-            if not message_json:
-                log.warning(f"{message_type.title()} message without messageJson msg_id={msg_id} — cannot download from Evolution")
-                await self._send_fallback_reply(seller_id, sender_phone, message_type)
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                return
-
-            try:
-                log.info(f"Downloading {message_type} for messageId={msg_id} mediaKey={media_key}")
-                media_bytes, media_mimetype = await download_media_from_evolution(seller_id, message_json)
-                if media_mimetype == "application/octet-stream":
-                    media_mimetype = data.get("mimetype") or media_mimetype
-                if message_type == "audio":
-                    audio_base64 = base64.b64encode(media_bytes).decode("utf-8")
-                    audio_mimetype = media_mimetype or "audio/ogg; codecs=opus"
-                else:
-                    image_base64 = base64.b64encode(media_bytes).decode("utf-8")
-                    image_mimetype = media_mimetype or "image/jpeg"
-                log.info(f"{message_type.title()} downloaded: {len(media_bytes)} bytes, mimetype={media_mimetype}")
-            except Exception as e:
-                log.error(f"Failed to download {message_type} for msg_id={msg_id}: {e}")
-                await self._send_fallback_reply(seller_id, sender_phone, message_type)
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                return
-
-        log.info(f"Calling internal AI chat logic for messageId={msg_id} type={message_type}")
-        custom_prompt = await self._fetch_custom_prompt(seller_id)
-        chat_req = ChatRequest(
+        # Step 2: Build BufferedMessage from stream event data.
+        from app.main import BufferedMessage
+        buffered_msg = BufferedMessage(
+            type=message_type,
+            content=message_text,
+            timestamp=timestamp,
             seller_id=seller_id,
-            user_id=sender_phone,
-            message=message_text,
-            custom_prompt=custom_prompt,
-            audio_base64=audio_base64,
-            audio_mimetype=audio_mimetype,
-            image_base64=image_base64,
-            image_mimetype=image_mimetype,
-            persist_history=False,
+            sender_phone=sender_phone,
+            message_id=message_id,
+            audio_base64=None,
+            image_base64=None,
+            mimetype=self._stream_value(data, "mimetype", "mimetype"),
+            media_key=self._stream_value(data, "media_key", "mediaKey"),
+            message_json=self._stream_value(data, "message_json", "messageJson"),
+            customer_name=self._stream_value(data, "customer_name", "customerName")
         )
 
-        try:
-            ai_data = await chat_with_agent(chat_req)
-            agent_reply = ai_data.get("agent_reply")
+        dedup_key = f"chat:processed:{message_id}"
 
+        buffer_key = f"buffer:{seller_id}:{sender_phone}"
+        timer_key = f"timer:{seller_id}:{sender_phone}"
+
+        # Step 3: Execute LUA_BUFFER_ADD. If return is -1 (duplicate) -> XACK and return.
+        try:
+            llen = await self.redis.eval(
+                LUA_BUFFER_ADD,
+                3,
+                buffer_key,
+                dedup_key,
+                GUARDIAN_SET,
+                buffered_msg.model_dump_json(),
+                str(BUFFER_TTL),
+                str(DEDUP_TTL_SECONDS)
+            )
+        except Exception as e:
+            # Step 8: On Redis errors, fall back to immediate single-message processing.
+            log.error(f"Redis error during LUA_BUFFER_ADD for msg_id={msg_id}: {e}. Falling back to single processing.")
+            try:
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            except Exception as ack_error:
+                log.error(f"Failed to XACK after Redis fallback msg_id={msg_id}: {ack_error}")
+            await self._execute_batch([buffered_msg.model_dump_json()])
+            return
+
+        if llen == -1:
+            log.info(f"Duplicate WhatsApp message detected: message_id={message_id or msg_id}. Performing instant ACK and skipping.")
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            return
+
+        # Step 4: XACK the Redis Stream message immediately.
+        try:
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+        except Exception as e:
+            log.error(f"Failed to XACK buffered chat message msg_id={msg_id}: {e}. Dedup key remains for safe retry.")
+            return
+
+        # Step 5: If LLEN >= MESSAGE_BUFFER_MAX_SIZE, execute LUA_ATOMIC_FLUSH with ARGV[1]="" (force-flush).
+        if llen >= MESSAGE_BUFFER_MAX_SIZE:
+            log.info(f"Buffer size {llen} >= max size {MESSAGE_BUFFER_MAX_SIZE}. Force flushing.")
+            try:
+                flushed_msgs = await self.redis.eval(
+                    LUA_ATOMIC_FLUSH,
+                    3,
+                    timer_key,
+                    buffer_key,
+                    GUARDIAN_SET,
+                    ""
+                )
+            except Exception as e:
+                log.error(f"Redis error during force flush for {buffer_key}: {e}. Guardian will retry.")
+                return
+            if flushed_msgs:
+                await self._execute_batch(cast(List[str], flushed_msgs))
+            return
+
+        # Step 6: Attempt SET timer_key timestamp NX EX TIMER_TTL.
+        try:
+            timer_set = await self.redis.set(timer_key, str(timestamp), ex=TIMER_TTL, nx=True)
+        except Exception as e:
+            log.error(f"Redis error setting timer for {buffer_key}: {e}. Guardian will recover orphaned buffer.")
+            return
+        if not timer_set:
+            log.info(f"Timer key {timer_key} already set by another worker. Debouncer is active.")
+            return
+
+        self._spawn_debounce_task(seller_id, sender_phone, str(timestamp))
+
+    async def _debounce_task(self, seller_id: str, user_id: str, ts: str):
+        buffer_key = f"buffer:{seller_id}:{user_id}"
+        timer_key = f"timer:{seller_id}:{user_id}"
+        log.info(f"Debounce task started for {buffer_key} with ts={ts}")
+        try:
+            # Phase 1: sleep MESSAGE_DEBOUNCE_SECONDS / 2
+            await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS / 2.0)
+
+            # Execute a non‑destructive read (LRANGE without deleting) to check buffer size.
+            buffered_messages = await self.redis.lrange(buffer_key, 0, -1)
+            buffer_size = len(buffered_messages)
+            if buffer_size == 0:
+                log.info(f"Debounce Phase 1: Buffer for {buffer_key} already flushed. Exit.")
+                return
+            elif buffer_size == 1:
+                log.info(f"Debounce Phase 1: Buffer for {buffer_key} has 1 message. Waiting for Phase 2.")
+                # wait another MESSAGE_DEBOUNCE_SECONDS / 2 (Phase 2).
+                await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS / 2.0)
+                # Execute LUA_ATOMIC_FLUSH with ARGV[1]=ts
+                flushed_msgs = await self.redis.eval(
+                    LUA_ATOMIC_FLUSH,
+                    3,
+                    timer_key,
+                    buffer_key,
+                    GUARDIAN_SET,
+                    ts
+                )
+                if flushed_msgs:
+                    log.info(f"Debounce Phase 2: Flushed {len(flushed_msgs)} messages for {buffer_key}")
+                    await self._execute_batch(cast(List[str], flushed_msgs))
+            else:
+                log.info(f"Debounce Phase 1: Burst confirmed (size={buffer_size}) for {buffer_key}. Force-flushing.")
+                # burst confirmed -> execute LUA_ATOMIC_FLUSH with ARGV[1]="" (force‑flush) and call _execute_batch().
+                flushed_msgs = await self.redis.eval(
+                    LUA_ATOMIC_FLUSH,
+                    3,
+                    timer_key,
+                    buffer_key,
+                    GUARDIAN_SET,
+                    ""
+                )
+                if flushed_msgs:
+                    await self._execute_batch(cast(List[str], flushed_msgs))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error(f"Error in debounce task for {buffer_key}: {e}", exc_info=True)
+
+    async def _guardian_loop(self):
+        log.info("Buffer Guardian loop started.")
+        while self._running:
+            try:
+                await asyncio.sleep(GUARDIAN_INTERVAL)
+                # Scan GUARDIAN_SET with SMEMBERS
+                buffer_keys = await self.redis.smembers(GUARDIAN_SET)
+                if not buffer_keys:
+                    continue
+
+                for buffer_key in buffer_keys:
+                    # Check if the buffer key still exists with EXISTS
+                    exists = await self.redis.exists(buffer_key)
+                    if not exists:
+                        # Remove from the set
+                        await self.redis.srem(GUARDIAN_SET, buffer_key)
+                        log.info(f"Guardian: Removed expired buffer key {buffer_key} from {GUARDIAN_SET}")
+                        continue
+
+                    # Extract seller_id and user_id from buffer key "buffer:{seller_id}:{user_id}"
+                    parsed_key = self._parse_buffer_key(buffer_key)
+                    if parsed_key is None:
+                        await self.redis.srem(GUARDIAN_SET, buffer_key)
+                        log.warning(f"Guardian: Removed invalid buffer key {buffer_key} from {GUARDIAN_SET}")
+                        continue
+
+                    seller_id, user_id = parsed_key
+                    timer_key = f"timer:{seller_id}:{user_id}"
+                    timer_exists = await self.redis.exists(timer_key)
+                    if not timer_exists:
+                        log.warning(f"Guardian: Orphaned buffer detected for {buffer_key} (no active timer). Force-flushing.")
+                        # Execute LUA_ATOMIC_FLUSH with ARGV[1]=""
+                        flushed_msgs = await self.redis.eval(
+                            LUA_ATOMIC_FLUSH,
+                            3,
+                            timer_key,
+                            buffer_key,
+                            GUARDIAN_SET,
+                            ""
+                        )
+                        if flushed_msgs:
+                            await self._execute_batch(cast(List[str], flushed_msgs))
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.error(f"Error in Buffer Guardian loop: {e}", exc_info=True)
+
+    async def _execute_batch(self, raw_messages: List[str]):
+        if not raw_messages:
+            return
+
+        from app.main import BufferedMessage, chat_with_agent_batch, chat_with_agent, ChatRequest, download_media_from_evolution
+
+        # 1. Deserialize and sort by timestamp ascending
+        messages: List[BufferedMessage] = []
+        for raw_msg in raw_messages:
+            try:
+                if isinstance(raw_msg, bytes):
+                    raw_msg = raw_msg.decode("utf-8")
+                messages.append(BufferedMessage.model_validate_json(raw_msg))
+            except Exception as e:
+                log.error(f"Error deserializing buffered message: {e}")
+
+        if not messages:
+            return
+
+        messages.sort(key=lambda m: m.timestamp)
+
+        seller_id = messages[0].seller_id
+        sender_phone = messages[0].sender_phone
+        customer_name = None
+        for m in messages:
+            if m.customer_name:
+                customer_name = m.customer_name
+                break
+
+        # 1b. Persist each individual customer message via Spring Boot (Parallel)
+        log_tasks = []
+        for msg in messages:
+            content = msg.content
+            if not content:
+                if msg.type == "audio":
+                    content = "[رسالة صوتية]"
+                elif msg.type == "image":
+                    content = "[صورة]"
+                else:
+                    content = ""
+
+            dt = datetime.datetime.fromtimestamp(msg.timestamp, datetime.timezone.utc)
+            created_at_iso = dt.isoformat().replace("+00:00", "Z")
+            # Use original message_id if present, otherwise generate one
+            effective_msg_id = msg.message_id or str(uuid.uuid4())
+
+            log_tasks.append(
+                self._log_customer_message(
+                    seller_id=msg.seller_id,
+                    sender_phone=msg.sender_phone,
+                    content=content,
+                    message_id=effective_msg_id,
+                    created_at=created_at_iso
+                )
+            )
+
+        if log_tasks:
+            try:
+                log.info(f"Logging {len(log_tasks)} customer messages in parallel for batch.")
+                await asyncio.gather(*log_tasks, return_exceptions=True)
+            except Exception as e:
+                log.error(f"Error during parallel message logging: {e}")
+
+        # 2. For audio/image messages, download media. On failure, send fallback reply and mark skip=True (keep index)
+        skipped_indices: set[int] = set()
+        for i, msg in enumerate(messages):
+            if msg.type in {"audio", "image"}:
+                if not msg.message_json:
+                    log.warning(f"{msg.type.title()} message missing media keys in batch")
+                    await self._send_fallback_reply(seller_id, sender_phone, msg.type)
+                    skipped_indices.add(i)
+                    continue
+                try:
+                    log.info(f"Downloading {msg.type} for batch processing, seller={seller_id}")
+                    media_bytes, media_mimetype = await download_media_from_evolution(seller_id, msg.message_json)
+                    if media_mimetype == "application/octet-stream":
+                        media_mimetype = msg.mimetype or media_mimetype
+                    if msg.type == "audio":
+                        messages[i] = msg.model_copy(update={
+                            "audio_base64": base64.b64encode(media_bytes).decode("utf-8"),
+                            "mimetype": media_mimetype or "audio/ogg; codecs=opus",
+                        })
+                    else:
+                        messages[i] = msg.model_copy(update={
+                            "image_base64": base64.b64encode(media_bytes).decode("utf-8"),
+                            "mimetype": media_mimetype or "image/jpeg",
+                        })
+                except Exception as e:
+                    log.error(f"Failed to download {msg.type} for batch processing: {e}")
+                    await self._send_fallback_reply(seller_id, sender_phone, msg.type)
+                    skipped_indices.add(i)
+
+        non_skipped_msgs = [messages[i] for i in range(len(messages)) if i not in skipped_indices]
+        if not non_skipped_msgs:
+            log.warning("All messages in batch were skipped. Aborting execution.")
+            return
+
+        # 3. Build a concatenated preview text for _upsert_conversation
+        preview_parts = []
+        for msg in non_skipped_msgs:
+            if msg.type == "text":
+                preview_parts.append(msg.content)
+            elif msg.type == "audio":
+                preview_parts.append("[رسالة صوتية]")
+            elif msg.type == "image":
+                preview_parts.append("[صورة]")
+
+        preview_text = " ".join(preview_parts)[:200]
+
+        # Combined status/priority computed from all non-skipped messages
+        combined_status = "AI_HANDLING"
+        for msg in non_skipped_msgs:
+            status = classify_message(msg.content)
+            if status == "REQUIRES_ATTENTION":
+                combined_status = "REQUIRES_ATTENTION"
+                break
+            elif status == "HOT_LEAD":
+                combined_status = "HOT_LEAD"
+
+        combined_delta = priority_delta(combined_status)
+
+        last_msg = non_skipped_msgs[-1]
+        dt = datetime.datetime.fromtimestamp(last_msg.timestamp, datetime.timezone.utc)
+        last_created_at = dt.isoformat().replace("+00:00", "Z")
+        last_effective_msg_id = last_msg.message_id or str(uuid.uuid4())
+
+        try:
+            # 4. Call _upsert_conversation() ONCE
+            conversation = await self._upsert_conversation(
+                seller_id=seller_id,
+                sender_phone=sender_phone,
+                customer_name=customer_name,
+                last_message=preview_text,
+                status=combined_status,
+                delta=combined_delta,
+                record_history=False,  # Don't record the concatenated preview as a real message
+                message_id=last_effective_msg_id,
+                created_at=last_created_at,
+            )
+
+            if conversation.get("status") == "HUMAN_TAKEN":
+                log.info(f"Conversation is HUMAN_TAKEN; aborting batch AI call for seller={seller_id}, user={sender_phone}")
+                return
+
+            # 5. Fetch custom_prompt ONCE
+            custom_prompt = await self._fetch_custom_prompt(seller_id)
+
+            # 6. If 1 message -> call chat_with_agent(). If 2+ messages -> call chat_with_agent_batch().
+            if len(non_skipped_msgs) == 1:
+                msg = non_skipped_msgs[0]
+                chat_req = ChatRequest(
+                    seller_id=msg.seller_id,
+                    user_id=msg.sender_phone,
+                    message=msg.content,
+                    custom_prompt=custom_prompt,
+                    audio_base64=msg.audio_base64,
+                    audio_mimetype=msg.mimetype if msg.type == "audio" else None,
+                    image_base64=msg.image_base64,
+                    image_mimetype=msg.mimetype if msg.type == "image" else None,
+                    persist_history=True,  # In batch, we want history persisted
+                )
+                ai_data = await chat_with_agent(chat_req)
+            else:
+                ai_data = await chat_with_agent_batch(
+                    messages=non_skipped_msgs,
+                    seller_id=seller_id,
+                    user_id=sender_phone,
+                    custom_prompt=custom_prompt,
+                )
+
+            agent_reply = ai_data.get("agent_reply")
             if not agent_reply:
                 raise Exception("Empty reply from AI service")
+
+            # 7. Send reply to Spring Boot
+            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
+            reply_payload = {
+                "sellerId": seller_id,
+                "phone": sender_phone,
+                "agentReply": agent_reply
+            }
+            log.info(f"Sending batch reply to Spring Boot for user={sender_phone}")
+            async with httpx.AsyncClient() as client:
+                sb_resp = await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
+                sb_resp.raise_for_status()
+
         except Exception as e:
-            log.error(f"AI Chat Logic failed: {e}")
-            raise
-
-        # 2. Call Spring Boot to send reply
-        spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
-        reply_payload = {
-            "sellerId": seller_id,
-            "phone": sender_phone,
-            "agentReply": agent_reply
-        }
-        
-        log.info(f"Sending reply to Spring Boot for messageId={msg_id}")
-        async with httpx.AsyncClient() as client:
-            sb_resp = await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
-            sb_resp.raise_for_status()
-
-        # 3. ACK
-        await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-        log.info(f"Successfully processed and ACKed chat messageId={msg_id}")
+            log.error(f"Batch execution failed: {e}", exc_info=True)
+            # 8. On failure, write to DLQ chat:dead with batch details (no retry, dedup keys are set)
+            dlq_payload = {
+                "seller_id": seller_id,
+                "sender_phone": sender_phone,
+                "batch_size": str(len(raw_messages)),
+                "raw_messages": json.dumps(raw_messages),
+                "final_error": str(e),
+                "failed_at": str(asyncio.get_event_loop().time())
+            }
+            try:
+                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
+            except Exception as dlq_err:
+                log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
 
     async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
         try:
-            message_id = data.get("messageId")
-            if message_id:
-                dedup_key = f"chat:processed:{message_id}"
-                try:
-                    await self.redis.delete(dedup_key)
-                    log.info(f"Cleared dedup key {dedup_key} due to failure, allowing retry.")
-                except Exception as re:
-                    log.error(f"Failed to delete dedup key {dedup_key} on failure: {re}")
-
             retries = int(data.get("retries", 0))
 
             if retries >= MAX_RETRIES:
@@ -280,10 +622,31 @@ class ChatWorker:
                 new_payload = {**data, "retries": str(retries + 1)}
                 await self.redis.xadd(STREAM_KEY, new_payload)
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                
+
         except Exception as e:
             log.error(f"Critical error in failure handler for chat {msg_id}: {e}")
             traceback.print_exc()
+
+    async def _log_customer_message(
+            self,
+            seller_id: str,
+            sender_phone: str,
+            content: str,
+            message_id: str,
+            created_at: str,
+    ) -> None:
+        log_url = f"{self._gateway_base_url()}/api/internal/chat/log-message"
+        payload = {
+            "sellerId": seller_id,
+            "phone": sender_phone,
+            "role": "CUSTOMER",
+            "content": content,
+            "messageId": message_id,
+            "createdAt": created_at,
+        }
+        async with httpx.AsyncClient() as client:
+            response = await client.post(log_url, json=payload, timeout=10.0)
+            response.raise_for_status()
 
     async def _send_fallback_reply(self, seller_id: str, sender_phone: str, message_type: str = "audio"):
         """Send a graceful fallback message when media processing fails."""
@@ -312,6 +675,9 @@ class ChatWorker:
             last_message: str,
             status: str,
             delta: int,
+            record_history: bool = True,
+            message_id: Optional[str] = None,
+            created_at: Optional[str] = None,
     ) -> Dict[str, str]:
         upsert_url = f"{self._gateway_base_url()}/api/internal/conversations/upsert"
         payload = {
@@ -322,6 +688,9 @@ class ChatWorker:
             "lastMessageRole": "CUSTOMER",
             "status": status,
             "priorityDelta": delta,
+            "recordHistory": record_history,
+            "messageId": message_id,
+            "createdAt": created_at,
         }
         async with httpx.AsyncClient() as client:
             response = await client.put(upsert_url, json=payload, timeout=10.0)
@@ -358,5 +727,25 @@ class ChatWorker:
             if gateway_url.endswith(suffix):
                 return gateway_url[:-len(suffix)]
         return gateway_url
+
+    def _spawn_debounce_task(self, seller_id: str, user_id: str, ts: str) -> None:
+        task = asyncio.create_task(self._debounce_task(seller_id, user_id, ts))
+        self._debounce_tasks.add(task)
+        task.add_done_callback(self._debounce_tasks.discard)
+
+    @staticmethod
+    def _parse_buffer_key(buffer_key: str) -> Optional[Tuple[str, str]]:
+        try:
+            prefix, seller_id, user_id = buffer_key.split(":", 2)
+        except ValueError:
+            return None
+
+        if prefix != "buffer" or not seller_id or not user_id:
+            return None
+        return seller_id, user_id
+
+    @staticmethod
+    def _stream_value(data: Dict[str, str], snake_case_key: str, legacy_key: str) -> Optional[str]:
+        return data.get(snake_case_key) or data.get(legacy_key)
 
 chat_worker = ChatWorker()

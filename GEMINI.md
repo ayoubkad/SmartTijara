@@ -60,6 +60,17 @@ The project is structured as a microservices architecture managed via Docker Com
 
 ---
 
+## 🧩 MCP Servers
+
+This project is configured with Model Context Protocol (MCP) servers to enhance AI capabilities:
+
+*   **Playwright**: Enables the AI to interact with web pages, perform automated testing, and scrape data.
+*   **Chrome DevTools**: Provides deep integration with Chrome for debugging, performance analysis, and DOM manipulation.
+
+Configuration is located in `.ai/mcp/mcp.json` and local CLI settings in `.gemini/settings.json`.
+
+---
+
 ## 🛠 Development Conventions
 
 ### General

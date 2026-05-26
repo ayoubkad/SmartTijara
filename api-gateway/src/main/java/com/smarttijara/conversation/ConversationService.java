@@ -253,7 +253,24 @@ public class ConversationService {
             String lastMessage,
             String lastMessageRole,
             String status,
-            int priorityDelta
+            int priorityDelta,
+            Boolean recordHistory
+    ) {
+        return upsert(sellerId, customerPhone, customerName, lastMessage, lastMessageRole, status, priorityDelta, recordHistory, null, null);
+    }
+
+    @Transactional
+    public ConversationDTOs.ConversationSummary upsert(
+            UUID sellerId,
+            String customerPhone,
+            String customerName,
+            String lastMessage,
+            String lastMessageRole,
+            String status,
+            int priorityDelta,
+            Boolean recordHistory,
+            String messageId,
+            Instant createdAt
     ) {
         if (!StringUtils.hasText(customerPhone)) {
             throw new IllegalArgumentException("Customer phone is required.");
@@ -284,8 +301,12 @@ public class ConversationService {
         }
 
         if (StringUtils.hasText(lastMessage) && StringUtils.hasText(lastMessageRole)) {
-            String messageId = appendHistory(conversation.getSellerId(), phone, lastMessageRole.trim().toUpperCase(), lastMessage.trim());
-            conversation.setLastMessageId(messageId);
+            if (!Boolean.FALSE.equals(recordHistory)) {
+                String msgId = appendHistory(conversation.getSellerId(), phone, lastMessageRole.trim().toUpperCase(), lastMessage.trim(), messageId, createdAt);
+                conversation.setLastMessageId(msgId);
+            } else if (StringUtils.hasText(messageId)) {
+                conversation.setLastMessageId(messageId);
+            }
         }
 
         if (!MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
@@ -382,23 +403,51 @@ public class ConversationService {
         }
     }
 
-    private String appendHistory(UUID sellerId, String customerPhone, String role, String content) {
-        String messageId = UUID.randomUUID().toString();
+    public String appendHistory(UUID sellerId, String customerPhone, String role, String content, String messageId, Instant createdAt) {
+        String id = StringUtils.hasText(messageId) ? messageId : UUID.randomUUID().toString();
+        Instant created = createdAt != null ? createdAt : Instant.now();
         try {
             String historyKey = historyKey(sellerId, customerPhone);
             String payload = objectMapper.writeValueAsString(Map.of(
-                    "id", messageId,
-                    "role", role,
+                    "id", id,
+                    "role", normalizeRole(role),
                     "content", content,
-                    "createdAt", Instant.now().toString()
+                    "createdAt", created.toString()
             ));
             redisTemplate.opsForList().rightPush(historyKey, payload);
             redisTemplate.expire(historyKey, HISTORY_TTL);
+            publishMessage(sellerId, customerPhone, id, role, content, created);
         } catch (Exception exception) {
             log.warn("Could not append conversation history sellerId={} phone={} error={}",
                     sellerId, customerPhone, exception.getMessage());
         }
-        return messageId;
+        return id;
+    }
+
+    private void publishMessage(UUID sellerId, String phone, String id, String role, String content, Instant createdAt) {
+        conversationRepository.findBySellerIdAndCustomerPhone(sellerId, phone).ifPresent(conversation -> {
+            try {
+                Map<String, Object> messagePayload = Map.of(
+                        "conversationId", conversation.getId(),
+                        "message", new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt)
+                );
+                String json = objectMapper.writeValueAsString(messagePayload);
+                Map<String, String> event = new HashMap<>();
+                event.put("event", "message");
+                event.put("data", json);
+                event.put("payload", json);
+
+                String streamKey = STREAM_KEY_PREFIX + sellerId;
+                redisTemplate.opsForStream().add(streamKey, event);
+                redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + sellerId, objectMapper.writeValueAsString(event));
+            } catch (Exception e) {
+                log.warn("Failed to publish message event for sellerId={} phone={}", sellerId, phone, e);
+            }
+        });
+    }
+
+    private String appendHistory(UUID sellerId, String customerPhone, String role, String content) {
+        return appendHistory(sellerId, customerPhone, role, content, null, null);
     }
 
     private static boolean isSameLastMessage(Conversation conversation, String role, String content) {

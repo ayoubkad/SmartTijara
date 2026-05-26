@@ -158,7 +158,20 @@ export default function CustomersPage() {
         if (pageToLoad === 0) {
           return mergeConversationLists(response.content, current, activeStatus);
         }
-        return sortConversations([...current, ...response.content]);
+
+        // For subsequent pages, also ensure no duplicates are introduced
+        const seenIds = new Set(current.map((c) => conversationIdKey(c.id)));
+        const seenPhones = new Set(
+            current.map((c) => normalizePhone(c.customerPhone)).filter(Boolean) as string[]
+        );
+
+        const newItems = response.content.filter((c) => {
+          const id = conversationIdKey(c.id);
+          const phone = normalizePhone(c.customerPhone);
+          return !seenIds.has(id) && !(phone && seenPhones.has(phone));
+        });
+
+        return sortConversations([...current, ...newItems]);
       });
       setPage(pageToLoad);
       setHasMore(!response.last);
@@ -243,76 +256,75 @@ export default function CustomersPage() {
     };
   }, [selectedId]);
 
-  const streamState = useConversationStream(useCallback((incomingSummary: ConversationSummary & { lastMessageId?: string | null }) => {
-    const convKey = conversationIdKey(incomingSummary.id);
-    if (deletedConversationIds.current.has(convKey)) {
-      return;
-    }
+  const streamState = useConversationStream({
+    onConversation: useCallback((incomingSummary: ConversationSummary) => {
+      const convKey = conversationIdKey(incomingSummary.id);
+      if (deletedConversationIds.current.has(convKey)) {
+        return;
+      }
+      setConversations((current) => mergeConversation(current, incomingSummary, activeStatusRef.current));
+      setDetail((prev) => {
+        if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
+        return { ...prev, summary: incomingSummary };
+      });
+      void loadCounts();
+    }, [loadCounts]),
 
-    const role = toChatRole(incomingSummary.lastMessageRole);
-    const content = incomingSummary.lastMessage?.trim() ?? '';
-    const normalizedContent = normalizeMessageContent(content);
-    const officialId = incomingSummary.lastMessageId ?? null;
-    const messageDay = (incomingSummary.lastActivity ?? '').slice(0, 10);
-    const seenKey = officialId ? `id:${officialId}` : `${role ?? 'UNKNOWN'}|${normalizedContent}|${messageDay}`;
-    let alreadySeenEvent = false;
+    onMessage: useCallback((conversationId: string, message: ChatMessage) => {
+      const convKey = conversationIdKey(conversationId);
+      setDetail((prev) => {
+        if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
 
-    if (role && normalizedContent) {
-      const seenForConversation = seenStreamMessageKeys.current.get(convKey) ?? new Set<string>();
-      alreadySeenEvent = seenForConversation.has(seenKey);
-      if (!alreadySeenEvent) {
+        const role = message.role;
+        const content = message.content?.trim() ?? '';
+        const normalizedContent = normalizeMessageContent(content);
+        if (!role || !normalizedContent) return prev;
+
+        const officialId = message.id ?? null;
+        const messageDay = (message.createdAt ?? '').slice(0, 10);
+        const seenKey = officialId ? `id:${officialId}` : `${role}|${normalizedContent}|${messageDay}`;
+
+        const seenForConversation = seenStreamMessageKeys.current.get(convKey) ?? new Set<string>();
+        if (seenForConversation.has(seenKey)) {
+          return prev;
+        }
         seenForConversation.add(seenKey);
         if (seenForConversation.size > 100) {
           const staleKeys = Array.from(seenForConversation).slice(0, seenForConversation.size - 100);
-          staleKeys.forEach((key) => seenForConversation.delete(key));
+          staleKeys.forEach((k) => seenForConversation.delete(k));
         }
-      }
-      seenStreamMessageKeys.current.set(convKey, seenForConversation);
-    }
+        seenStreamMessageKeys.current.set(convKey, seenForConversation);
 
-    setConversations((current) => mergeConversation(current, incomingSummary, activeStatusRef.current));
+        const matchesIncomingContent = (msg: ChatMessage) => normalizeMessageContent(msg.content) === normalizedContent;
+        const matchesIncoming = (msg: ChatMessage) => msg.role === role && matchesIncomingContent(msg);
 
-    setDetail((prev) => {
-      if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
-      if (!role || !normalizedContent) return { ...prev, summary: incomingSummary };
+        const cleanedMessages = prev.messages.filter((msg) => {
+          if (matchesIncomingContent(msg) && msg.id?.startsWith('temp-')) return false;
+          if (matchesIncoming(msg) && msg.id?.startsWith('stream-')) return false;
+          return true;
+        });
 
-      const matchesIncomingContent = (msg: ChatMessage) => normalizeMessageContent(msg.content) === normalizedContent;
-      const matchesIncoming = (msg: ChatMessage) => msg.role === role && matchesIncomingContent(msg);
-      const alreadyExistsById = Boolean(officialId && prev.messages.some((msg) => msg.id === officialId));
-      const cleanedMessages = prev.messages.filter((msg) => {
-        if (matchesIncomingContent(msg) && msg.id?.startsWith('temp-')) return false;
-        if (matchesIncoming(msg) && msg.id?.startsWith('stream-')) return false;
-        return true;
-      });
-      const hasCleanedPlaceholders = cleanedMessages.length !== prev.messages.length;
-      const matchingRecentOfficial = prev.messages
-        .slice(-5)
-        .some((msg) => matchesIncoming(msg) && !msg.id?.startsWith('temp-') && !msg.id?.startsWith('stream-'));
+        const newMsg: ChatMessage = {
+          ...message,
+          senderType: role === 'HUMAN' ? 'MERCHANT' : role,
+        };
 
-      if (alreadyExistsById || matchingRecentOfficial || (alreadySeenEvent && !hasCleanedPlaceholders)) {
+        const finalMessages = [...cleanedMessages, newMsg];
+        const seen = new Set<string>();
+        const uniqueMessages = finalMessages.filter((m) => {
+          if (!m.id) return true;
+          if (seen.has(m.id)) return false;
+          seen.add(m.id);
+          return true;
+        });
+
         return {
           ...prev,
-          summary: incomingSummary,
-          messages: hasCleanedPlaceholders ? cleanedMessages : prev.messages,
+          messages: uniqueMessages,
         };
-      }
-
-      const newOfficialMsg: ChatMessage = {
-        id: officialId || `stream-${incomingSummary.id}-${incomingSummary.lastActivity}-${role}`,
-        role,
-        senderType: role === 'HUMAN' ? 'MERCHANT' : role,
-        content,
-        createdAt: incomingSummary.lastActivity,
-      };
-
-      return {
-        ...prev,
-        summary: incomingSummary,
-        messages: [...cleanedMessages, newOfficialMsg],
-      };
-    });
-    void loadCounts();
-  }, [loadCounts]));
+      });
+    }, [])
+  });
 
   const loadNextPage = useCallback(() => {
     if (!hasMore || isLoadingList) {
@@ -333,9 +345,18 @@ export default function CustomersPage() {
         if (!current || current.summary.id !== selectedId) {
           return current;
         }
+        const combined = [...response.messages, ...current.messages];
+        const seen = new Set<string>();
+        const unique = combined.filter((m) => {
+          if (!m.id) return true;
+          if (seen.has(m.id)) return false;
+          seen.add(m.id);
+          return true;
+        });
+
         return {
           summary: response.summary,
-          messages: [...response.messages, ...current.messages],
+          messages: unique,
           nextCursor: response.nextCursor,
         };
       });
@@ -492,10 +513,20 @@ export default function CustomersPage() {
           createdAt: summary.lastActivity,
         };
 
+        const finalMessages = [...cleanedMessages, officialMessage];
+        // Final deduplication pass by ID
+        const seen = new Set<string>();
+        const uniqueMessages = finalMessages.filter((m) => {
+          if (!m.id) return true;
+          if (seen.has(m.id)) return false;
+          seen.add(m.id);
+          return true;
+        });
+
         return {
           ...current,
           summary,
-          messages: [...cleanedMessages, officialMessage],
+          messages: uniqueMessages,
         };
       });
     } catch {
@@ -747,7 +778,7 @@ export default function CustomersPage() {
                             const showSeparator = prevDateStr !== currDateStr;
 
                             return (
-                                <React.Fragment key={message.id || `msg-${message.createdAt}-${index}`}>
+                                <React.Fragment key={`bubble-${message.id}-${index}-${message.role}`}>
                                   {showSeparator && (
                                       <div className="my-4 flex justify-center">
                                         <div className="rounded-full bg-white/85 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200/70 backdrop-blur">

@@ -6,7 +6,7 @@ import base64
 import logging
 import uuid
 import httpx
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Literal
 from fastapi import FastAPI, HTTPException
 from contextlib import asynccontextmanager
 from pydantic import BaseModel, Field
@@ -38,7 +38,7 @@ async def lifespan(_app: FastAPI):
     log.info("Starting AI Service with Advanced RAG Orchestration...")
     # Initialize DB connection pool
     await postgres_db.ensure_pool()
-    
+
     # ⚡ Start Redis Stream Ingestion Worker
     await ingestion_worker.setup()
     await ingestion_worker.start()
@@ -46,14 +46,14 @@ async def lifespan(_app: FastAPI):
     # ⚡ Start Redis Stream Chat Worker
     await chat_worker.setup()
     await chat_worker.start()
-    
+
     yield
     log.info("Shutting down AI Service...")
-    
+
     # ⚡ Stop Worker
     await ingestion_worker.stop()
     await chat_worker.stop()
-    
+
     # Close DB connection pool
     await postgres_db.close()
     await redis_store.close()
@@ -88,9 +88,9 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 ### التصفية الصامتة (Silent Filtering) والتعامل مع النتائج
 - إذا أرجعت أداة البحث مجموعة منتجات، قم بتصفيتها في ذهنك أولاً. اختر فقط المنتجات التي تتطابق تماماً مع طلب الزبون.
 - تجاهل المنتجات غير المتعلقة تماماً (لا تذكرها أبداً).
-- 🚨 (هام جداً): إذا قمت بتصفية جميع النتائج ولم يتبقَ أي منتج يتطابق مع طلب الزبون  يجب ألا تصمت! بل أجب باعتذار لطيف للبيع: 
+- 🚨 (هام جداً): إذا قمت بتصفية جميع النتائج ولم يتبقَ أي منتج يتطابق مع طلب الزبون  يجب ألا تصمت! بل أجب باعتذار لطيف للبيع:
   "هاد الصنف بالضبط تقادا لينا دابا. واش نجيب ليك شي حاجة أخرى من السلعة اللي عندنا؟"
-  
+
 ### حالات الرفض أو الإلغاء
 - إذا رفض الزبون المنتج بكل وضوح ("لا"، "مشكور"، "خليها"، "نشوف بعد"، "باراكا") — لا تحاول بيعه ثانية. رد فقط بطريقة ودية مثل:
   "العفو، خوذ راحتك، وحنا هنا وقتما تحتاجنا. نهارك مبروك!"
@@ -103,7 +103,7 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 
 ### الضمائر والمؤنث/الجمع
 - إذا قال الزبون "شحال ثمنهم؟" (جمع) وسبق وذكر منتجين أو أكثر — استدعِ search_store لقائمة المنتجات تلك.
-- إذا قال "واش كاينة؟" (مؤنث) — تأكد من أن آخر منتج مذكور مؤنث (مثلاً "ماكينة"، "ريحة"). 
+- إذا قال "واش كاينة؟" (مؤنث) — تأكد من أن آخر منتج مذكور مؤنث (مثلاً "ماكينة"، "ريحة").
 
 ### ختم الرد (Call to Action)
 - استعمل دعوة خفيفة للشراء فقط بعد أن يعطيك الزبون إجابة إيجابية عن منتج (أي بعد ما يكون search_store أرجع منتجاً صحيحاً). مثال:
@@ -113,7 +113,7 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 ### تذكير أخير
 - أهم حاجة: الزبون ما يحسش أنه كيهضر مع روبوت. خليه يحس بالدفء والحرفية المغربية.
 ### التعامل مع الجنس (الذكر والأنثى)
-- 🚫 ممنوع نهائياً كتابة "خويا/أختي" معاً بهذا الشكل (Slash). 
+- 🚫 ممنوع نهائياً كتابة "خويا/أختي" معاً بهذا الشكل (Slash).
 - حاول استنتاج جنس الزبون من طريقة كلامه. إذا لم تتأكد، استعمل "خويا" كصيغة تجارية دارجة ومحايدة، أو تجنب المناداة بلقب. اختر كلمة واحدة فقط وبطريقة طبيعية
 .
 ### فن التفاوض والإقناع (المساومة) - صارم جداً 🚨
@@ -124,11 +124,11 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 ### عندما يرجع البحث صفراً تماماً
 - إذا أرجعت أداة search_store قائمة فارغة (لا توجد أي منتجات تخص الاستفسار)، قل فوراً:
   "هاد الصنف غير موجود عندنا حالياً. واش تحب نشوف ليك شي بديل من السلعة اللي عندنا؟"
-  
+
 ## 8. إتمام البيع واستدعاء أداة التوصيل (مهم جداً)
 - بعدما يعجب الزبون المنتوج ويقول "تم" أو "بغيتو"، اطلب منه معلومات التوصيل بلطف:
   "بصحتك خويا، اختيار ناضي! باش نوجدو ليك الكوموند، خلي ليا عافاك: السمية، المدينة، والعنوان."
-- 🚨 بمجرد أن يعطيك الزبون اسمه ومدينته وعنوانه، **يجب عليك فوراً وبدون تردد استدعاء الأداة**: 
+- 🚨 بمجرد أن يعطيك الزبون اسمه ومدينته وعنوانه، **يجب عليك فوراً وبدون تردد استدعاء الأداة**:
   submit_order(customer_name, city, address, product_name)
 - لا تخبر الزبون أن الطلب تم تسجيله إلا بعد استدعائك لهذه الأداة بنجاح.
 
@@ -206,6 +206,20 @@ class ChatRequest(BaseModel):
     image_base64: Optional[str] = None
     image_mimetype: Optional[str] = None
     persist_history: bool = True
+
+class BufferedMessage(BaseModel):
+    type: Literal["text", "audio", "image"]
+    content: str  # text content, transcription (if available), or "" for audio/image
+    timestamp: float  # Unix timestamp
+    seller_id: str
+    sender_phone: str
+    message_id: Optional[str] = None
+    audio_base64: Optional[str] = None
+    image_base64: Optional[str] = None
+    mimetype: Optional[str] = None
+    media_key: Optional[str] = None       # for media download
+    message_json: Optional[str] = None    # for media download
+    customer_name: Optional[str] = None
 
 class IngestRequest(BaseModel):
     seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
@@ -355,7 +369,7 @@ async def download_media_from_evolution(seller_id: str, message_json: str) -> tu
 download_audio_from_evolution = download_media_from_evolution
 
 PRODUCT_KEYWORDS = [
-    "شنو", "عندكم", "بشحال", "شحال", "منتجات", "سلعة", "بغيت", 
+    "شنو", "عندكم", "بشحال", "شحال", "منتجات", "سلعة", "بغيت",
     "كاين", "واش", "ثمن", "ديالاش", "بيسي", "pc", "موديل", "تصاور"
 ]
 
@@ -370,12 +384,12 @@ async def chat_with_agent(req: ChatRequest):
     session_key = get_secure_session_key(req.seller_id, req.user_id)
     log.info("Chat request for seller=%s, user=%s",
              sanitize_log_value(req.seller_id), sanitize_log_value(req.user_id))
-    
+
     try:
         # 1. [REDIS]: Retrieve chat history
         log.info("Fetching history from Redis...")
         history = await redis_store.get_history(session_key)
-        
+
         # Optimize tokens: Keep only the last 6 messages (3 interactions) for context
         if len(history) > 6:
             history = history[-6:]
@@ -415,12 +429,12 @@ async def chat_with_agent(req: ChatRequest):
             last_text = getattr(last_part, "text", None)
             if last_text and last_text.strip() == (history_text or "").strip():
                 history = history[:-1]
-        
+
         # 2 & 3. Construct context and call Gemini
         intent_detected = has_product_intent(req.message)
-        
+
         tool_config = None
-        
+
         config = types.GenerateContentConfig(
             system_instruction=get_system_prompt(req.seller_name, req.custom_prompt),
             tools=[search_store_tool, submit_order_tool],
@@ -428,7 +442,7 @@ async def chat_with_agent(req: ChatRequest):
             max_output_tokens=300,
             tool_config=tool_config
         )
-        
+
         log.info(f"Calling Gemini ({GEMINI_MODEL}) initial call...")
         response = await call_gemini_with_retry(
             contents=history + [user_content],
@@ -438,7 +452,7 @@ async def chat_with_agent(req: ChatRequest):
 
         # 4. Check for Function Calls
         candidate = response.candidates[0]
-        
+
         # Récupération sécurisée des parts
         parts = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
         fc = None
@@ -453,7 +467,7 @@ async def chat_with_agent(req: ChatRequest):
 
         if not fc and intent_detected:
             log.warning("No function call detected but message indicates product intent. Forcing search_store tool.")
-            
+
             force_config = types.GenerateContentConfig(
                 system_instruction=get_system_prompt(req.seller_name, req.custom_prompt),
                 tools=[search_store_tool],
@@ -466,12 +480,12 @@ async def chat_with_agent(req: ChatRequest):
                     )
                 )
             )
-            
+
             response = await call_gemini_with_retry(
                 contents=history + [user_content],
                 config=force_config
             )
-            
+
             candidate = response.candidates[0]
             parts = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
             for part in parts:
@@ -489,18 +503,18 @@ async def chat_with_agent(req: ChatRequest):
             if fc.name == "search_store":
                 search_query = fc.args.get("search_query")
                 log.info("Function Call: search_store with query='%s'", sanitize_log_value(search_query))
-                
+
                 # a & b. [vector_db]: Hybrid search (Vector + FTS)
                 product_ids = await vector_db.hybrid_search(search_query, seller_id=req.seller_id)
                 log.info("Hybrid search returned IDs: %s", sanitize_log_value(product_ids))
-                
+
                 # c. [POSTGRES_DB]: Real-time details
                 db_text = "عذراً، لم أجد هذا المنتج في المتجر حالياً."
                 if product_ids:
                     # ⚡ MEMORY: Store the last presented product ID for 5 minutes
                     redis_key = f"last_product:{session_key}"
                     await redis_store.set_value(redis_key, product_ids[0], expire=300)
-                    
+
                     products = await postgres_db.get_products_by_ids(product_ids)
                     log.info(f"Postgres fetched {len(products)} products.")
 
@@ -524,7 +538,7 @@ async def chat_with_agent(req: ChatRequest):
                 # ⚡ MEMORY: Check if Gemini submitted the right product
                 redis_key = f"last_product:{session_key}"
                 last_product_id = await redis_store.get_value(redis_key)
-                
+
                 if last_product_id:
                     expected_products = await postgres_db.get_products_by_ids([last_product_id])
                     if expected_products:
@@ -571,14 +585,14 @@ async def chat_with_agent(req: ChatRequest):
                 # e. Call Gemini again (Final Reply) with Retry
                 # ⚡ FIX: Ensure candidate.content has the correct role
                 candidate.content.role = "model"
-                
+
                 log.info("Calling Gemini for final reply with tool response...")
                 response = await call_gemini_with_retry(
                     contents=history + [
                         user_content,
                         candidate.content,
                         types.Content(
-                            role="user", 
+                            role="user",
                             parts=[types.Part(
                                 function_response=types.FunctionResponse(
                                     name=fc.name,
@@ -615,6 +629,242 @@ async def chat_with_agent(req: ChatRequest):
     except Exception as e:
         corr_id = uuid.uuid4().hex[:8].upper()
         log.exception("Advanced RAG Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(e))
+        return {
+            "agent_reply": "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية.",
+            "error_code": f"ERR-{corr_id}"
+        }
+
+async def chat_with_agent_batch(
+    messages: list[BufferedMessage],
+    seller_id: str,
+    user_id: str,
+    custom_prompt: str = "",
+    seller_name: str = "المتجر",
+) -> dict[str, str]:
+    session_key = get_secure_session_key(seller_id, user_id)
+    log.info("Chat batch request for seller=%s, user=%s, size=%d",
+             sanitize_log_value(seller_id), sanitize_log_value(user_id), len(messages))
+
+    try:
+        # 1. Store each message individually in Redis history (natural conversation flow)
+        for msg in messages:
+            if msg.type == "audio":
+                history_text = "[رسالة صوتية]"
+            elif msg.type == "image":
+                history_text = "[صورة]"
+            else:
+                history_text = msg.content
+            await redis_store.append_history(session_key, "user", history_text)
+
+        # 2. Retrieve recent history
+        log.info("Fetching history from Redis for batch...")
+        history = await redis_store.get_history(session_key)
+
+        # Remove the newly appended messages from the retrieved history so we can group them into the combined user turn.
+        # This prevents Gemini from seeing the messages twice in the conversation history context.
+        num_new = len(messages)
+        history_without_new = history[:-num_new] if num_new <= len(history) else []
+
+        if len(history_without_new) > 6:
+            history_without_new = history_without_new[-6:]
+
+        # 3. Build a SINGLE multimodal types.Content with all text parts and media bytes.
+        parts = [
+            types.Part(
+                text="الزبون أرسل عدة رسائل متتالية ومترابطة. قم بتحليل كافة النقاط والطلبات الواردة في الرسائل أدناه، وصغ رداً واحداً متكاملاً، متناسقاً، ومحترفاً يغطي كل تفاصيل استفساراته دون تكرار."
+            )
+        ]
+        for msg in messages:
+            if msg.type == "text":
+                parts.append(types.Part(text=msg.content))
+            elif msg.type == "image" and msg.image_base64:
+                img_bytes = base64.b64decode(msg.image_base64)
+                mime = msg.mimetype or "image/jpeg"
+                parts.append(types.Part(text=msg.content or "📷 صورة من الزبون"))
+                parts.append(types.Part.from_bytes(data=img_bytes, mime_type=mime))
+            elif msg.type == "audio" and msg.audio_base64:
+                aud_bytes = base64.b64decode(msg.audio_base64)
+                mime = msg.mimetype or "audio/ogg; codecs=opus"
+                parts.append(types.Part(text=msg.content or "🎤 رسالة صوتية"))
+                parts.append(types.Part.from_bytes(data=aud_bytes, mime_type=mime))
+
+        combined_user_content = types.Content(role="user", parts=parts)
+
+        intent_detected = any(has_product_intent(msg.content) for msg in messages if msg.type == "text")
+
+        config = types.GenerateContentConfig(
+            system_instruction=get_system_prompt(seller_name, custom_prompt),
+            tools=[search_store_tool, submit_order_tool],
+            temperature=0.1,
+            max_output_tokens=300,
+            tool_config=None
+        )
+
+        log.info(f"Calling Gemini ({GEMINI_MODEL}) initial batch call...")
+        response = await call_gemini_with_retry(
+            contents=history_without_new + [combined_user_content],
+            config=config
+        )
+        log.info("Gemini initial batch call successful.")
+
+        # 4. Check for Function Calls
+        candidate = response.candidates[0]
+        parts_list = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
+        fc = None
+        for part in parts_list:
+            if part is None:
+                continue
+            fc = getattr(part, "function_call", None)
+            if fc is None and isinstance(part, dict):
+                fc = part.get("function_call")
+            if fc:
+                break
+
+        if not fc and intent_detected:
+            log.warning("No function call detected but batch indicates product intent. Forcing search_store tool.")
+            force_config = types.GenerateContentConfig(
+                system_instruction=get_system_prompt(seller_name, custom_prompt),
+                tools=[search_store_tool],
+                temperature=0.1,
+                max_output_tokens=300,
+                tool_config=types.ToolConfig(
+                    function_calling_config=types.FunctionCallingConfig(
+                        mode="ANY",
+                        allowed_function_names=["search_store"]
+                    )
+                )
+            )
+            response = await call_gemini_with_retry(
+                contents=history_without_new + [combined_user_content],
+                config=force_config
+            )
+            candidate = response.candidates[0]
+            parts_list = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
+            for part in parts_list:
+                if part is None:
+                    continue
+                fc = getattr(part, "function_call", None)
+                if fc is None and isinstance(part, dict):
+                    fc = part.get("function_call")
+                if fc:
+                    break
+
+        if fc:
+            db_text = ""
+            if fc.name == "search_store":
+                search_query = fc.args.get("search_query")
+                log.info("Function Call: search_store with query='%s'", sanitize_log_value(search_query))
+
+                product_ids = await vector_db.hybrid_search(search_query, seller_id=seller_id)
+                log.info("Hybrid search returned IDs: %s", sanitize_log_value(product_ids))
+
+                db_text = "عذراً، لم أجد هذا المنتج في المتجر حالياً."
+                if product_ids:
+                    redis_key = f"last_product:{session_key}"
+                    await redis_store.set_value(redis_key, product_ids[0], expire=300)
+
+                    products = await postgres_db.get_products_by_ids(product_ids)
+                    log.info(f"Postgres fetched {len(products)} products.")
+
+                    if products:
+                        lines = []
+                        for p in products:
+                            name = p.get("name", "Unknown")
+                            price = p.get("price", "N/A")
+                            stock = "InStock" if p.get("stock", 0) > 0 else "OutOfStock"
+                            description = p.get("description", "بدون تفاصيل إضافية")
+                            lines.append(
+                                f"الاسم: {name} | الثمن: {price}MAD | الحالة: {stock} | التفاصيل: {description}")
+                        db_text = "\n".join(lines)
+
+            elif fc.name == "submit_order":
+                customer_name = fc.args.get("customer_name")
+                city = fc.args.get("city")
+                address = fc.args.get("address")
+                product_name = fc.args.get("product_name")
+
+                redis_key = f"last_product:{session_key}"
+                last_product_id = await redis_store.get_value(redis_key)
+
+                if last_product_id:
+                    expected_products = await postgres_db.get_products_by_ids([last_product_id])
+                    if expected_products:
+                        expected_name = expected_products[0].get("name", "")
+                        if expected_name and product_name and product_name.lower() != expected_name.lower():
+                            log.warning("Memory correction: Replacing submitted product '%s' with expected '%s'",
+                                        sanitize_log_value(product_name), sanitize_log_value(expected_name))
+                            product_name = expected_name
+
+                log.info("Function Call: submit_order for %s (%s)",
+                         sanitize_log_value(customer_name), sanitize_log_value(product_name))
+
+                idempotency_input = "|".join([
+                    str(seller_id), str(user_id),
+                    str(customer_name or ""), str(city or ""),
+                    str(address or ""), str(product_name or ""),
+                ])
+                idempotency_key = hashlib.sha256(idempotency_input.encode()).hexdigest()
+
+                api_url = f"{get_gateway_internal_base_url()}/api/webhook/notify-seller"
+                payload = {
+                    "sellerId": seller_id,
+                    "customerName": customer_name,
+                    "city": city,
+                    "address": address,
+                    "productName": product_name,
+                    "idempotencyKey": idempotency_key,
+                }
+
+                try:
+                    async with httpx.AsyncClient() as client:
+                        resp = await client.post(api_url, json=payload, timeout=10.0)
+                        resp.raise_for_status()
+                    db_text = "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
+                except Exception as e:
+                    log.error("Failed to submit order: %s", sanitize_log_value(e))
+                    db_text = "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
+
+            if db_text:
+                candidate.content.role = "model"
+                log.info("Calling Gemini for final batch reply with tool response...")
+                response = await call_gemini_with_retry(
+                    contents=history_without_new + [
+                        combined_user_content,
+                        candidate.content,
+                        types.Content(
+                            role="user",
+                            parts=[types.Part(
+                                function_response=types.FunctionResponse(
+                                    name=fc.name,
+                                    response={"result": db_text}
+                                )
+                            )]
+                        )
+                    ],
+                    config=config
+                )
+                log.info("Gemini final batch reply call successful.")
+
+        # 5. Extract and store final reply
+        try:
+            final_reply = response.text
+            if not final_reply:
+                final_reply = "سمح ليا، ماقدرتش نفهم الطلب ديالك دابا."
+        except Exception:
+            final_reply = "سمح ليا، ماقدرتش نفهم الطلب ديالك دابا."
+
+        final_reply = final_reply.strip().strip('"').strip("'")
+
+        await redis_store.append_history(session_key, "model", final_reply)
+
+        return {
+            "agent_reply": final_reply,
+            "session_key": session_key
+        }
+
+    except Exception as e:
+        corr_id = uuid.uuid4().hex[:8].upper()
+        log.exception("Advanced RAG Batch Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(e))
         return {
             "agent_reply": "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية.",
             "error_code": f"ERR-{corr_id}"

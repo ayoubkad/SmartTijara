@@ -3,6 +3,8 @@ import json
 import hashlib
 import logging
 import asyncio
+import uuid
+from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor
 
@@ -109,7 +111,13 @@ class RedisStore:
         try:
             redis_key = f"session:{session_key}"
             async with self.client.pipeline(transaction=True) as pipe:
-                pipe.rpush(redis_key, json.dumps({"role": role, "content": content}))
+                entry = {
+                    "id": str(uuid.uuid4()),
+                    "role": role,
+                    "content": content,
+                    "createdAt": datetime.utcnow().isoformat() + "Z"
+                }
+                pipe.rpush(redis_key, json.dumps(entry))
                 pipe.expire(redis_key, 86400)
                 await pipe.execute()
         except Exception as e:

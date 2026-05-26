@@ -1,5 +1,7 @@
 {
   "dependencies": {
-    "chrome-devtools-mcp": "^1.0.1"
+    "@playwright/mcp": "^0.0.75",
+    "chrome-devtools-mcp": "^1.0.1",
+    "playwright": "^1.61.0-alpha-1778188671000"
   }
 }

@@ -31,7 +31,21 @@ export function mergeConversationLists(
   liveItems: ConversationSummary[],
   activeStatus: ConversationStatusFilter
 ): ConversationSummary[] {
-  const combined = [...apiItems, ...liveItems];
+  // Use a map to track IDs and phones to prevent duplicates
+  const seenIds = new Set(apiItems.map((c) => conversationIdKey(c.id)));
+  const seenPhones = new Set(
+    apiItems.map((c) => normalizePhone(c.customerPhone)).filter(Boolean) as string[]
+  );
+
+  const uniqueLiveItems = liveItems.filter((c) => {
+    const id = conversationIdKey(c.id);
+    const phone = normalizePhone(c.customerPhone);
+    if (seenIds.has(id)) return false;
+    if (phone && seenPhones.has(phone)) return false;
+    return true;
+  });
+
+  const combined = [...apiItems, ...uniqueLiveItems];
   const sorted = sortConversations(combined);
   if (activeStatus === 'ALL') {
     return sorted;

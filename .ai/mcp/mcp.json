@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "./node_modules/.bin/playwright-mcp",
+      "args": [
+        "--headless"
+      ]
+    },
+    "chrome-devtools": {
+      "command": "./node_modules/.bin/chrome-devtools-mcp",
+      "args": [
+        "--browserUrl",
+        "http://127.0.0.1:9222"
+      ]
+    }
+  }
+}

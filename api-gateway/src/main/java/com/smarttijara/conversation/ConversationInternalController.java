@@ -23,7 +23,10 @@ public class ConversationInternalController {
                 request.lastMessage(),
                 request.lastMessageRole(),
                 request.status(),
-                request.priorityDelta()
+                request.priorityDelta(),
+                request.recordHistory(),
+                request.messageId(),
+                request.createdAt()
         );
     }
 }

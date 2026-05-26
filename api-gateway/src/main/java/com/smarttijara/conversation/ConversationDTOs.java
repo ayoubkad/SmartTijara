@@ -69,7 +69,10 @@ public final class ConversationDTOs {
             @Size(max = 4_000) String lastMessage,
             @Size(max = 20) String lastMessageRole,
             @NotBlank @Size(max = 20) String status,
-            int priorityDelta
+            int priorityDelta,
+            Boolean recordHistory,
+            String messageId,
+            Instant createdAt
     ) {
     }
 

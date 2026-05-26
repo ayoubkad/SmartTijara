@@ -6,6 +6,12 @@
         "--browserUrl",
         "http://127.0.0.1:9222"
       ]
+    },
+    "playwright": {
+      "command": "./node_modules/.bin/playwright-mcp",
+      "args": [
+        "--headless"
+      ]
     }
   }
 }

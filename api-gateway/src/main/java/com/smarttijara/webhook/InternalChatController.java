@@ -7,6 +7,7 @@ import com.smarttijara.auth.PromptResponse;
 import com.smarttijara.auth.SellerService;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.conversation.ConversationService;
+import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,12 +34,36 @@ public class InternalChatController {
 
     public record GetMediaResponse(String base64, String mimetype) {}
 
+    public record LogMessageRequest(
+            UUID sellerId,
+            String phone,
+            String role,
+            String content,
+            String messageId,
+            Instant createdAt
+    ) {}
+
     @PostMapping("/api/internal/chat/send-reply")
     public ResponseEntity<Void> sendReply(@RequestBody SendReplyRequest request) {
         log.info("📩 Internal request to send reply: sellerId={}, phone={}", request.sellerId(), LogSanitizer.sanitize(request.phone()));
         String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
         evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
         conversationService.recordAiReply(request.sellerId(), request.phone(), request.agentReply());
+        return ResponseEntity.ok().build();
+    }
+
+    @PostMapping("/api/internal/chat/log-message")
+    public ResponseEntity<Void> logMessage(@RequestBody LogMessageRequest request) {
+        log.info("📩 Internal request to log message: sellerId={}, phone={}, role={}",
+                request.sellerId(), LogSanitizer.sanitize(request.phone()), request.role());
+        conversationService.appendHistory(
+                request.sellerId(),
+                request.phone(),
+                request.role(),
+                request.content(),
+                request.messageId(),
+                request.createdAt()
+        );
         return ResponseEntity.ok().build();
     }
 

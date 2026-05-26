@@ -90,6 +90,7 @@ smarttijara:
       - POST:/api/chat/webhook/**
       - POST:/api/webhook/notify-seller
       - POST:/api/internal/chat/send-reply
+      - POST:/api/internal/chat/log-message
       - POST:/api/internal/chat/get-media
       - GET:/api/internal/seller/*/prompt
       - PUT:/api/internal/conversations/upsert
