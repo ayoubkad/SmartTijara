@@ -223,8 +223,11 @@ class PgVectorStore:
 
     async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any], embedding: Optional[list] = None):
         if metadata:
-            log.debug("pgvector metadata received product_id=%s keys=%s",
-                      sanitize_log_value(product_id), sorted(metadata.keys()))
+            log.debug(
+                "pgvector metadata received product_id=%s keys=%s",
+                sanitize_log_value(product_id),
+                sorted(sanitize_log_value(str(k)) for k in metadata.keys()),
+            )
         await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             raise RuntimeError("Postgres pool unavailable for pgvector upsert")
