@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,6 +25,9 @@ public class FailedAgentReplyService {
     private final FailedAgentReplyRepository failedAgentReplyRepository;
     private final EvolutionApiService evolutionApiService;
     private final StringRedisTemplate redisTemplate;
+    
+    // Injecting a lazy proxy of itself to fix the Spring AOP self-invocation bypass
+    private final ObjectProvider<FailedAgentReplyService> selfProvider;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason) {
@@ -74,7 +78,8 @@ public class FailedAgentReplyService {
             String remoteJid = reply.getPhone().contains("@") ? reply.getPhone() : reply.getPhone() + "@s.whatsapp.net";
             evolutionApiService.sendTextMessage(reply.getSellerId(), remoteJid, reply.getAgentReply());
             
-            deleteReplyAtomically(reply.getId());
+            // Using the proxy reference to ensure the @Transactional advice is applied
+            selfProvider.getObject().deleteReplyAtomically(reply.getId());
             log.info("DLQ Recovery Success: Retried and purged failed reply id={} for phone={}", reply.getId(), reply.getPhone());
         } catch (Exception e) {
             log.warn("DLQ Recovery Failed: Still cannot send reply for id={}, phone={}. Error: {}", reply.getId(), reply.getPhone(), e.getMessage());
