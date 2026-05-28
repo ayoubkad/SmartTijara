@@ -3,25 +3,36 @@ package com.smarttijara.conversation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.*;
 
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.webhook.EvolutionApiService;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.core.ListOperations;
+import org.springframework.data.redis.core.StreamOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
-import java.util.List;
 
 @ExtendWith(MockitoExtension.class)
 class ConversationServiceCustomerTest {
@@ -32,19 +43,34 @@ class ConversationServiceCustomerTest {
     private StringRedisTemplate redisTemplate;
     @Mock
     private EvolutionApiService evolutionApiService;
+    @Mock
+    private ListOperations<String, String> listOperations;
+    @SuppressWarnings("rawtypes")
+    @Mock
+    private StreamOperations streamOperations;
 
     private ConversationService conversationService;
+    private ObjectMapper objectMapper;
 
     private final UUID sellerId = UUID.randomUUID();
 
     @BeforeEach
     void setUp() {
+        objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
         conversationService = new ConversationService(
                 conversationRepository,
                 redisTemplate,
                 evolutionApiService,
-                new ObjectMapper()
+                objectMapper
         );
+    }
+
+    @AfterEach
+    void clearTransactionSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+        TransactionSynchronizationManager.setActualTransactionActive(false);
     }
 
     @Test
@@ -63,6 +89,7 @@ class ConversationServiceCustomerTest {
     void createCustomerAllowsNullOrEmptyName() {
         String phone = "0658957078";
         String normalizedPhone = "212658957078";
+        stubConversationPublish();
 
         when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, normalizedPhone))
                 .thenReturn(Optional.empty());
@@ -116,6 +143,7 @@ class ConversationServiceCustomerTest {
     @Test
     void updateCustomerModifiesFields() {
         UUID customerId = UUID.randomUUID();
+        stubConversationPublish();
         Conversation existing = new Conversation();
         existing.setId(customerId);
         existing.setSellerId(sellerId);
@@ -170,5 +198,173 @@ class ConversationServiceCustomerTest {
 
         verify(conversationRepository).delete(existing);
         verify(redisTemplate).delete(anyString()); // historyKey cleanup
+    }
+
+    @Test
+    void detailKeepsIdenticalTextWhenMessageIdsDiffer() throws Exception {
+        UUID conversationId = UUID.randomUUID();
+        Conversation conversation = conversation(conversationId, "212658957078");
+
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
+                .thenReturn(Optional.of(conversation));
+        when(redisTemplate.opsForList()).thenReturn(listOperations);
+        when(listOperations.size(anyString())).thenReturn(2L);
+        when(listOperations.range(anyString(), eq(0L), eq(1L))).thenReturn(List.of(
+                messagePayload("wa-1", "CUSTOMER", "ok", "2026-05-28T10:00:00Z"),
+                messagePayload("wa-2", "CUSTOMER", "ok", "2026-05-28T10:00:00Z")
+        ));
+
+        ConversationDTOs.ConversationDetail detail = conversationService.detail(sellerId, conversationId, null, 20);
+
+        assertThat(detail.messages()).extracting(ConversationDTOs.ChatMessage::id)
+                .containsExactly("wa-1", "wa-2");
+        assertThat(detail.messages()).extracting(ConversationDTOs.ChatMessage::content)
+                .containsExactly("ok", "ok");
+    }
+
+    @Test
+    void detailDropsOnlyRepeatedMessageId() throws Exception {
+        UUID conversationId = UUID.randomUUID();
+        Conversation conversation = conversation(conversationId, "212658957078");
+
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
+                .thenReturn(Optional.of(conversation));
+        when(redisTemplate.opsForList()).thenReturn(listOperations);
+        when(listOperations.size(anyString())).thenReturn(2L);
+        when(listOperations.range(anyString(), eq(0L), eq(1L))).thenReturn(List.of(
+                messagePayload("wa-1", "CUSTOMER", "ok", "2026-05-28T10:00:00Z"),
+                messagePayload("wa-1", "CUSTOMER", "safi", "2026-05-28T10:00:01Z")
+        ));
+
+        ConversationDTOs.ConversationDetail detail = conversationService.detail(sellerId, conversationId, null, 20);
+
+        assertThat(detail.messages()).hasSize(1);
+        assertThat(detail.messages().getFirst().id()).isEqualTo("wa-1");
+        assertThat(detail.messages().getFirst().content()).isEqualTo("ok");
+    }
+
+    @Test
+    void appendHistoryCommitsIdenticalContentWhenMessageIdsDiffer() {
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(1L);
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.empty());
+
+        conversationService.appendHistory(sellerId, "212658957078", "CUSTOMER", "ok", "wa-1", Instant.parse("2026-05-28T10:00:00Z"));
+        conversationService.appendHistory(sellerId, "212658957078", "CUSTOMER", "ok", "wa-2", Instant.parse("2026-05-28T10:00:01Z"));
+
+        ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
+        verify(redisTemplate, times(2)).execute(
+                any(RedisScript.class),
+                anyList(),
+                eq("3600000"),
+                eq("86400000"),
+                payloadCaptor.capture()
+        );
+        assertThat(payloadCaptor.getAllValues()).hasSize(2);
+        assertThat(payloadCaptor.getAllValues().get(0)).contains("\"messageId\":\"wa-1\"");
+        assertThat(payloadCaptor.getAllValues().get(1)).contains("\"messageId\":\"wa-2\"");
+    }
+
+    @Test
+    void appendHistoryDropsDuplicateMessageIdBeforeCacheWrite() {
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(0L);
+
+        String result = conversationService.appendHistory(
+                sellerId,
+                "212658957078",
+                "CUSTOMER",
+                "ok",
+                "wa-1",
+                Instant.parse("2026-05-28T10:00:00Z")
+        );
+
+        assertThat(result).isEqualTo("wa-1");
+        verify(redisTemplate).execute(any(RedisScript.class), anyList(), eq("3600000"), eq("86400000"), anyString());
+        verify(redisTemplate, never()).opsForStream();
+        verify(conversationRepository, never()).findBySellerIdAndCustomerPhone(any(), anyString());
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void appendHistoryPublishesMessageOnlyAfterTransactionCommit() {
+        Conversation conversation = conversation(UUID.randomUUID(), "212658957078");
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(1L);
+        when(redisTemplate.opsForStream()).thenReturn(streamOperations);
+        when(streamOperations.add(anyString(), anyMap())).thenReturn(RecordId.of("1-0"));
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.of(conversation));
+
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+
+        conversationService.appendHistory(
+                sellerId,
+                "212658957078",
+                "CUSTOMER",
+                "ok",
+                "wa-1",
+                Instant.parse("2026-05-28T10:00:00Z")
+        );
+
+        verify(streamOperations, never()).add(anyString(), anyMap());
+        verify(redisTemplate, never()).convertAndSend(anyString(), anyString());
+
+        for (TransactionSynchronization synchronization : TransactionSynchronizationManager.getSynchronizations()) {
+            synchronization.afterCommit();
+        }
+
+        verify(streamOperations).add(anyString(), anyMap());
+        verify(streamOperations).trim(anyString(), eq(1_000L), eq(true));
+        verify(redisTemplate).convertAndSend(anyString(), anyString());
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void appendHistoryUsesProvidedConversationIdWithoutRepositoryLookup() {
+        UUID conversationId = UUID.randomUUID();
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(1L);
+        when(redisTemplate.opsForStream()).thenReturn(streamOperations);
+        when(streamOperations.add(anyString(), anyMap())).thenReturn(RecordId.of("1-0"));
+
+        conversationService.appendHistory(
+                sellerId,
+                "212658957078",
+                "CUSTOMER",
+                "ok",
+                "wa-1",
+                Instant.parse("2026-05-28T10:00:00Z"),
+                conversationId
+        );
+
+        ArgumentCaptor<Map> eventCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(streamOperations).add(anyString(), eventCaptor.capture());
+        assertThat((String) eventCaptor.getValue().get("data")).contains(conversationId.toString());
+        verify(conversationRepository, never()).findBySellerIdAndCustomerPhone(any(), anyString());
+    }
+
+    private Conversation conversation(UUID conversationId, String phone) {
+        Conversation conversation = new Conversation();
+        conversation.setId(conversationId);
+        conversation.setSellerId(sellerId);
+        conversation.setCustomerPhone(phone);
+        conversation.setStatus(MessageClassifier.AI_HANDLING);
+        conversation.setPriorityScore(0);
+        return conversation;
+    }
+
+    private String messagePayload(String id, String role, String content, String createdAt) throws Exception {
+        return objectMapper.writeValueAsString(java.util.Map.of(
+                "id", id,
+                "messageId", id,
+                "role", role,
+                "content", content,
+                "createdAt", createdAt
+        ));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void stubConversationPublish() {
+        when(redisTemplate.opsForStream()).thenReturn(streamOperations);
+        when(streamOperations.add(anyString(), anyMap())).thenReturn(RecordId.of("1-0"));
     }
 }

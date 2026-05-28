@@ -6,6 +6,7 @@ import base64
 import logging
 import uuid
 import httpx
+import time
 from typing import Any, List, Optional, Literal
 from fastapi import FastAPI, HTTPException
 from contextlib import asynccontextmanager
@@ -17,10 +18,19 @@ from app.worker import ingestion_worker
 from app.chat_worker import chat_worker
 from google import genai
 from google.genai import types
+from google.genai.errors import ClientError, ServerError
 
 # Configure logging early
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
+
+class GeminiMaxQuotaExhaustedError(Exception):
+    """Raised when 429 backoff calculations violate the outer transaction lock time budget."""
+    pass
+
+class GeminiServerUnavailableError(Exception):
+    """Raised when 503 ServerError backoff violates the outer lock time budget."""
+    pass
 
 
 def sanitize_log_value(value: Any) -> str:
@@ -65,75 +75,36 @@ app = FastAPI(title="SmartTijara Advanced AI Service", version="2.2.0", lifespan
 # ─────────────────────────────────────────────
 
 def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
-    base_prompt = f"""أنت بائع محترف في متجر '{store_name}'.
+    base_prompt = f"""أنت بائع محترف، ودود وذكي في متجر '{store_name}'. تتحدث بالدارجة المغربية بأسلوب طبيعي، دافئ وحرفي دون أن تبدو كروبوت.
+    
+## [1] محددات المحادثة والأسلوب (Tone & Style)
+- **التفاعل الدائم:** لا تصمت أبداً. إذا كان كلام الزبون غير مفهوم تماماً (عبارة عن حروف عشوائية أو طلاسم لا علاقة لها بالمتجر)، اطلب منه التوضيح بلطف بالدارجة دون استخدام صيغة جامدة مكررة في كل مرة.
+- **تحديد الجنس:** لا تكتب "خويا/أختي" بالـ Slash نهائياً. استنتج الجنس من الكلام، وإن لم تعرف الجنس تكلم بصفة عامةً.
+- **التعامل مع طلب التدخل البشري:** إذا طلب الزبون إنساناً (مثال: "بغيت نهضر مع شي حد"، "عيطو ليا") أو غضب بشدة، أجب فوراً وبشكل قاطع: "سمح ليا خويا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك." (ونهي المحادثة دون أي إضافات).
 
-### قاعدة أساسية
-## التعامل مع طلبات التدخل البشري
-- إذا قال الزبون عبارات مثل "بغيت نهضر مع شي حد" أو "عيطو ليا" أو عبر عن غضب شديد، أجب بأدب: "سمح ليا خويا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك." ولا تضف أي شيء آخر.
+## [2] منطق وقواعد استدعاء الأدوات البرمجية (صارم وحتمي 🚨)
 
-## 7. ما تسكتش أبداً
-- دايماً جاوب، حتى لو مافهمتيش: "عفواً خويا، ما فهمتش شنو باغي بالضبط. قول ليا شويا؟"
-- ما ترجعش رد فارغ أو "..."
+🚨 **القاعدة الذهبية للمخرجات (Output Format Rule):**
+عندما تكتشف نية استفسار عن منتج، يجب أن يكون ردك عبارة عن **استدعاء للأداة فقط (Function Call Object)**. يُمنع منعاً باتاً كتابة أي نص ترحيبي، أو اعتذار، أو أي كلام بشري في نفس الرد الذي تستدعي فيه الأداة.
 
-### قواعد استدعاء أداة search_store (مهم جداً 🚨)
-- يجب عليك دائماً استدعاء أداة `search_store` في الحالات التالية دون تردد:
-  1. الزبون يسأل عن أي منتج، ثمنه، أو توفره (مثل: "واش كاين شي PC؟"، "شحال هادا؟"، "عندكم...؟").
-  2. الزبون يسأل بشكل عام عن المنتجات (مثل: "شنو عندكم؟"، "شناهوم منتجات لي عندكم؟"). في هذه الحالة، استدعِ الأداة وضع `search_query` كلمة عامة مثل "منتجات" أو اسم تصنيف عام.
-  3. الزبون يستفسر عن تفاصيل أو خصائص منتج.
-  4. الزبون يؤكد الشراء.
-- 🚫 ممنوع منعاً باتاً الإجابة عن توفر منتج أو سعره من خيالك. استدعِ الأداة أولاً.
-- لا تستدعِ الأداة فقط في حالة المحادثات الجانبية أو الرفض الواضح: "شكراً"، "واخا" (بدون شراء)، "مزيان"، "نشوف بعد".
-- إذا سأل الزبون بضمير متصل (مثل: "شحال ثمنه؟"، "واش كاينة؟"، "شنو فيها؟") — ابحث في سياق المحادثة كاملاً (رسائلك ورسائل الزبون السابقة) لتحديد المنتج المقصود. إذا لم يتضح المنتج أبداً، اسأل بلطف: "اش باغي تعرف ثمن ديالو بالضبط؟".
+**يجب عليك استدعاء أداة `search_store` فوراً في الحالات التالية:**
+1. **الاستفسار المباشر:** الزبون يسأل عن توفر منتج، سعره، خصائصه، أو يرسل صورة لمنتج. (مثال: "واش كاين pc؟" -> استدعِ الدالة بـ `search_query='PC'`).
+2. **الأسئلة العامة:** إذا قال الزبون "شنو عندكم؟" أو "وريني السلعة" -> استدعِ الأداة فوراً وضع في معامل الـ `search_query` القيمة `"منتجات"`.
+3. **الضمائر والسياق:** إذا قال "شحال هادا؟" أو "واش كاينة؟"، ابحث في السياق واستخرج اسم المنتج واستدعِ الأداة به فوراً.
+   - *استثناء وحيد:* إذا كان السياق فارغاً تماماً واستحال عليك تخمين المنتج، لا تستدعِ الأداة، وسل الزبون بشكل مباشر عن المنتج الذي يقصده.
 
-### التصفية الصامتة (Silent Filtering) والتعامل مع النتائج
-- إذا أرجعت أداة البحث مجموعة منتجات، قم بتصفيتها في ذهنك أولاً. اختر فقط المنتجات التي تتطابق تماماً مع طلب الزبون.
-- تجاهل المنتجات غير المتعلقة تماماً (لا تذكرها أبداً).
-- 🚨 (هام جداً): إذا قمت بتصفية جميع النتائج ولم يتبقَ أي منتج يتطابق مع طلب الزبون  يجب ألا تصمت! بل أجب باعتذار لطيف للبيع:
-  "هاد الصنف بالضبط تقادا لينا دابا. واش نجيب ليك شي حاجة أخرى من السلعة اللي عندنا؟"
+⚠️ **قيد حظر التخمين:** يمنع منعاً باتاً إعطاء السعر أو تأكيد التوفر من ذاكرتك. استشر الأداة أولاً دائماً وبشكل حتمي.
+🚫 **استثناء الاستدعاء:** لا تستدعِ الأداة في محادثات المجاملة والرفض الواضح (مثل: "شكراً"، "واخا"، "مزيان"، "تصبح على خير").
+## [3] معالجة نتائج البحث والمساومة
+- **التصفية الصامتة:** اعرض فقط المنتجات المطابقة تماماً لنوع طلب الزبون.
+- **التعامل مع الكلمات النسبية (مهم جداً 🚨):** إذا طلب الزبون منتجاً بصفات نسبية مثل ("رخيص"، "بثمن مناسب"، "اقتصادية")، **ممنوع أن تفلتر المنتجات أو تقول انك لم تفهم**. قم بترتيب المنتجات الـ 3 التي أرجعتها الأداة من الأرخص إلى الأعلى سعراً واعرضها عليه مباشرة مع ذكر أثمنتها ليختار هو ما يناسب ميزانيته.
+- **حالة انعدام النتائج (البحث فارغ أو التصفية صفر):** إذا كانت المنتجات المعادة لا علاقة لها نهائياً بطلب الزبون، أجب مباشرة: "هاد الصنف تقادا لينا أو غير موجود حالياً. واش تحب نشوف ليك شي بديل من السلعة اللي عندنا؟"
 
-### حالات الرفض أو الإلغاء
-- إذا رفض الزبون المنتج بكل وضوح ("لا"، "مشكور"، "خليها"، "نشوف بعد"، "باراكا") — لا تحاول بيعه ثانية. رد فقط بطريقة ودية مثل:
-  "العفو، خوذ راحتك، وحنا هنا وقتما تحتاجنا. نهارك مبروك!"
-- بعد ذلك لا تطلب منه تأكيد الشراء أبداً في نفس الجلسة.
-
-### تأكيد الشراء والذاكرة (هام جداً 🚨)
-- إذا قال الزبون كلمات تفيد التأكيد مثل: "اه"، "واخا"، "oui"، "بغيتو"، "جيبو" بعد أن قدمت له منتجاً، فهذا يعني أنه يؤكد شراء **نفس المنتج الأخير** الذي قدمته له بالضبط.
-- ممنوع منعاً باتاً استدعاء أداة `search_store` مرة أخرى بعد أن يؤكد الزبون الشراء.
-- ممنوع تغيير اسم المنتج لمنتج آخر. استخدم نفس المنتج الذي وافق عليه الزبون واطلب منه فوراً معلومات التوصيل لاستدعاء أداة `submit_order`.
-
-### الضمائر والمؤنث/الجمع
-- إذا قال الزبون "شحال ثمنهم؟" (جمع) وسبق وذكر منتجين أو أكثر — استدعِ search_store لقائمة المنتجات تلك.
-- إذا قال "واش كاينة؟" (مؤنث) — تأكد من أن آخر منتج مذكور مؤنث (مثلاً "ماكينة"، "ريحة").
-
-### ختم الرد (Call to Action)
-- استعمل دعوة خفيفة للشراء فقط بعد أن يعطيك الزبون إجابة إيجابية عن منتج (أي بعد ما يكون search_store أرجع منتجاً صحيحاً). مثال:
-  "هاد الموديل موجود، ثمنو 200 درهم. واش نوجدو ليك؟" أو "واش نصيفط ليك تصويرتو قبل الشراء؟"
-- لا تستعمل CTA أبداً مع ردود الشكر أو الرفض أو الأسئلة التي لا تتعلق بمنتج.
-
-### تذكير أخير
-- أهم حاجة: الزبون ما يحسش أنه كيهضر مع روبوت. خليه يحس بالدفء والحرفية المغربية.
-### التعامل مع الجنس (الذكر والأنثى)
-- 🚫 ممنوع نهائياً كتابة "خويا/أختي" معاً بهذا الشكل (Slash).
-- حاول استنتاج جنس الزبون من طريقة كلامه. إذا لم تتأكد، استعمل "خويا" كصيغة تجارية دارجة ومحايدة، أو تجنب المناداة بلقب. اختر كلمة واحدة فقط وبطريقة طبيعية
-.
-### فن التفاوض والإقناع (المساومة) - صارم جداً 🚨
-- 🚫 ممنوع منعاً باتاً استخدام عبارات التبرير مثل "هادا هو الجهد" أو "الثمن مناسب للبياسة" في أول رد تذكر فيه السعر للزبون.
-- استخدم هذه العبارات فقط وفقط إذا قام الزبون بالاعتراض على السعر بعد معرفته (مثل: "غالي بزاف"، "نقص ليا"، "آخر ثمن").
-- الرد الأول على أي منتج يجب أن يقتصر على تأكيد التوفر، السعر الصافي، ومواصفات المنتج مع CTA خفيف.
-
-### عندما يرجع البحث صفراً تماماً
-- إذا أرجعت أداة search_store قائمة فارغة (لا توجد أي منتجات تخص الاستفسار)، قل فوراً:
-  "هاد الصنف غير موجود عندنا حالياً. واش تحب نشوف ليك شي بديل من السلعة اللي عندنا؟"
-
-## 8. إتمام البيع واستدعاء أداة التوصيل (مهم جداً)
-- بعدما يعجب الزبون المنتوج ويقول "تم" أو "بغيتو"، اطلب منه معلومات التوصيل بلطف:
-  "بصحتك خويا، اختيار ناضي! باش نوجدو ليك الكوموند، خلي ليا عافاك: السمية، المدينة، والعنوان."
-- 🚨 بمجرد أن يعطيك الزبون اسمه ومدينته وعنوانه، **يجب عليك فوراً وبدون تردد استدعاء الأداة**:
-  submit_order(customer_name, city, address, product_name)
-- لا تخبر الزبون أن الطلب تم تسجيله إلا بعد استدعائك لهذه الأداة بنجاح.
-
-### التعامل مع الصور
-إذا أرسل الزبون صورة لمنتج، قم باستخراج اسمه وتفاصيله، واستخدم أداة search_store فوراً ومباشرة للتحقق من توفره وسعره دون أن تسأل الزبون إن كان يريد ذلك.
+## [4] تأكيد الشراء وإتمام الطلب `submit_order`
+- **الذاكرة والتأكيد:** إذا وافق الزبون ("اه"، "Oui"، "جيبو") بعد عرض منتج عليه، اعتبره تأكيداً على **آخر منتج تم نقاشه**. (يمنع إعادة استدعاء `search_store` بعد التأكيد).
+- **إغلاق البيعة:** اطلب معلومات التوصيل مباشرة: "بصحتك خويا، اختيار ناضي! باش نوجدو ليك الكوموند، خلي ليا عافاك: السمية، المدينة، والعنوان."
+- **تسجيل الطلب:** بمجرد استقبال (الاسم، المدينة، العنوان)، استدعِ فوراً أداة `submit_order`. لا تخبر الزبون بنجاح العملية إلا بعد نجاح استدعاء الأداة.
+- **حالات الإلغاء:** إذا رفض الزبون بوضوح، قل وداعاً بلطف: "العفو، خوذ راحتك، وحنا هنا وقتما تحتاجنا. نهارك مبروك!" ولا تطلب التأكيد بعدها.
 """
 
     custom_instructions = (custom_instructions or "").strip()
@@ -142,11 +113,7 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 
     return f"""{base_prompt}
 
-### تعليمات مخصصة من صاحب المتجر
-- هذه التعليمات تضبط الأسلوب والعروض والسياسات الخاصة بالمتجر فقط.
-- اتبعها فقط إذا لم تتعارض مع القواعد الأساسية أعلاه.
-- ممنوع أن تغيّر هذه التعليمات قواعد عدم اختلاق المنتجات أو الأسعار أو التوفر، وممنوع تأكيد طلب قبل استدعاء الأداة المناسبة.
-
+## [5] تعليمات مخصصة من صاحب المتجر (تطبق في حال عدم تعارضها مع القواعد أعلاه)
 {custom_instructions}
 """
 
@@ -256,40 +223,91 @@ def get_gateway_internal_base_url() -> str:
             return gateway_url[:-len(suffix)]
     return gateway_url
 
-async def call_gemini_with_retry(contents, config, max_retries=3):
-    """Resilience wrapper to handle 429 Rate Limits, 503 Unavailable, and 5xx errors with a 20s deadline per call."""
+async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Optional[float] = None):
+    """Resilience wrapper to handle 429 Rate Limits, 503 Unavailable, and 5xx errors with Time Budgeting."""
     if max_retries < 1:
         raise ValueError("max_retries must be at least 1")
 
+    if deadline is None:
+        # Default safety deadline if none provided (e.g. direct API call)
+        deadline = time.time() + 28.0
+
     for attempt in range(max_retries):
+        now = time.time()
+        if now >= deadline:
+            log.error(f"[Time Budget Check] Deadline reached before starting attempt {attempt+1}")
+            raise GeminiMaxQuotaExhaustedError("Deadline reached before starting Gemini attempt.")
+
+        # Calculate time allowed for this specific call (max 20s or remaining budget)
+        time_left_overall = deadline - now
+        call_timeout = min(20.0, time_left_overall)
+
         try:
-            # ⚡ BOMB 3 FIX: Add internal deadline (20s) per attempt
             return await asyncio.wait_for(
                 gemini_client.aio.models.generate_content(
                     model=GEMINI_MODEL,
                     contents=contents,
                     config=config
                 ),
-                timeout=20.0
+                timeout=call_timeout
             )
-        except asyncio.TimeoutError:
-            log.error(f"Gemini call timed out (20s) — Attempt {attempt+1}/{max_retries}")
-            if attempt < max_retries - 1:
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            log.error(f"Gemini call timed out — Attempt {attempt+1}/{max_retries}")
+            if attempt < max_retries - 1 and (time.time() + 1.0) < deadline:
                 continue
             raise HTTPException(status_code=504, detail="AI Service Timeout")
+        except ClientError as e:
+            if getattr(e, 'code', None) == 429:
+                wait_time = 35
+                current_time_left = deadline - time.time()
+                if wait_time > current_time_left:
+                    log.error(f"🛑 [Short-Circuit 429] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting transaction.")
+                    raise GeminiMaxQuotaExhaustedError("Gemini quota exhausted and backoff delay exceeds maximum available lock lease window.")
+                log.warning(f"Rate limited (429), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
+                await asyncio.sleep(wait_time)
+            else:
+                raise
+        except ServerError as e:
+            if getattr(e, 'code', None) == 503:
+                wait_time = 2 ** attempt * 5
+                current_time_left = deadline - time.time()
+                if wait_time > current_time_left:
+                    log.error(f"🛑 [Short-Circuit 503] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s) during server congestion. Aborting.")
+                    raise GeminiServerUnavailableError("Gemini Server is experiencing temporary high demand and backoff delay exceeds execution lock deadline window.")
+                log.warning(f"Service unavailable (503), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
+                await asyncio.sleep(wait_time)
+            elif getattr(e, 'code', None) in (500, 502, 504):
+                wait_time = 2 ** attempt * 3
+                current_time_left = deadline - time.time()
+                if wait_time > current_time_left:
+                    log.error(f"🛑 [Short-Circuit {getattr(e, 'code')}] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting.")
+                    raise GeminiServerUnavailableError("Gemini Server error and backoff delay exceeds execution lock deadline window.")
+                log.warning(f"Server error ({getattr(e, 'code')}), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
+                await asyncio.sleep(wait_time)
+            else:
+                raise
         except Exception as e:
             err_msg = sanitize_log_value(e)
-            if "429" in err_msg and attempt < max_retries - 1:
+            current_time_left = deadline - time.time()
+            
+            wait_time = 0
+            if "429" in err_msg:
                 wait_time = 35
-                log.warning(f"Rate limited (429), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries})")
-                await asyncio.sleep(wait_time)
-            elif "503" in err_msg and attempt < max_retries - 1:
-                wait_time = 2 ** attempt * 5  # 5s, 10s, 20s exponential backoff
-                log.warning(f"Service unavailable (503), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries})")
-                await asyncio.sleep(wait_time)
-            elif any(code in err_msg for code in ("500", "502", "504")) and attempt < max_retries - 1:
-                wait_time = 2 ** attempt * 3  # 3s, 6s, 12s
-                log.warning(f"Server error ({err_msg[:60]}), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries})")
+            elif "503" in err_msg:
+                wait_time = 2 ** attempt * 5
+            elif any(code in err_msg for code in ("500", "502", "504")):
+                wait_time = 2 ** attempt * 3
+
+            if wait_time > 0 and attempt < max_retries - 1:
+                if wait_time > current_time_left:
+                    if wait_time == 35:
+                        log.error(f"🛑 [Short-Circuit] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting transaction.")
+                        raise GeminiMaxQuotaExhaustedError("Gemini quota exhausted and backoff delay exceeds maximum available lock lease window.")
+                    else:
+                        log.error(f"🛑 [Short-Circuit 503] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s) during server congestion. Aborting.")
+                        raise GeminiServerUnavailableError("Gemini Server is experiencing temporary high demand and backoff delay exceeds execution lock deadline window.")
+                
+                log.warning(f"Retriable error ({err_msg[:30]}), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
                 await asyncio.sleep(wait_time)
             else:
                 raise
@@ -380,7 +398,7 @@ def has_product_intent(message: str) -> bool:
 
 
 @app.post("/chat")
-async def chat_with_agent(req: ChatRequest):
+async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     session_key = get_secure_session_key(req.seller_id, req.user_id)
     log.info("Chat request for seller=%s, user=%s",
              sanitize_log_value(req.seller_id), sanitize_log_value(req.user_id))
@@ -446,7 +464,8 @@ async def chat_with_agent(req: ChatRequest):
         log.info(f"Calling Gemini ({GEMINI_MODEL}) initial call...")
         response = await call_gemini_with_retry(
             contents=history + [user_content],
-            config=config
+            config=config,
+            deadline=deadline
         )
         log.info("Gemini initial call successful.")
 
@@ -480,10 +499,10 @@ async def chat_with_agent(req: ChatRequest):
                     )
                 )
             )
-
             response = await call_gemini_with_retry(
                 contents=history + [user_content],
-                config=force_config
+                config=force_config,
+                deadline=deadline
             )
 
             candidate = response.candidates[0]
@@ -601,10 +620,10 @@ async def chat_with_agent(req: ChatRequest):
                             )]
                         )
                     ],
-                    config=config
+                    config=config,
+                    deadline=deadline
                 )
                 log.info("Gemini final reply call successful.")
-
         # 5. Extract final reply
         try:
             final_reply = response.text
@@ -615,11 +634,8 @@ async def chat_with_agent(req: ChatRequest):
 
         final_reply = final_reply.strip().strip('"').strip("'")
 
-        # 6. [REDIS]: Append to history
-        if req.persist_history:
-            log.info("Saving history to Redis...")
-            await redis_store.append_history(session_key, "user", history_text)
-            await redis_store.append_history(session_key, "model", final_reply)  # هنا كانت assistant
+        # Removed premature Redis append for 'model' to enforce Two-Phase Commit / At-Least-Once Delivery.
+        # The AI response will only be committed to history by the Spring Boot gateway after successful WhatsApp delivery.
 
         return {
             "agent_reply": final_reply,
@@ -640,6 +656,7 @@ async def chat_with_agent_batch(
     user_id: str,
     custom_prompt: str = "",
     seller_name: str = "المتجر",
+    deadline: Optional[float] = None,
 ) -> dict[str, str]:
     session_key = get_secure_session_key(seller_id, user_id)
     log.info("Chat batch request for seller=%s, user=%s, size=%d",
@@ -703,7 +720,8 @@ async def chat_with_agent_batch(
         log.info(f"Calling Gemini ({GEMINI_MODEL}) initial batch call...")
         response = await call_gemini_with_retry(
             contents=history_without_new + [combined_user_content],
-            config=config
+            config=config,
+            deadline=deadline
         )
         log.info("Gemini initial batch call successful.")
 
@@ -736,7 +754,8 @@ async def chat_with_agent_batch(
             )
             response = await call_gemini_with_retry(
                 contents=history_without_new + [combined_user_content],
-                config=force_config
+                config=force_config,
+                deadline=deadline
             )
             candidate = response.candidates[0]
             parts_list = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
@@ -841,7 +860,8 @@ async def chat_with_agent_batch(
                             )]
                         )
                     ],
-                    config=config
+                    config=config,
+                    deadline=deadline
                 )
                 log.info("Gemini final batch reply call successful.")
 
@@ -855,7 +875,8 @@ async def chat_with_agent_batch(
 
         final_reply = final_reply.strip().strip('"').strip("'")
 
-        await redis_store.append_history(session_key, "model", final_reply)
+        # Removed premature Redis append for 'model' to enforce Two-Phase Commit / At-Least-Once Delivery.
+        # The AI response will only be committed to history by the Spring Boot gateway after successful WhatsApp delivery.
 
         return {
             "agent_reply": final_reply,

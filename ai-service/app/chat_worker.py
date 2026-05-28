@@ -23,7 +23,8 @@ BATCH_SIZE = int(os.getenv("CHAT_BATCH_SIZE", "10"))
 MAX_RETRIES = 3
 DEDUP_TTL_SECONDS = 3600
 
-MESSAGE_DEBOUNCE_SECONDS = int(os.getenv("MESSAGE_DEBOUNCE_SECONDS", "4"))
+# 🟢 تمديد الـ Window لـ تجميع أضمن للـ رسائل المتلاحقة
+MESSAGE_DEBOUNCE_SECONDS = int(os.getenv("MESSAGE_DEBOUNCE_SECONDS", "7"))
 MESSAGE_BUFFER_MAX_SIZE = int(os.getenv("MESSAGE_BUFFER_MAX_SIZE", "5"))
 BUFFER_TTL = MESSAGE_DEBOUNCE_SECONDS * 10
 TIMER_TTL = MESSAGE_DEBOUNCE_SECONDS * 2
@@ -260,7 +261,14 @@ class ChatWorker:
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             except Exception as ack_error:
                 log.error(f"Failed to XACK after Redis fallback msg_id={msg_id}: {ack_error}")
-            await self._execute_batch([buffered_msg.model_dump_json()])
+            
+            # Use locked pipeline for consistency even in fallback
+            await self._run_locked_pipeline(
+                seller_id=seller_id, 
+                user_id=sender_phone, 
+                expected_ts="", 
+                force_msgs=[buffered_msg.model_dump_json()]
+            )
             return
 
         if llen == -1:
@@ -275,23 +283,10 @@ class ChatWorker:
             log.error(f"Failed to XACK buffered chat message msg_id={msg_id}: {e}. Dedup key remains for safe retry.")
             return
 
-        # Step 5: If LLEN >= MESSAGE_BUFFER_MAX_SIZE, execute LUA_ATOMIC_FLUSH with ARGV[1]="" (force-flush).
+        # Step 5: If LLEN >= MESSAGE_BUFFER_MAX_SIZE, execute force-flush via locked pipeline.
         if llen >= MESSAGE_BUFFER_MAX_SIZE:
             log.info(f"Buffer size {llen} >= max size {MESSAGE_BUFFER_MAX_SIZE}. Force flushing.")
-            try:
-                flushed_msgs = await self.redis.eval(
-                    LUA_ATOMIC_FLUSH,
-                    3,
-                    timer_key,
-                    buffer_key,
-                    GUARDIAN_SET,
-                    ""
-                )
-            except Exception as e:
-                log.error(f"Redis error during force flush for {buffer_key}: {e}. Guardian will retry.")
-                return
-            if flushed_msgs:
-                await self._execute_batch(cast(List[str], flushed_msgs))
+            await self._run_locked_pipeline(seller_id, sender_phone, "")
             return
 
         # Step 6: Attempt SET timer_key timestamp NX EX TIMER_TTL.
@@ -308,7 +303,6 @@ class ChatWorker:
 
     async def _debounce_task(self, seller_id: str, user_id: str, ts: str):
         buffer_key = f"buffer:{seller_id}:{user_id}"
-        timer_key = f"timer:{seller_id}:{user_id}"
         log.info(f"Debounce task started for {buffer_key} with ts={ts}")
         try:
             # Phase 1: sleep MESSAGE_DEBOUNCE_SECONDS / 2
@@ -324,31 +318,12 @@ class ChatWorker:
                 log.info(f"Debounce Phase 1: Buffer for {buffer_key} has 1 message. Waiting for Phase 2.")
                 # wait another MESSAGE_DEBOUNCE_SECONDS / 2 (Phase 2).
                 await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS / 2.0)
-                # Execute LUA_ATOMIC_FLUSH with ARGV[1]=ts
-                flushed_msgs = await self.redis.eval(
-                    LUA_ATOMIC_FLUSH,
-                    3,
-                    timer_key,
-                    buffer_key,
-                    GUARDIAN_SET,
-                    ts
-                )
-                if flushed_msgs:
-                    log.info(f"Debounce Phase 2: Flushed {len(flushed_msgs)} messages for {buffer_key}")
-                    await self._execute_batch(cast(List[str], flushed_msgs))
+                # Execute locked pipeline with ts check
+                await self._run_locked_pipeline(seller_id, user_id, ts)
             else:
                 log.info(f"Debounce Phase 1: Burst confirmed (size={buffer_size}) for {buffer_key}. Force-flushing.")
-                # burst confirmed -> execute LUA_ATOMIC_FLUSH with ARGV[1]="" (force‑flush) and call _execute_batch().
-                flushed_msgs = await self.redis.eval(
-                    LUA_ATOMIC_FLUSH,
-                    3,
-                    timer_key,
-                    buffer_key,
-                    GUARDIAN_SET,
-                    ""
-                )
-                if flushed_msgs:
-                    await self._execute_batch(cast(List[str], flushed_msgs))
+                # burst confirmed -> execute locked pipeline with force-flush (ts="")
+                await self._run_locked_pipeline(seller_id, user_id, "")
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -385,27 +360,66 @@ class ChatWorker:
                     timer_exists = await self.redis.exists(timer_key)
                     if not timer_exists:
                         log.warning(f"Guardian: Orphaned buffer detected for {buffer_key} (no active timer). Force-flushing.")
-                        # Execute LUA_ATOMIC_FLUSH with ARGV[1]=""
+                        # Execute force-flush via locked pipeline
+                        await self._run_locked_pipeline(seller_id, user_id, "")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.error(f"Error in Buffer Guardian loop: {e}", exc_info=True)
+
+    async def _run_locked_pipeline(
+            self,
+            seller_id: str,
+            user_id: str,
+            expected_ts: str,
+            force_msgs: Optional[List[str]] = None
+    ):
+        """
+        Acquires a user-scoped distributed lock, flushes the debounce buffer (if not forced),
+        and runs the AI inference pipeline strictly in serial for this user.
+        """
+        lock_key = f"lock:chat:{seller_id}:{user_id}"
+        buffer_key = f"buffer:{seller_id}:{user_id}"
+        timer_key = f"timer:{seller_id}:{user_id}"
+
+        log.info(f"[Lock Queue] Requesting lock for seller={seller_id}, user={user_id}")
+        try:
+            # timeout=60: lease duration to prevent deadlocks
+            # sleep=1.0: polling interval for waiting tasks to reduce CPU pressure
+            async with self.redis.lock(lock_key, timeout=60, sleep=1.0):
+                log.info(f"[Lock Acquired] {lock_key}")
+                # Set a 29s budget for internal processing to fail before the hard 30s wait_for
+                deadline = time.time() + 29.0
+                try:
+                    if force_msgs:
+                        flushed_msgs = force_msgs
+                    else:
+                        # Execute LUA_ATOMIC_FLUSH inside the lock
                         flushed_msgs = await self.redis.eval(
                             LUA_ATOMIC_FLUSH,
                             3,
                             timer_key,
                             buffer_key,
                             GUARDIAN_SET,
-                            ""
+                            expected_ts
                         )
-                        if flushed_msgs:
-                            await self._execute_batch(cast(List[str], flushed_msgs))
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                log.error(f"Error in Buffer Guardian loop: {e}", exc_info=True)
 
-    async def _execute_batch(self, raw_messages: List[str]):
+                    if flushed_msgs:
+                        log.info(f"Processing batch of {len(flushed_msgs)} messages for {lock_key}")
+                        await self._execute_batch(cast(List[str], flushed_msgs), deadline=deadline)
+                    else:
+                        log.info(f"Nothing to process for {lock_key} (already flushed or ts mismatch)")
+
+                finally:
+                    log.info(f"[Lock Released] {lock_key}")
+        except Exception as e:
+            log.error(f"Critical error in locked pipeline for {lock_key}: {e}", exc_info=True)
+
+    async def _execute_batch(self, raw_messages: List[str], deadline: Optional[float] = None):
         if not raw_messages:
             return
 
-        from app.main import BufferedMessage, chat_with_agent_batch, chat_with_agent, ChatRequest, download_media_from_evolution
+        from app.main import BufferedMessage, chat_with_agent_batch, chat_with_agent, ChatRequest, download_media_from_evolution, GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError
 
         # 1. Deserialize and sort by timestamp ascending
         messages: List[BufferedMessage] = []
@@ -475,7 +489,11 @@ class ChatWorker:
                     continue
                 try:
                     log.info(f"Downloading {msg.type} for batch processing, seller={seller_id}")
-                    media_bytes, media_mimetype = await download_media_from_evolution(seller_id, msg.message_json)
+                    # Enforce strict 30s timeout for media downloads
+                    media_bytes, media_mimetype = await asyncio.wait_for(
+                        download_media_from_evolution(seller_id, msg.message_json),
+                        timeout=30.0
+                    )
                     if media_mimetype == "application/octet-stream":
                         media_mimetype = msg.mimetype or media_mimetype
                     if msg.type == "audio":
@@ -549,6 +567,7 @@ class ChatWorker:
             custom_prompt = await self._fetch_custom_prompt(seller_id)
 
             # 6. If 1 message -> call chat_with_agent(). If 2+ messages -> call chat_with_agent_batch().
+            # Enforce strict 30s timeout for Gemini AI inference
             if len(non_skipped_msgs) == 1:
                 msg = non_skipped_msgs[0]
                 chat_req = ChatRequest(
@@ -562,20 +581,24 @@ class ChatWorker:
                     image_mimetype=msg.mimetype if msg.type == "image" else None,
                     persist_history=True,  # In batch, we want history persisted
                 )
-                ai_data = await chat_with_agent(chat_req)
+                ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline), timeout=30.0)
             else:
-                ai_data = await chat_with_agent_batch(
-                    messages=non_skipped_msgs,
-                    seller_id=seller_id,
-                    user_id=sender_phone,
-                    custom_prompt=custom_prompt,
+                ai_data = await asyncio.wait_for(
+                    chat_with_agent_batch(
+                        messages=non_skipped_msgs,
+                        seller_id=seller_id,
+                        user_id=sender_phone,
+                        custom_prompt=custom_prompt,
+                        deadline=deadline
+                    ),
+                    timeout=30.0
                 )
 
             agent_reply = ai_data.get("agent_reply")
             if not agent_reply:
                 raise Exception("Empty reply from AI service")
 
-            # 7. Send reply to Spring Boot
+            # 7. Send reply to Spring Boot (WhatsApp delivery)
             spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
             reply_payload = {
                 "sellerId": seller_id,
@@ -583,10 +606,55 @@ class ChatWorker:
                 "agentReply": agent_reply
             }
             log.info(f"Sending batch reply to Spring Boot for user={sender_phone}")
-            async with httpx.AsyncClient() as client:
-                sb_resp = await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
-                sb_resp.raise_for_status()
+            try:
+                async with httpx.AsyncClient() as client:
+                    sb_resp = await client.post(spring_boot_url, json=reply_payload, timeout=30.0)
+                    sb_resp.raise_for_status()
+            except httpx.HTTPStatusError as http_err:
+                log.error(f"🚨 [Delivery Desync Panic] Failed to dispatch AI message to WhatsApp. Status: {http_err.response.status_code}. Correlation ID: {uuid.uuid4().hex[:8]}")
+                # Intercept the failure, discard the successful AI text payload, and fallback to managed error reply
+                await self._send_managed_error_reply(seller_id, sender_phone)
+                return
+            except Exception as net_err:
+                log.error(f"🚨 [Delivery Desync Panic] Network error dispatching AI message to Gateway. Error: {net_err}. Correlation ID: {uuid.uuid4().hex[:8]}")
+                await self._send_managed_error_reply(seller_id, sender_phone)
+                return
 
+        except GeminiMaxQuotaExhaustedError as e:
+            log.error(f"⚠️ [Managed Fallback] Quota boundary hit for {seller_id}/{sender_phone}: {e}")
+            # Push fallback reply to notify user gracefully
+            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
+            reply_payload = {
+                "sellerId": seller_id,
+                "phone": sender_phone,
+                "agentReply": "عذراً، ضغط العناية بالطلبات مرتفع حالياً، سأجيبك بعد لحظات قليلة آلياً."
+            }
+            try:
+                async with httpx.AsyncClient() as client:
+                    await client.post(spring_boot_url, json=reply_payload, timeout=10.0)
+            except Exception as sb_err:
+                log.error(f"Failed to send fallback reply: {sb_err}")
+            return
+
+        except GeminiServerUnavailableError as e:
+            log.error(f"🚨 [Upstream Congestion Fallback] Upstream 503 capacity breach for {seller_id}/{sender_phone}: {e}")
+            # Push fallback reply to notify user gracefully
+            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
+            reply_payload = {
+                "sellerId": seller_id,
+                "phone": sender_phone,
+                "agentReply": "عذراً، النظام يواجه ضغطاً مؤقتاً. سنقوم بمعالجة طلبك قريباً."
+            }
+            try:
+                async with httpx.AsyncClient() as client:
+                    await client.post(spring_boot_url, json=reply_payload, timeout=10.0)
+            except Exception as sb_err:
+                log.error(f"Failed to send fallback reply: {sb_err}")
+            return
+
+        except asyncio.TimeoutError:
+            log.error(f"Inference or download timed out for {seller_id}/{sender_phone}")
+            raise
         except Exception as e:
             log.error(f"Batch execution failed: {e}", exc_info=True)
             # 8. On failure, write to DLQ chat:dead with batch details (no retry, dedup keys are set)
@@ -645,8 +713,53 @@ class ChatWorker:
             "createdAt": created_at,
         }
         async with httpx.AsyncClient() as client:
-            response = await client.post(log_url, json=payload, timeout=10.0)
+            response = await client.post(log_url, json=payload, timeout=30.0)
             response.raise_for_status()
+
+    async def _send_managed_error_reply(self, seller_id: str, sender_phone: str):
+        """Fallback to execute a managed error reply loop if the primary dispatch fails."""
+        # Log the failure state accurately on BOTH the Dashboard and the WhatsApp feed.
+        spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
+        fallback_text = "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية."
+        
+        reply_payload = {
+            "sellerId": seller_id,
+            "phone": sender_phone,
+            "agentReply": fallback_text
+        }
+        try:
+            async with httpx.AsyncClient() as client:
+                await client.post(spring_boot_url, json=reply_payload, timeout=10.0)
+        except Exception as sb_err:
+            log.error(f"Failed to send managed error reply to WhatsApp/Dashboard: {sb_err}")
+            
+            # If even the fallback fails to send to WhatsApp, we MUST at least log it to the Dashboard
+            # so the UI isn't left hanging.
+            log_url = f"{self._gateway_base_url()}/api/internal/chat/log-message"
+            payload = {
+                "sellerId": seller_id,
+                "phone": sender_phone,
+                "role": "AI",
+                "content": fallback_text,
+                "messageId": str(uuid.uuid4()),
+                "createdAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+            }
+            try:
+                async with httpx.AsyncClient() as client:
+                    await client.post(log_url, json=payload, timeout=10.0)
+                await self._upsert_conversation(
+                    seller_id=seller_id,
+                    sender_phone=sender_phone,
+                    customer_name=None,
+                    last_message=fallback_text,
+                    status="AI_HANDLING",
+                    delta=0,
+                    record_history=False,
+                    message_id=payload["messageId"],
+                    created_at=payload["createdAt"]
+                )
+            except Exception as e:
+                log.error(f"Failed to update conversation last_message for managed error reply: {e}")
 
     async def _send_fallback_reply(self, seller_id: str, sender_phone: str, message_type: str = "audio"):
         """Send a graceful fallback message when media processing fails."""
@@ -663,7 +776,7 @@ class ChatWorker:
         }
         try:
             async with httpx.AsyncClient() as client:
-                await client.post(spring_boot_url, json=reply_payload, timeout=15.0)
+                await client.post(spring_boot_url, json=reply_payload, timeout=30.0)
         except Exception as e:
             log.error(f"Failed to send fallback reply: {e}")
 
@@ -693,7 +806,7 @@ class ChatWorker:
             "createdAt": created_at,
         }
         async with httpx.AsyncClient() as client:
-            response = await client.put(upsert_url, json=payload, timeout=10.0)
+            response = await client.put(upsert_url, json=payload, timeout=30.0)
             response.raise_for_status()
             data = response.json()
         return data
@@ -710,7 +823,7 @@ class ChatWorker:
         prompt_url = f"{self._gateway_base_url()}/api/internal/seller/{seller_id}/prompt"
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.get(prompt_url, timeout=5.0)
+                response = await client.get(prompt_url, timeout=30.0)
                 response.raise_for_status()
                 data = response.json()
         except Exception as e:

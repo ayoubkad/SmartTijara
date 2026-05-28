@@ -6,17 +6,26 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.PromptResponse;
 import com.smarttijara.auth.SellerService;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.common.PhoneNormalizer;
+import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.FailedAgentReplyService;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
 @RestController
@@ -27,6 +36,11 @@ public class InternalChatController {
     private final ObjectMapper objectMapper;
     private final SellerService sellerService;
     private final ConversationService conversationService;
+    private final ConversationHistoryService conversationHistoryService;
+    private final FailedAgentReplyService failedAgentReplyService;
+    
+    @Qualifier("aiCallExecutor")
+    private final ThreadPoolTaskExecutor aiCallExecutor;
 
     public record SendReplyRequest(UUID sellerId, String phone, String agentReply) {}
 
@@ -40,29 +54,75 @@ public class InternalChatController {
             String role,
             String content,
             String messageId,
-            Instant createdAt
+            Instant createdAt,
+            UUID conversationId
     ) {}
 
     @PostMapping("/api/internal/chat/send-reply")
     public ResponseEntity<Void> sendReply(@RequestBody SendReplyRequest request) {
         log.info("📩 Internal request to send reply: sellerId={}, phone={}", request.sellerId(), LogSanitizer.sanitize(request.phone()));
-        String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
-        evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
-        conversationService.recordAiReply(request.sellerId(), request.phone(), request.agentReply());
+        
+        CompletableFuture.runAsync(() -> {
+            // Phase 1: Local DB Persistence (Deterministic)
+            try {
+                conversationService.recordAiReply(request.sellerId(), request.phone(), request.agentReply());
+            } catch (Exception dbEx) {
+                log.error("🚨 [Critical DB Failure] AI reply could not be recorded in history for phone={}. Aborting to prevent split-state: {}", 
+                        LogSanitizer.sanitize(request.phone()), dbEx.getMessage(), dbEx);
+                // The database is likely unavailable or a severe integrity issue occurred.
+                // We abort early so we don't dispatch an orphaned message to WhatsApp.
+                return;
+            }
+
+            // Phase 2: External Network Dispatch (Strictly for DLQ routing)
+            try {
+                String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
+                evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
+            } catch (Exception netEx) {
+                log.warn("⚠️ [Network Delivery Failure] WhatsApp dispatch failed, routing to DB Dead-Letter Queue for phone={}", 
+                        LogSanitizer.sanitize(request.phone()));
+                
+                // Truncation protection for DB bounds
+                String safeErrorMessage = netEx.getMessage() != null ? netEx.getMessage() : "Unknown Network Error";
+                if (safeErrorMessage.length() > 500) {
+                    safeErrorMessage = safeErrorMessage.substring(0, 500);
+                }
+
+                try {
+                    failedAgentReplyService.saveFailedReply(
+                            request.sellerId(), 
+                            request.phone(), 
+                            request.agentReply(), 
+                            safeErrorMessage
+                    );
+                } catch (Exception dlqEx) {
+                    log.error("🛑 [DLQ Failure] Could not write to Dead-Letter Queue: {}", dlqEx.getMessage(), dlqEx);
+                }
+            }
+        }, aiCallExecutor);
+        
         return ResponseEntity.ok().build();
     }
 
     @PostMapping("/api/internal/chat/log-message")
     public ResponseEntity<Void> logMessage(@RequestBody LogMessageRequest request) {
+        validateLogMessageRequest(request);
+        String normalizedPhone = PhoneNormalizer.normalizeMoroccan(request.phone().trim());
+        if (!StringUtils.hasText(normalizedPhone)) {
+            throw badRequest("phone is required.");
+        }
+
         log.info("📩 Internal request to log message: sellerId={}, phone={}, role={}",
-                request.sellerId(), LogSanitizer.sanitize(request.phone()), request.role());
-        conversationService.appendHistory(
+                request.sellerId(), LogSanitizer.sanitize(normalizedPhone), request.role());
+
+        conversationHistoryService.recordMessage(
                 request.sellerId(),
-                request.phone(),
-                request.role(),
-                request.content(),
-                request.messageId(),
-                request.createdAt()
+                normalizedPhone,
+                request.role().trim(),
+                request.content().trim(),
+                request.messageId().trim(),
+                request.createdAt(),
+                request.conversationId()
         );
         return ResponseEntity.ok().build();
     }
@@ -89,5 +149,30 @@ public class InternalChatController {
     @GetMapping("/api/internal/seller/{sellerId}/prompt")
     public PromptResponse getSellerPrompt(@PathVariable UUID sellerId) {
         return new PromptResponse(sellerService.getCustomPrompt(sellerId));
+    }
+
+    private static void validateLogMessageRequest(LogMessageRequest request) {
+        if (request == null) {
+            throw badRequest("request body is required.");
+        }
+        if (request.sellerId() == null) {
+            throw badRequest("sellerId is required.");
+        }
+        if (!StringUtils.hasText(request.phone())) {
+            throw badRequest("phone is required.");
+        }
+        if (!StringUtils.hasText(request.role())) {
+            throw badRequest("role is required.");
+        }
+        if (!StringUtils.hasText(request.content())) {
+            throw badRequest("content is required.");
+        }
+        if (!StringUtils.hasText(request.messageId())) {
+            throw badRequest("messageId is required for idempotent logging.");
+        }
+    }
+
+    private static ResponseStatusException badRequest(String reason) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, reason);
     }
 }

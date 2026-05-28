@@ -68,7 +68,7 @@ public class EvolutionApiService {
     public void sendTextMessage(UUID sellerId, String userId, String text) {
         String instanceName = resolveInstanceName(sellerId);
 
-        restClient.post()
+        JsonNode response = restClient.post()
                 .uri(SEND_TEXT_PATH, instanceName)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(new SendTextRequest(userId, text))
@@ -86,7 +86,21 @@ public class EvolutionApiService {
                         this::handleRateLimited
                 )
                 .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
-                .toBodilessEntity();
+                .body(JsonNode.class);
+
+        if (response != null) {
+            // Protect against "Fake HTTP 200 OK" where the Evolution API encapsulates an error inside the JSON body
+            if (response.has("status") && "error".equalsIgnoreCase(response.get("status").asText())) {
+                String errorMsg = response.has("message") ? response.get("message").asText() : "Evolution API returned 200 OK with internal error status.";
+                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
+            }
+            if (response.has("error")) {
+                String errorMsg = response.get("error").isTextual() ? response.get("error").asText() : response.get("error").toString();
+                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
+            }
+            // Some versions of evolution API return an array with key {"key": {"remoteJid": "...", ...}} on success
+            // If it returns {"error": ...}, we catch it above.
+        }
     }
 
     @Recover

@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.smarttijara.config.EvolutionApiProperties;
 import com.smarttijara.exception.EvolutionApiException;
 import io.micrometer.core.instrument.Counter;
@@ -152,7 +153,7 @@ class EvolutionApiServiceTest {
         when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
         
         // Throws exception first, then returns bodiless entity
-        when(responseSpec.toBodilessEntity())
+        when(responseSpec.body(JsonNode.class))
                 .thenThrow(new ResourceAccessException("Timeout"))
                 .thenReturn(null);
 
@@ -182,6 +183,6 @@ class EvolutionApiServiceTest {
         
         when(bodySpec.retrieve()).thenReturn(responseSpec);
         when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
-        when(responseSpec.toBodilessEntity()).thenThrow(exception);
+        when(responseSpec.body(JsonNode.class)).thenThrow(exception);
     }
 }

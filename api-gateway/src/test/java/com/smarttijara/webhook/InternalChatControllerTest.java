@@ -1,18 +1,38 @@
 package com.smarttijara.webhook;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.SellerService;
+import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.FailedAgentReplyService;
+import java.time.Instant;
+import java.util.Locale;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
+
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 @ExtendWith(MockitoExtension.class)
 class InternalChatControllerTest {
@@ -23,16 +43,32 @@ class InternalChatControllerTest {
     private SellerService sellerService;
     @Mock
     private ConversationService conversationService;
+    @Mock
+    private ConversationHistoryService conversationHistoryService;
+    @Mock
+    private FailedAgentReplyService failedAgentReplyService;
+    @Mock
+    private ThreadPoolTaskExecutor aiCallExecutor;
 
     private InternalChatController internalChatController;
 
     @BeforeEach
     void setUp() {
+        // We mock execute/submit on the executor to run immediately so tests stay synchronous
+        org.mockito.Mockito.lenient().doAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(0);
+            runnable.run();
+            return null;
+        }).when(aiCallExecutor).execute(any(Runnable.class));
+
         internalChatController = new InternalChatController(
                 evolutionApiService,
                 new ObjectMapper(),
                 sellerService,
-                conversationService
+                conversationService,
+                conversationHistoryService,
+                failedAgentReplyService,
+                aiCallExecutor
         );
     }
 
@@ -49,5 +85,72 @@ class InternalChatControllerTest {
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
         verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+    }
+
+    @Test
+    void logMessageDelegatesToConversationHistoryService() {
+        UUID sellerId = UUID.randomUUID();
+        Instant createdAt = Instant.parse("2026-05-28T10:00:00Z");
+
+        internalChatController.logMessage(new InternalChatController.LogMessageRequest(
+                sellerId,
+                "06 00 00 00 00",
+                "CUSTOMER",
+                "ok",
+                "wa-1",
+                createdAt,
+                null
+        ));
+        
+        verify(conversationHistoryService).recordMessage(
+                eq(sellerId),
+                eq("212600000000"), // Normalized
+                eq("CUSTOMER"),
+                eq("ok"),
+                eq("wa-1"),
+                eq(createdAt),
+                isNull()
+        );
+    }
+
+    @Test
+    void logMessageRequiresMessageIdForIdempotency() {
+        UUID sellerId = UUID.randomUUID();
+
+        assertThatThrownBy(() -> internalChatController.logMessage(new InternalChatController.LogMessageRequest(
+                sellerId,
+                "212600000000",
+                "CUSTOMER",
+                "ok",
+                " ",
+                Instant.parse("2026-05-28T10:00:00Z"),
+                null
+        )))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(exception -> ((ResponseStatusException) exception).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    private static String timestampToken(Instant instant) {
+        return String.format(Locale.ROOT, "%020d%09d", instant.getEpochSecond(), instant.getNano());
+    }
+
+    @Test
+    void sendReplySavesFailedReplyWhenEvolutionApiFails() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String agentReply = "Salam! Kayn stock daba.";
+
+        // Simulate DB success, but network failure
+        org.mockito.Mockito.doThrow(new RuntimeException("Network timeout"))
+            .when(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
+
+        ResponseEntity<Void> response = internalChatController.sendReply(
+                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply)
+        );
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+        verify(failedAgentReplyService).saveFailedReply(sellerId, phone, agentReply, "Network timeout");
     }
 }
