@@ -45,6 +45,7 @@ import { NewCustomerDialog } from './components/NewCustomerDialog';
 import { EditCustomerDialog } from './components/EditCustomerDialog';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
 import { isRtlText } from './utils/isRtlText';
+import { normalizePhone } from '@/lib/phone';
 
 const PAGE_SIZE = 20;
 
