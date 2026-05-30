@@ -69,7 +69,8 @@ public class ConversationHistoryService {
                 content,
                 messageId,
                 orderedCreatedAt,
-                conversationId
+                conversationId,
+                null
         );
     }
 

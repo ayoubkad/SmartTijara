@@ -177,6 +177,7 @@ export interface ChatMessage {
   senderType?: 'CUSTOMER' | 'AI' | 'MERCHANT';
   content: string;
   createdAt: string | null;
+  clientSideCorrelationId?: string;
 }
 
 export interface ConversationDetail {
@@ -332,9 +333,14 @@ export async function releaseConversation(conversationId: string): Promise<Conve
 
 export async function sendConversationMessage(
     conversationId: string,
-    message: string
+    message: string,
+    clientSideCorrelationId?: string
 ): Promise<ConversationSummary> {
-  const response = await api.post<ConversationSummary>(`/api/conversations/${conversationId}/send`, { message });
+  const payload: any = { message };
+  if (clientSideCorrelationId) {
+    payload.clientSideCorrelationId = clientSideCorrelationId;
+  }
+  const response = await api.post<ConversationSummary>(`/api/conversations/${conversationId}/send`, payload);
   return response.data;
 }
 

@@ -82,6 +82,7 @@ public class SecurityConfig {
                 })
                 .cors(cors -> cors.configurationSource(tenantCorsConfigurationSource))
                 .authorizeHttpRequests(authz -> authz
+                        .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/chat/webhook/**").permitAll()
                         .requestMatchers(publicRouteMatcher.asArray()).permitAll()

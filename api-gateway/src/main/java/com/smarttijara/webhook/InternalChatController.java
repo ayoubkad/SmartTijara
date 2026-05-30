@@ -38,6 +38,7 @@ public class InternalChatController {
     private final ConversationService conversationService;
     private final ConversationHistoryService conversationHistoryService;
     private final FailedAgentReplyService failedAgentReplyService;
+    private final LiveChatDebouncer liveChatDebouncer;
     
     @Qualifier("aiCallExecutor")
     private final ThreadPoolTaskExecutor aiCallExecutor;
@@ -55,7 +56,8 @@ public class InternalChatController {
             String content,
             String messageId,
             Instant createdAt,
-            UUID conversationId
+            UUID conversationId,
+            String source
     ) {}
 
     @PostMapping("/api/internal/chat/send-reply")
@@ -112,8 +114,8 @@ public class InternalChatController {
             throw badRequest("phone is required.");
         }
 
-        log.info("📩 Internal request to log message: sellerId={}, phone={}, role={}",
-                request.sellerId(), LogSanitizer.sanitize(normalizedPhone), request.role());
+        log.info("📩 Internal request to log message: sellerId={}, phone={}, role={}, source={}",
+                request.sellerId(), LogSanitizer.sanitize(normalizedPhone), request.role(), request.source());
 
         conversationHistoryService.recordMessage(
                 request.sellerId(),
@@ -124,6 +126,12 @@ public class InternalChatController {
                 request.createdAt(),
                 request.conversationId()
         );
+
+        // Problem 1: Trigger debounced AI inference for Live Chat messages
+        if ("CUSTOMER".equalsIgnoreCase(request.role()) && "LIVE_CHAT".equalsIgnoreCase(request.source())) {
+            liveChatDebouncer.debounce(request);
+        }
+
         return ResponseEntity.ok().build();
     }
 

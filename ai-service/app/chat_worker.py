@@ -26,10 +26,14 @@ DEDUP_TTL_SECONDS = 3600
 # 🟢 تمديد الـ Window لـ تجميع أضمن للـ رسائل المتلاحقة
 MESSAGE_DEBOUNCE_SECONDS = int(os.getenv("MESSAGE_DEBOUNCE_SECONDS", "7"))
 MESSAGE_BUFFER_MAX_SIZE = int(os.getenv("MESSAGE_BUFFER_MAX_SIZE", "5"))
+CHAT_LOCK_TIMEOUT_SECONDS = int(os.getenv("CHAT_LOCK_TIMEOUT_SECONDS", "90"))
+AI_INFERENCE_TIMEOUT_SECONDS = float(os.getenv("AI_INFERENCE_TIMEOUT_SECONDS", "75"))
+AI_INFERENCE_DEADLINE_SECONDS = float(os.getenv("AI_INFERENCE_DEADLINE_SECONDS", "70"))
 BUFFER_TTL = MESSAGE_DEBOUNCE_SECONDS * 10
 TIMER_TTL = MESSAGE_DEBOUNCE_SECONDS * 2
 GUARDIAN_INTERVAL = MESSAGE_DEBOUNCE_SECONDS * 2
 GUARDIAN_SET = "smarttijara:active_buffers"
+PENDING_SYNC_SET = os.getenv("PENDING_SYNC_KEY", "smarttijara:pending_state_syncs")
 
 LUA_BUFFER_ADD = """
 -- KEYS[1] = buffer_key       "buffer:{seller_id}:{user_id}"
@@ -261,7 +265,7 @@ class ChatWorker:
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             except Exception as ack_error:
                 log.error(f"Failed to XACK after Redis fallback msg_id={msg_id}: {ack_error}")
-            
+
             # Use locked pipeline for consistency even in fallback
             await self._run_locked_pipeline(
                 seller_id=seller_id, 
@@ -334,34 +338,54 @@ class ChatWorker:
         while self._running:
             try:
                 await asyncio.sleep(GUARDIAN_INTERVAL)
-                # Scan GUARDIAN_SET with SMEMBERS
+                # 1. Buffer Cleanup
                 buffer_keys = await self.redis.smembers(GUARDIAN_SET)
-                if not buffer_keys:
-                    continue
+                if buffer_keys:
+                    for buffer_key in buffer_keys:
+                        # Check if the buffer key still exists with EXISTS
+                        exists = await self.redis.exists(buffer_key)
+                        if not exists:
+                            # Remove from the set
+                            await self.redis.srem(GUARDIAN_SET, buffer_key)
+                            log.info(f"Guardian: Removed expired buffer key {buffer_key} from {GUARDIAN_SET}")
+                            continue
 
-                for buffer_key in buffer_keys:
-                    # Check if the buffer key still exists with EXISTS
-                    exists = await self.redis.exists(buffer_key)
-                    if not exists:
-                        # Remove from the set
-                        await self.redis.srem(GUARDIAN_SET, buffer_key)
-                        log.info(f"Guardian: Removed expired buffer key {buffer_key} from {GUARDIAN_SET}")
-                        continue
+                        # Extract seller_id and user_id from buffer key "buffer:{seller_id}:{user_id}"
+                        parsed_key = self._parse_buffer_key(buffer_key)
+                        if parsed_key is None:
+                            await self.redis.srem(GUARDIAN_SET, buffer_key)
+                            log.warning(f"Guardian: Removed invalid buffer key {buffer_key} from {GUARDIAN_SET}")
+                            continue
 
-                    # Extract seller_id and user_id from buffer key "buffer:{seller_id}:{user_id}"
-                    parsed_key = self._parse_buffer_key(buffer_key)
-                    if parsed_key is None:
-                        await self.redis.srem(GUARDIAN_SET, buffer_key)
-                        log.warning(f"Guardian: Removed invalid buffer key {buffer_key} from {GUARDIAN_SET}")
-                        continue
+                        seller_id, user_id = parsed_key
+                        timer_key = f"timer:{seller_id}:{user_id}"
+                        timer_exists = await self.redis.exists(timer_key)
+                        if not timer_exists:
+                            log.warning(f"Guardian: Orphaned buffer detected for {buffer_key} (no active timer). Force-flushing.")
+                            # Execute force-flush via locked pipeline
+                            await self._run_locked_pipeline(seller_id, user_id, "")
 
-                    seller_id, user_id = parsed_key
-                    timer_key = f"timer:{seller_id}:{user_id}"
-                    timer_exists = await self.redis.exists(timer_key)
-                    if not timer_exists:
-                        log.warning(f"Guardian: Orphaned buffer detected for {buffer_key} (no active timer). Force-flushing.")
-                        # Execute force-flush via locked pipeline
-                        await self._run_locked_pipeline(seller_id, user_id, "")
+                # 2. Terminal State Sync Replay
+                pending_syncs = await self.redis.smembers(PENDING_SYNC_SET)
+                for sync_json in pending_syncs:
+                    try:
+                        sync_data = json.loads(sync_json)
+                        await self._upsert_conversation(
+                            seller_id=sync_data["seller_id"],
+                            sender_phone=sync_data["sender_phone"],
+                            customer_name=None,
+                            last_message=sync_data["last_message"],
+                            status=sync_data["status"],
+                            delta=sync_data["delta"],
+                            record_history=False
+                        )
+                        # Success! Remove from pending
+                        await self.redis.srem(PENDING_SYNC_SET, sync_json)
+                        log.info(f"Guardian: Successfully replayed state sync for {sync_data['seller_id']}/{sync_data['sender_phone']}")
+                    except Exception as e:
+                        # Log error but don't re-add (it's still in the set)
+                        log.error(f"Guardian: Failed to replay state sync: {e}")
+
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -384,12 +408,11 @@ class ChatWorker:
 
         log.info(f"[Lock Queue] Requesting lock for seller={seller_id}, user={user_id}")
         try:
-            # timeout=60: lease duration to prevent deadlocks
+            # The lock lease must outlive the AI deadline so slow Gemini calls fail before Redis can expire the lock.
             # sleep=1.0: polling interval for waiting tasks to reduce CPU pressure
-            async with self.redis.lock(lock_key, timeout=60, sleep=1.0):
+            async with self.redis.lock(lock_key, timeout=CHAT_LOCK_TIMEOUT_SECONDS, sleep=1.0):
                 log.info(f"[Lock Acquired] {lock_key}")
-                # Set a 29s budget for internal processing to fail before the hard 30s wait_for
-                deadline = time.time() + 29.0
+                deadline = time.time() + min(AI_INFERENCE_DEADLINE_SECONDS, max(1.0, CHAT_LOCK_TIMEOUT_SECONDS - 5.0))
                 try:
                     if force_msgs:
                         flushed_msgs = force_msgs
@@ -419,7 +442,7 @@ class ChatWorker:
         if not raw_messages:
             return
 
-        from app.main import BufferedMessage, chat_with_agent_batch, chat_with_agent, ChatRequest, download_media_from_evolution, GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError
+        from app.main import BufferedMessage, chat_with_agent_batch, chat_with_agent, ChatRequest, download_media_from_evolution, GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError, InferenceEngineError
 
         # 1. Deserialize and sort by timestamp ascending
         messages: List[BufferedMessage] = []
@@ -462,7 +485,7 @@ class ChatWorker:
             effective_msg_id = msg.message_id or str(uuid.uuid4())
 
             log_tasks.append(
-                self._log_customer_message(
+                self._log_customer_message_to_gateway(
                     seller_id=msg.seller_id,
                     sender_phone=msg.sender_phone,
                     content=content,
@@ -567,7 +590,7 @@ class ChatWorker:
             custom_prompt = await self._fetch_custom_prompt(seller_id)
 
             # 6. If 1 message -> call chat_with_agent(). If 2+ messages -> call chat_with_agent_batch().
-            # Enforce strict 30s timeout for Gemini AI inference
+            # The timeout is shorter than the Redis lock lease to avoid invisible lock expiry during inference.
             if len(non_skipped_msgs) == 1:
                 msg = non_skipped_msgs[0]
                 chat_req = ChatRequest(
@@ -581,7 +604,7 @@ class ChatWorker:
                     image_mimetype=msg.mimetype if msg.type == "image" else None,
                     persist_history=True,  # In batch, we want history persisted
                 )
-                ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline), timeout=30.0)
+                ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline), timeout=AI_INFERENCE_TIMEOUT_SECONDS)
             else:
                 ai_data = await asyncio.wait_for(
                     chat_with_agent_batch(
@@ -591,7 +614,7 @@ class ChatWorker:
                         custom_prompt=custom_prompt,
                         deadline=deadline
                     ),
-                    timeout=30.0
+                    timeout=AI_INFERENCE_TIMEOUT_SECONDS
                 )
 
             agent_reply = ai_data.get("agent_reply")
@@ -652,6 +675,25 @@ class ChatWorker:
                 log.error(f"Failed to send fallback reply: {sb_err}")
             return
 
+        except InferenceEngineError as e:
+            log.error(f"Inference terminal failure for {seller_id}/{sender_phone} [Correlation ID: {e.correlation_id}]: {e}")
+            dlq_payload = {
+                "seller_id": seller_id,
+                "sender_phone": sender_phone,
+                "batch_size": str(len(raw_messages)),
+                "raw_messages": json.dumps(raw_messages),
+                "final_error": str(e),
+                "correlation_id": e.correlation_id,
+                "failed_at": str(asyncio.get_event_loop().time())
+            }
+            try:
+                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
+            except Exception as dlq_err:
+                log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
+
+            # Notify Merchant Dashboard (State Sync) with Redis Fallback
+            await self._sync_terminal_failure(seller_id, sender_phone)
+
         except asyncio.TimeoutError:
             log.error(f"Inference or download timed out for {seller_id}/{sender_phone}")
             raise
@@ -670,6 +712,9 @@ class ChatWorker:
                 await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
             except Exception as dlq_err:
                 log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
+
+            # Notify Merchant Dashboard (State Sync) with Redis Fallback
+            await self._sync_terminal_failure(seller_id, sender_phone)
 
     async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
         try:
@@ -695,7 +740,7 @@ class ChatWorker:
             log.error(f"Critical error in failure handler for chat {msg_id}: {e}")
             traceback.print_exc()
 
-    async def _log_customer_message(
+    async def _log_customer_message_to_gateway(
             self,
             seller_id: str,
             sender_phone: str,
@@ -711,6 +756,7 @@ class ChatWorker:
             "content": content,
             "messageId": message_id,
             "createdAt": created_at,
+            "source": "AI_WORKER",
         }
         async with httpx.AsyncClient() as client:
             response = await client.post(log_url, json=payload, timeout=30.0)
@@ -808,8 +854,32 @@ class ChatWorker:
         async with httpx.AsyncClient() as client:
             response = await client.put(upsert_url, json=payload, timeout=30.0)
             response.raise_for_status()
-            data = response.json()
-        return data
+            return response.json()
+
+    async def _sync_terminal_failure(self, seller_id: str, sender_phone: str):
+        sync_payload = {
+            "seller_id": seller_id,
+            "sender_phone": sender_phone,
+            "last_message": "⚠️ فشل الرد الآلي - يتطلب تدخل بشري",
+            "status": "REQUIRES_ATTENTION",
+            "delta": 10
+        }
+        try:
+            await self._upsert_conversation(
+                seller_id=seller_id,
+                sender_phone=sender_phone,
+                customer_name=None,
+                last_message=sync_payload["last_message"],
+                status=sync_payload["status"],
+                delta=sync_payload["delta"],
+                record_history=False
+            )
+        except Exception as state_err:
+            log.error(f"Failed to sync conversation state to REQUIRES_ATTENTION: {state_err}. Writing to fallback set.")
+            try:
+                await self.redis.sadd(PENDING_SYNC_SET, json.dumps(sync_payload))
+            except Exception as redis_err:
+                log.error(f"CRITICAL: Failed to write fallback sync to Redis: {redis_err}")
 
     @staticmethod
     def _last_message_for(message_type: str, message_text: str) -> str:

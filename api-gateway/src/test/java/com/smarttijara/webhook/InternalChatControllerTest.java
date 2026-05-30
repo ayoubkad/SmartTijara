@@ -67,7 +67,7 @@ class InternalChatControllerTest {
                 sellerService,
                 conversationService,
                 conversationHistoryService,
-                failedAgentReplyService,
+                failedAgentReplyService, null,
                 aiCallExecutor
         );
     }
@@ -99,7 +99,8 @@ class InternalChatControllerTest {
                 "ok",
                 "wa-1",
                 createdAt,
-                null
+                null,
+                "whatsapp"
         ));
         
         verify(conversationHistoryService).recordMessage(
@@ -124,7 +125,8 @@ class InternalChatControllerTest {
                 "ok",
                 " ",
                 Instant.parse("2026-05-28T10:00:00Z"),
-                null
+                null,
+                "whatsapp"
         )))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(exception -> ((ResponseStatusException) exception).getStatusCode())

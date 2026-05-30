@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import api from '@/lib/api';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { 
   Plus, 
   Package, 
@@ -36,11 +37,32 @@ interface Product {
 
 interface PageResponse<T> {
   content: T[];
+  number: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  last: boolean;
+}
+
+const PRODUCT_QUERY_KEY = ['products'] as const;
+const PRODUCTS_PAGE_SIZE = 20;
+const PRODUCT_STALE_TIME_MS = 10 * 60 * 1000;
+
+function getAxiosErrorMessage(error: unknown, fallback: string): string {
+  const axiosError = error as AxiosError<{ detail?: string; message?: string }>;
+  return axiosError.response?.data?.detail || axiosError.response?.data?.message || fallback;
+}
+
+async function fetchProductsPage(page: number): Promise<PageResponse<Product>> {
+  const response = await api.get<PageResponse<Product>>('/api/products', {
+    params: { page, size: PRODUCTS_PAGE_SIZE },
+  });
+  return response.data;
 }
 
 export default function ProductsPage() {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const queryClient = useQueryClient();
+  const [productPage, setProductPage] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -61,34 +83,42 @@ export default function ProductsPage() {
   const [selectedCsvFile, setSelectedCsvFile] = useState<File | null>(null);
   const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
 
-  const stats = React.useMemo(() => {
-    const total = products.length;
+  const productsQuery = useQuery({
+    queryKey: [...PRODUCT_QUERY_KEY, productPage],
+    queryFn: () => fetchProductsPage(productPage),
+    placeholderData: keepPreviousData,
+    staleTime: PRODUCT_STALE_TIME_MS,
+  });
+
+  const products = productsQuery.data?.content ?? [];
+  const currentPage = productsQuery.data?.number ?? productPage;
+  const totalPages = productsQuery.data?.totalPages ?? 0;
+  const totalElements = productsQuery.data?.totalElements ?? products.length;
+  const isInitialLoading = productsQuery.isLoading && products.length === 0;
+  const pageError = error || (productsQuery.isError
+    ? getAxiosErrorMessage(productsQuery.error, 'Failed to load products. Please try again.')
+    : null);
+
+  const invalidateProducts = useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY_KEY });
+  }, [queryClient]);
+
+  const stats = useMemo(() => {
+    const total = totalElements;
     const inStock = products.filter(p => p.stockQuantity > 0).length;
-    const outOfStock = total - inStock;
+    const outOfStock = products.length - inStock;
     const totalValue = products.reduce((acc, p) => acc + (p.price * p.stockQuantity), 0);
     return { total, inStock, outOfStock, totalValue };
-  }, [products]);
+  }, [products, totalElements]);
 
-  const filteredProducts = React.useMemo(() => {
+  const filteredProducts = useMemo(() => {
     if (!searchQuery.trim()) return products;
     return products.filter(product =>
       product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      product.id.toLowerCase().includes(searchQuery.toLowerCase())
+      product.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (product.category ?? '').toLowerCase().includes(searchQuery.toLowerCase())
     );
   }, [products, searchQuery]);
-
-  const fetchProducts = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      const response = await api.get<PageResponse<Product>>('/api/products');
-      setProducts(response.data.content);
-    } catch (err) {
-      const axiosError = err as AxiosError<{ detail: string }>;
-      setError(axiosError.response?.data?.detail || 'Failed to load products. Please try again.');
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
 
   const exportToCSV = useCallback(() => {
     if (products.length === 0) return;
@@ -149,14 +179,10 @@ export default function ProductsPage() {
       return;
     }
     try {
-      setIsLoading(true);
       await api.delete(`/api/products/${productId}`);
-      await fetchProducts();
+      await invalidateProducts();
     } catch (err) {
-      const axiosError = err as AxiosError<{ detail: string }>;
-      setError(axiosError.response?.data?.detail || 'Failed to delete product.');
-    } finally {
-      setIsLoading(false);
+      setError(getAxiosErrorMessage(err, 'Failed to delete product.'));
     }
   };
 
@@ -177,12 +203,12 @@ export default function ProductsPage() {
         await api.put(`/api/products/${editingProductId}`, data, { headers: { 'Content-Type': 'multipart/form-data' } });
       } else {
         await api.post('/api/products', data, { headers: { 'Content-Type': 'multipart/form-data' } });
+        setProductPage(0);
       }
-      await fetchProducts();
+      await invalidateProducts();
       closeModal();
     } catch (err) {
-      const axiosError = err as AxiosError<{ detail: string; message: string }>;
-      setModalError(axiosError.response?.data?.detail || axiosError.response?.data?.message || 'Failed to save product. Please check all fields and try again.');
+      setModalError(getAxiosErrorMessage(err, 'Failed to save product. Please check all fields and try again.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -227,21 +253,17 @@ export default function ProductsPage() {
       data.append('file', selectedCsvFile);
       const response = await api.post('/api/products/bulk-import', data, { headers: { 'Content-Type': 'multipart/form-data' } });
       setImportSuccessMsg(`Successfully imported ${response.data.importedCount} products!`);
-      await fetchProducts();
+      setProductPage(0);
+      await invalidateProducts();
       setTimeout(() => setIsImportModalOpen(false), 2000);
     } catch (err) {
-      const axiosError = err as AxiosError<{ detail: string; message: string }>;
-      setImportError(axiosError.response?.data?.detail || axiosError.response?.data?.message || 'Failed to import products. Please check your CSV format and try again.');
+      setImportError(getAxiosErrorMessage(err, 'Failed to import products. Please check your CSV format and try again.'));
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  useEffect(() => {
-    void fetchProducts();
-  }, [fetchProducts]);
-
-  if (isLoading && products.length === 0) {
+  if (isInitialLoading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh]">
         <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
@@ -255,10 +277,10 @@ export default function ProductsPage() {
   return (
     <div className="animate-fade-in-up space-y-6 p-4 sm:p-6 lg:p-8">
       {/* Page-level Error Banner */}
-      {error && (
+      {pageError && (
         <div className="animate-fade-in-up flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
           <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
-          <p className="flex-1 text-sm font-medium text-red-700">{error}</p>
+          <p className="flex-1 text-sm font-medium text-red-700">{pageError}</p>
           <button onClick={() => setError(null)} className="text-red-500 transition-colors hover:text-red-700">
             <X className="h-4 w-4" />
           </button>
@@ -278,6 +300,7 @@ export default function ProductsPage() {
         <div className="flex flex-wrap items-center gap-3">
           <button 
             onClick={exportToCSV}
+            disabled={products.length === 0}
             className="btn-premium"
           >
             <Download className="h-4 w-4" /> Export
@@ -365,6 +388,9 @@ export default function ProductsPage() {
             />
           </div>
           <div className="flex items-center gap-2">
+            {productsQuery.isFetching && (
+              <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
+            )}
             <button className="btn-premium px-3 py-2">
               <Filter className="h-4 w-4" /> Filters
             </button>
@@ -453,6 +479,31 @@ export default function ProductsPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {totalPages > 1 && (
+          <div className="flex flex-col gap-3 border-t border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <p className="text-sm font-medium text-slate-500">
+              Page {currentPage + 1} of {totalPages} · {totalElements.toLocaleString()} products
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setProductPage((page) => Math.max(0, page - 1))}
+                disabled={currentPage === 0 || productsQuery.isFetching}
+                className="btn-premium px-3 py-2 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                onClick={() => setProductPage((page) => page + 1)}
+                disabled={productsQuery.data?.last || productsQuery.isFetching}
+                className="btn-premium px-3 py-2 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
           </div>
         )}
       </div>

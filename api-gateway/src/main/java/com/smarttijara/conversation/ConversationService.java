@@ -132,7 +132,7 @@ public class ConversationService {
     }
 
     @Transactional
-    public ConversationDTOs.ConversationSummary sendMessage(UUID sellerId, UUID conversationId, String message) {
+    public ConversationDTOs.ConversationSummary sendMessage(UUID sellerId, UUID conversationId, String message, String clientSideCorrelationId) {
         if (!StringUtils.hasText(message)) {
             throw new IllegalArgumentException("Message must not be blank.");
         }
@@ -150,7 +150,8 @@ public class ConversationService {
                 message.trim(),
                 null,
                 null,
-                conversation.getId()
+                conversation.getId(),
+                clientSideCorrelationId
         );
 
         conversation.setLastMessage(message.trim());
@@ -431,14 +432,14 @@ public class ConversationService {
             String id = firstText(node, "messageId", "id");
             String role = normalizeRole(node.path("role").asText(""));
             Instant createdAt = parseInstant(node.path("createdAt").asText(null));
-            return java.util.Optional.of(new ConversationDTOs.ChatMessage(StringUtils.hasText(id) ? id : null, role, content, createdAt));
+            return java.util.Optional.of(new ConversationDTOs.ChatMessage(StringUtils.hasText(id) ? id : null, role, content, createdAt, null));
         } catch (Exception exception) {
-            return java.util.Optional.of(new ConversationDTOs.ChatMessage(null, "AI", rawEntry, null));
+            return java.util.Optional.of(new ConversationDTOs.ChatMessage(null, "AI", rawEntry, null, null));
         }
     }
 
     public String appendHistory(UUID sellerId, String customerPhone, String role, String content, String messageId, Instant createdAt) {
-        return appendHistory(sellerId, customerPhone, role, content, messageId, createdAt, null);
+        return appendHistory(sellerId, customerPhone, role, content, messageId, createdAt, null, null);
     }
 
     String appendHistory(
@@ -449,6 +450,19 @@ public class ConversationService {
             String messageId,
             Instant createdAt,
             @Nullable UUID conversationId
+    ) {
+        return appendHistory(sellerId, customerPhone, role, content, messageId, createdAt, conversationId, null);
+    }
+
+    String appendHistory(
+            UUID sellerId,
+            String customerPhone,
+            String role,
+            String content,
+            String messageId,
+            Instant createdAt,
+            @Nullable UUID conversationId,
+            String clientSideCorrelationId
     ) {
         String phone = normalizePhone(customerPhone);
         String id = StringUtils.hasText(messageId) ? messageId.trim() : UUID.randomUUID().toString();
@@ -485,7 +499,7 @@ public class ConversationService {
             return id;
         }
 
-        publishMessage(sellerId, phone, conversationId, id, normalizedRole, content, created);
+        publishMessage(sellerId, phone, conversationId, id, normalizedRole, content, created, clientSideCorrelationId);
         return id;
     }
 
@@ -496,9 +510,10 @@ public class ConversationService {
             String id,
             String role,
             String content,
-            Instant createdAt
+            Instant createdAt,
+            String clientSideCorrelationId
     ) {
-        runAfterCommit(() -> doPublishMessage(sellerId, phone, conversationId, id, role, content, createdAt));
+        runAfterCommit(() -> doPublishMessage(sellerId, phone, conversationId, id, role, content, createdAt, clientSideCorrelationId));
     }
 
     private void doPublishMessage(
@@ -508,18 +523,19 @@ public class ConversationService {
             String id,
             String role,
             String content,
-            Instant createdAt
+            Instant createdAt,
+            String clientSideCorrelationId
     ) {
         try {
             if (conversationId != null) {
-                doPublishMessageForConversation(sellerId, phone, conversationId, id, role, content, createdAt);
+                doPublishMessageForConversation(sellerId, phone, conversationId, id, role, content, createdAt, clientSideCorrelationId);
                 return;
             }
 
             conversationRepository.findBySellerIdAndCustomerPhone(sellerId, phone)
                     .map(Conversation::getId)
                     .ifPresent(foundConversationId ->
-                            doPublishMessageForConversation(sellerId, phone, foundConversationId, id, role, content, createdAt));
+                            doPublishMessageForConversation(sellerId, phone, foundConversationId, id, role, content, createdAt, clientSideCorrelationId));
         } catch (Exception e) {
             log.warn("Failed to resolve conversation for publish message event sellerId={} phone={} error={}", sellerId, phone, e.getMessage());
         }
@@ -532,12 +548,13 @@ public class ConversationService {
             String id,
             String role,
             String content,
-            Instant createdAt
+            Instant createdAt,
+            String clientSideCorrelationId
     ) {
         try {
             Map<String, Object> messagePayload = Map.of(
                     "conversationId", conversationId,
-                    "message", new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt)
+                    "message", new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt, clientSideCorrelationId)
             );
             String json = objectMapper.writeValueAsString(messagePayload);
             Map<String, String> event = new HashMap<>();

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.100.14",
     "axios": "^1.7.7",
     "critters": "^0.0.23",
     "framer-motion": "^12.38.0",

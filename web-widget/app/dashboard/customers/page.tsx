@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useReducer } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import {
   AlertCircle,
@@ -48,6 +48,47 @@ import { isRtlText } from './utils/isRtlText';
 import { normalizePhone } from '@/lib/phone';
 
 const PAGE_SIZE = 20;
+const MAX_MESSAGES_IN_MEMORY = 200;
+const UNKNOWN_MESSAGE_TIMESTAMP = Number.POSITIVE_INFINITY;
+
+function getMessageTimestamp(createdAt: string | null | undefined): number {
+  if (!createdAt) {
+    return UNKNOWN_MESSAGE_TIMESTAMP;
+  }
+
+  const timestamp = new Date(createdAt).getTime();
+  return Number.isFinite(timestamp) ? timestamp : UNKNOWN_MESSAGE_TIMESTAMP;
+}
+
+function findOldestMessageId(messagesMap: Map<string, ChatMessage>): string | null {
+  let oldestId: string | null = null;
+  let oldestTimestamp = UNKNOWN_MESSAGE_TIMESTAMP;
+
+  for (const [id, message] of messagesMap.entries()) {
+    const timestamp = getMessageTimestamp(message.createdAt);
+    if (timestamp < oldestTimestamp) {
+      oldestTimestamp = timestamp;
+      oldestId = id;
+    }
+  }
+
+  if (oldestId) {
+    return oldestId;
+  }
+
+  const firstKey = messagesMap.keys().next().value;
+  return typeof firstKey === 'string' ? firstKey : null;
+}
+
+function enforceMessagesCap(messagesMap: Map<string, ChatMessage>): void {
+  while (messagesMap.size > MAX_MESSAGES_IN_MEMORY) {
+    const oldestId = findOldestMessageId(messagesMap);
+    if (!oldestId) {
+      return;
+    }
+    messagesMap.delete(oldestId);
+  }
+}
 
 function formatMessageDate(dateStr: string | null): string {
   if (!dateStr) return 'Unknown Date';
@@ -62,9 +103,9 @@ function formatMessageDate(dateStr: string | null): string {
   return new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
 }
 
-function toChatRole(lastMessageRole: ConversationSummary['lastMessageRole'] | string | null | undefined): ChatMessage['role'] | null {
+function toChatRole(lastMessageRole: ConversationSummary['lastMessageRole'] | string | null | undefined): ChatMessage['role'] {
   if (!lastMessageRole) {
-    return null;
+    return 'AI';
   }
   const normalizedRole = lastMessageRole.trim().toUpperCase();
   if (normalizedRole === 'CUSTOMER' || normalizedRole === 'USER') {
@@ -84,7 +125,87 @@ function normalizeMessageContent(value: string | null | undefined): string {
     .replace(/\s+/g, ' ') ?? '';
 }
 
+function isValidClientSideCorrelationId(value: string | null | undefined): value is string {
+  return Boolean(value && value !== 'null');
+}
+
+
+type MessagesAction =
+    | { type: 'INITIALIZE'; messages: ChatMessage[] }
+    | { type: 'SET_MESSAGES'; messages: ChatMessage[] }
+    | { type: 'UPSERT'; message: ChatMessage; conversationId: string }
+    | { type: 'OPTIMISTIC_ADD'; message: ChatMessage }
+    | { type: 'OPTIMISTIC_REMOVE'; id: string }
+    | { type: 'CLEAR' };
+
+function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction): Map<string, ChatMessage> {
+  switch (action.type) {
+    case 'INITIALIZE': {
+      const newMap = new Map<string, ChatMessage>();
+      action.messages.forEach((msg) => {
+        if (msg.id) newMap.set(msg.id, msg);
+      });
+      return newMap;
+    }
+    case 'SET_MESSAGES': {
+      const newMap = new Map(state);
+      action.messages.forEach((msg) => {
+        if (msg.id) newMap.set(msg.id, msg);
+      });
+      return newMap;
+    }
+    case 'UPSERT': {
+      const { message } = action;
+      if (!message.id) return state;
+      if (state.has(message.id)) return state;
+
+      const newMap = new Map(state);
+
+      // O(1) Exact ID replacement via clientSideCorrelationId
+      if (isValidClientSideCorrelationId(message.clientSideCorrelationId) && newMap.has(message.clientSideCorrelationId)) {
+        newMap.delete(message.clientSideCorrelationId);
+      } else {
+        // Fallback cleanup
+        const content = normalizeMessageContent(message.content);
+        for (const [id, msg] of newMap.entries()) {
+          if ((id.startsWith('temp-') || id.startsWith('stream-')) &&
+              normalizeMessageContent(msg.content) === content) {
+            newMap.delete(id);
+            break;
+          }
+        }
+      }
+
+      newMap.set(message.id, {
+        ...message,
+        senderType: message.role === 'HUMAN' ? 'MERCHANT' : message.role,
+      });
+
+      enforceMessagesCap(newMap);
+
+      return newMap;
+    }
+    case 'OPTIMISTIC_ADD': {
+      if (!action.message.id) return state;
+      const newMap = new Map(state);
+      newMap.set(action.message.id, action.message);
+      return newMap;
+    }
+    case 'OPTIMISTIC_REMOVE': {
+      if (!state.has(action.id)) return state;
+      const newMap = new Map(state);
+      newMap.delete(action.id);
+      return newMap;
+    }
+    case 'CLEAR':
+      return new Map();
+    default:
+      return state;
+  }
+}
+
 export default function CustomersPage() {
+
   const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('ALL');
   const activeStatusRef = useRef(activeStatus);
 
@@ -95,6 +216,24 @@ export default function CustomersPage() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
+  const [messagesMap, dispatchMessages] = useReducer(messagesReducer, new Map<string, ChatMessage>());
+
+  const messages = useMemo(() => {
+    return Array.from(messagesMap.values())
+        .map((message, index) => ({ message, index }))
+        .sort((a, b) => {
+          const timestampA = getMessageTimestamp(a.message.createdAt);
+          const timestampB = getMessageTimestamp(b.message.createdAt);
+
+          if (timestampA !== timestampB) {
+            return timestampA < timestampB ? -1 : 1;
+          }
+
+          const idComparison = (a.message.id ?? '').localeCompare(b.message.id ?? '');
+          return idComparison !== 0 ? idComparison : a.index - b.index;
+        })
+        .map(({ message }) => message);
+  }, [messagesMap]);
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [isLoadingList, setIsLoadingList] = useState(true);
@@ -223,11 +362,12 @@ export default function CustomersPage() {
     if (distanceFromBottom < 140) {
       container.scrollTop = container.scrollHeight;
     }
-  }, [detail?.messages.length]);
+  }, [messages.length]);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
+      dispatchMessages({ type: 'CLEAR' });
       return;
     }
 
@@ -239,6 +379,7 @@ export default function CustomersPage() {
         const response = await getConversationDetail(conversationId, null, 20, Date.now());
         if (!cancelled) {
           setDetail(response);
+          dispatchMessages({ type: 'INITIALIZE', messages: response.messages });
         }
       } catch {
         if (!cancelled) {
@@ -273,56 +414,16 @@ export default function CustomersPage() {
 
     onMessage: useCallback((conversationId: string, message: ChatMessage) => {
       const convKey = conversationIdKey(conversationId);
+
       setDetail((prev) => {
         if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
 
         const role = message.role;
         const content = message.content?.trim() ?? '';
-        const normalizedContent = normalizeMessageContent(content);
-        if (!role || !normalizedContent) return prev;
+        if (!role || !content) return prev;
 
-        const officialId = message.id ?? null;
-        const messageDay = (message.createdAt ?? '').slice(0, 10);
-        const seenKey = officialId ? `id:${officialId}` : `${role}|${normalizedContent}|${messageDay}`;
-
-        const seenForConversation = seenStreamMessageKeys.current.get(convKey) ?? new Set<string>();
-        if (seenForConversation.has(seenKey)) {
-          return prev;
-        }
-        seenForConversation.add(seenKey);
-        if (seenForConversation.size > 100) {
-          const staleKeys = Array.from(seenForConversation).slice(0, seenForConversation.size - 100);
-          staleKeys.forEach((k) => seenForConversation.delete(k));
-        }
-        seenStreamMessageKeys.current.set(convKey, seenForConversation);
-
-        const matchesIncomingContent = (msg: ChatMessage) => normalizeMessageContent(msg.content) === normalizedContent;
-        const matchesIncoming = (msg: ChatMessage) => msg.role === role && matchesIncomingContent(msg);
-
-        const cleanedMessages = prev.messages.filter((msg) => {
-          if (matchesIncomingContent(msg) && msg.id?.startsWith('temp-')) return false;
-          if (matchesIncoming(msg) && msg.id?.startsWith('stream-')) return false;
-          return true;
-        });
-
-        const newMsg: ChatMessage = {
-          ...message,
-          senderType: role === 'HUMAN' ? 'MERCHANT' : role,
-        };
-
-        const finalMessages = [...cleanedMessages, newMsg];
-        const seen = new Set<string>();
-        const uniqueMessages = finalMessages.filter((m) => {
-          if (!m.id) return true;
-          if (seen.has(m.id)) return false;
-          seen.add(m.id);
-          return true;
-        });
-
-        return {
-          ...prev,
-          messages: uniqueMessages,
-        };
+        dispatchMessages({ type: 'UPSERT', message, conversationId });
+        return prev;
       });
     }, [])
   });
@@ -346,21 +447,15 @@ export default function CustomersPage() {
         if (!current || current.summary.id !== selectedId) {
           return current;
         }
-        const combined = [...response.messages, ...current.messages];
-        const seen = new Set<string>();
-        const unique = combined.filter((m) => {
-          if (!m.id) return true;
-          if (seen.has(m.id)) return false;
-          seen.add(m.id);
-          return true;
-        });
-
         return {
           summary: response.summary,
-          messages: unique,
-          nextCursor: response.nextCursor,
+          messages: [],
+          nextCursor: response.nextCursor
         };
       });
+      dispatchMessages({ type: 'SET_MESSAGES', messages: response.messages });
+    } catch {
+      setError('Could not load older messages.');
     } finally {
       setIsLoadingOlder(false);
     }
@@ -456,89 +551,29 @@ export default function CustomersPage() {
       createdAt: new Date().toISOString(),
     };
 
-    // إدخال رسالة تفاؤلية فوراً في الشاشة للسرعة البصرية
-    setDetail((current) => current ? { ...current, messages: [...current.messages, optimisticMessage] } : current);
+    dispatchMessages({ type: 'OPTIMISTIC_ADD', message: optimisticMessage });
 
     try {
-      const summary = await sendConversationMessage(selectedConversation.id, message);
+      const summary = await sendConversationMessage(selectedConversation.id, message, optimisticId);
       updateSummary(summary);
 
-      setDetail((current) => {
-        if (!current || conversationIdKey(current.summary.id) !== conversationIdKey(summary.id)) {
-          return current;
-        }
-
-        const role = toChatRole(summary.lastMessageRole);
-        const content = summary.lastMessage?.trim() ?? '';
-        const normalizedContent = normalizeMessageContent(content);
-        if (!role || !normalizedContent) {
-          return {
-            ...current,
-            summary,
-          };
-        }
-
-        const officialId = summary.lastMessageId ?? null;
-        const matchesContent = (chatMessage: ChatMessage) =>
-          normalizeMessageContent(chatMessage.content) === normalizedContent;
-        const matchesOfficial = (chatMessage: ChatMessage) =>
-          chatMessage.role === role && matchesContent(chatMessage);
-        const alreadyExists = officialId
-          ? current.messages.some((chatMessage) => chatMessage.id === officialId)
-          : current.messages.slice(-5).some((chatMessage) =>
-              matchesOfficial(chatMessage) &&
-              !chatMessage.id?.startsWith('temp-') &&
-              !chatMessage.id?.startsWith('stream-')
-            );
-
-        const cleanedMessages = current.messages.filter((chatMessage) => {
-          if (chatMessage.id === optimisticId) return false;
-          if (matchesContent(chatMessage) && chatMessage.id?.startsWith('temp-')) return false;
-          if (matchesOfficial(chatMessage) && chatMessage.id?.startsWith('stream-')) return false;
-          return true;
+      if (summary.lastMessageId) {
+        dispatchMessages({
+          type: 'UPSERT',
+          message: {
+            id: summary.lastMessageId,
+            role: toChatRole(summary.lastMessageRole),
+            senderType: 'MERCHANT',
+            content: summary.lastMessage ?? '',
+            createdAt: summary.lastActivity ?? new Date().toISOString()
+          },
+          conversationId: selectedConversation.id
         });
-
-        if (alreadyExists) {
-          return {
-            ...current,
-            summary,
-            messages: cleanedMessages,
-          };
-        }
-
-        const officialMessage: ChatMessage = {
-          id: officialId || `stream-${summary.id}-${summary.lastActivity}-${role}`,
-          role,
-          senderType: role === 'HUMAN' ? 'MERCHANT' : role,
-          content,
-          createdAt: summary.lastActivity,
-        };
-
-        const finalMessages = [...cleanedMessages, officialMessage];
-        // Final deduplication pass by ID
-        const seen = new Set<string>();
-        const uniqueMessages = finalMessages.filter((m) => {
-          if (!m.id) return true;
-          if (seen.has(m.id)) return false;
-          seen.add(m.id);
-          return true;
-        });
-
-        return {
-          ...current,
-          summary,
-          messages: uniqueMessages,
-        };
-      });
+      }
+      // Remove optimistic message if official one was added or returned
+      dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
     } catch {
-      // عند الفشل، نسحب الرسالة ونعيد النص لصندوق الكتابة
-      setDetail((current) => {
-        if (!current) return current;
-        return {
-          ...current,
-          messages: current.messages.filter((chatMessage) => chatMessage.id !== optimisticId),
-        };
-      });
+      dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
       setError('Could not send the message.');
       setDraft(message);
     } finally {
@@ -771,8 +806,8 @@ export default function CustomersPage() {
                                 <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
                               </div>
                           )}
-                          {(detail?.messages ?? []).map((message, index) => {
-                            const prevMessage = index > 0 ? (detail?.messages ?? [])[index - 1] : null;
+                          {(messages ?? []).map((message, index) => {
+                            const prevMessage = index > 0 ? (messages ?? [])[index - 1] : null;
                             const prevDateStr = prevMessage ? formatMessageDate(prevMessage.createdAt) : null;
                             const currDateStr = formatMessageDate(message.createdAt);
 
@@ -791,7 +826,7 @@ export default function CustomersPage() {
                                 </React.Fragment>
                             );
                           })}
-                          {detail?.messages.length === 0 && (
+                          {messages.length === 0 && (
                               <div className="rounded-lg border border-slate-200 bg-white p-6 text-center text-sm font-semibold text-slate-500">
                                 History will appear here as messages are processed.
                               </div>

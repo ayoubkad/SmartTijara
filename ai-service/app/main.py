@@ -32,6 +32,12 @@ class GeminiServerUnavailableError(Exception):
     """Raised when 503 ServerError backoff violates the outer lock time budget."""
     pass
 
+class InferenceEngineError(Exception):
+    """Raised when an internal AI framework error or network failure occurs during inference."""
+    def __init__(self, message: str, correlation_id: str):
+        super().__init__(message)
+        self.correlation_id = correlation_id
+
 
 def sanitize_log_value(value: Any) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")
@@ -42,6 +48,8 @@ def sanitize_log_value(value: Any) -> str:
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_DEFAULT_DEADLINE_SECONDS = float(os.getenv("GEMINI_DEFAULT_DEADLINE_SECONDS", "55"))
+GEMINI_SINGLE_CALL_TIMEOUT_SECONDS = float(os.getenv("GEMINI_SINGLE_CALL_TIMEOUT_SECONDS", "20"))
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -69,6 +77,17 @@ async def lifespan(_app: FastAPI):
     await redis_store.close()
 
 app = FastAPI(title="SmartTijara Advanced AI Service", version="2.2.0", lifespan=lifespan)
+
+from fastapi.responses import JSONResponse
+from fastapi import Request
+
+@app.exception_handler(InferenceEngineError)
+async def inference_engine_error_handler(request: Request, exc: InferenceEngineError):
+    log.error(f"InferenceEngineError [{exc.correlation_id}]: {exc}")
+    return JSONResponse(
+        status_code=500,
+        content={"error_code": "INFERENCE_ERROR", "correlation_id": exc.correlation_id, "detail": "Internal AI inference failure."},
+    )
 
 # ─────────────────────────────────────────────
 # 2. SYSTEM PROMPT & TOOLS
@@ -230,7 +249,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
 
     if deadline is None:
         # Default safety deadline if none provided (e.g. direct API call)
-        deadline = time.time() + 28.0
+        deadline = time.time() + GEMINI_DEFAULT_DEADLINE_SECONDS
 
     for attempt in range(max_retries):
         now = time.time()
@@ -238,9 +257,9 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
             log.error(f"[Time Budget Check] Deadline reached before starting attempt {attempt+1}")
             raise GeminiMaxQuotaExhaustedError("Deadline reached before starting Gemini attempt.")
 
-        # Calculate time allowed for this specific call (max 20s or remaining budget)
+        # Calculate time allowed for this specific call (bounded per-attempt or remaining budget)
         time_left_overall = deadline - now
-        call_timeout = min(20.0, time_left_overall)
+        call_timeout = min(GEMINI_SINGLE_CALL_TIMEOUT_SECONDS, time_left_overall)
 
         try:
             return await asyncio.wait_for(
@@ -643,12 +662,9 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
         }
 
     except Exception as e:
-        corr_id = uuid.uuid4().hex[:8].upper()
+        corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
         log.exception("Advanced RAG Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(e))
-        return {
-            "agent_reply": "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية.",
-            "error_code": f"ERR-{corr_id}"
-        }
+        raise InferenceEngineError(str(e), corr_id)
 
 async def chat_with_agent_batch(
     messages: list[BufferedMessage],
@@ -884,12 +900,9 @@ async def chat_with_agent_batch(
         }
 
     except Exception as e:
-        corr_id = uuid.uuid4().hex[:8].upper()
+        corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
         log.exception("Advanced RAG Batch Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(e))
-        return {
-            "agent_reply": "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية.",
-            "error_code": f"ERR-{corr_id}"
-        }
+        raise InferenceEngineError(str(e), corr_id)
 
 # ─────────────────────────────────────────────
 # 5. HEALTH CHECK

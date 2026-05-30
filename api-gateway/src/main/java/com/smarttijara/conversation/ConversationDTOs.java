@@ -1,5 +1,6 @@
 package com.smarttijara.conversation;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -40,11 +41,13 @@ public final class ConversationDTOs {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ChatMessage(
             String id,
             String role,
             String content,
-            Instant createdAt
+            Instant createdAt,
+            String clientSideCorrelationId
     ) {
     }
 
@@ -58,7 +61,9 @@ public final class ConversationDTOs {
     public record SendMessageRequest(
             @NotBlank
             @Size(max = 2_000)
-            String message
+            String message,
+            @Size(max = 100)
+            String clientSideCorrelationId
     ) {
     }
 

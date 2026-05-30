@@ -65,7 +65,7 @@ public class ConversationController {
             @PathVariable UUID conversationId,
             @Valid @RequestBody ConversationDTOs.SendMessageRequest request
     ) {
-        return conversationService.sendMessage(requireSellerId(authenticatedSeller), conversationId, request.message());
+        return conversationService.sendMessage(requireSellerId(authenticatedSeller), conversationId, request.message(), request.clientSideCorrelationId());
     }
 
     @PostMapping("/{conversationId}/release")

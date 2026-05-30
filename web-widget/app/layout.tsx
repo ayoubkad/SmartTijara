@@ -2,6 +2,7 @@ import { Inter } from 'next/font/google';
 import '@/app/globals.css';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { Providers } from './providers';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 
@@ -25,7 +26,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} font-sans`} data-scroll-behavior="smooth">
       <body className="antialiased min-h-screen">
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );
