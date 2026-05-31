@@ -268,10 +268,11 @@ public class ConversationService {
             if (previousStatus == null) {
                 previousStatus = redisTemplate.opsForValue().get(previousStatusKey(conversationId));
             }
-            if (!MessageClassifier.isKnownStatus(previousStatus) || MessageClassifier.HUMAN_TAKEN.equals(previousStatus)) {
-                previousStatus = MessageClassifier.classify(conversation.getLastMessage());
-            }
-            conversation.setStatus(previousStatus);
+            conversation.setStatus(resolveReleaseStatus(
+                    previousStatus,
+                    conversation.getLastMessageRole(),
+                    conversation.getLastMessage()
+            ));
             conversation.setPreviousStatus(null);
             conversation.setLastActivity(Instant.now());
             redisTemplate.delete(previousStatusKey(conversationId));
@@ -472,8 +473,12 @@ public class ConversationService {
             if (!StringUtils.hasText(content)) {
                 return java.util.Optional.empty();
             }
+            String rawRole = node.path("role").asText("");
+            if (isAiPrivateMemoryRole(rawRole)) {
+                return java.util.Optional.empty();
+            }
             String id = firstText(node, "messageId", "id");
-            String role = normalizeRole(node.path("role").asText(""));
+            String role = normalizeRole(rawRole);
             Instant createdAt = parseInstant(node.path("createdAt").asText(null));
             return java.util.Optional.of(new ConversationDTOs.ChatMessage(StringUtils.hasText(id) ? id : null, role, content, createdAt, null));
         } catch (Exception exception) {
@@ -752,6 +757,24 @@ public class ConversationService {
             case "human" -> "HUMAN";
             default -> "AI";
         };
+    }
+
+    private static boolean isAiPrivateMemoryRole(String role) {
+        if (!StringUtils.hasText(role)) {
+            return false;
+        }
+        String normalized = role.trim();
+        return "user".equals(normalized) || "assistant".equals(normalized);
+    }
+
+    static String resolveReleaseStatus(String previousStatus, String lastMessageRole, String lastMessage) {
+        if ("HUMAN".equalsIgnoreCase(StringUtils.trimWhitespace(lastMessageRole))) {
+            return MessageClassifier.AI_HANDLING;
+        }
+        if (!MessageClassifier.isKnownStatus(previousStatus) || MessageClassifier.HUMAN_TAKEN.equals(previousStatus)) {
+            return MessageClassifier.classify(lastMessage);
+        }
+        return MessageClassifier.normalizeStatus(previousStatus);
     }
 
     private static String historyKey(UUID sellerId, String customerPhone) {

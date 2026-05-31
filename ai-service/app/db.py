@@ -96,11 +96,14 @@ class RedisStore:
             history = []
             for entry in raw:
                 data = json.loads(entry)
+                raw_role = data.get("role", "")
+                if raw_role in {"user", "assistant"}:
+                    continue
                 role_map = {"CUSTOMER": "user", "HUMAN": "user", "USER": "user", "AI": "model", "MERCHANT": "user", "assistant": "model"}
-                role = role_map.get(data["role"], "user")
+                role = role_map.get(raw_role, "user")
                 history.append(types.Content(
                     role=role,
-                    parts=[types.Part.from_text(text=data["content"])]
+                    parts=[types.Part.from_text(text=data.get("content", ""))]
                 ))
             return history
         except Exception as e:

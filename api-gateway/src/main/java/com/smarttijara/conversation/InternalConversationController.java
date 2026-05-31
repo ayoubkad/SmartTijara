@@ -95,6 +95,7 @@ public class InternalConversationController {
                 رقم الخطأ: `%s`
 
                 📥 *المحادثة تحولت الآن إلى الوضع اليدوي.* يرجى الدخول إلى لوحة التحكم فوراً ومتابعة الكلام مع الزبون لحماية البيعة.
+                💡 *ملاحظة*: عند إنهاء الحوار اليدوي، اضغط على 'Release AI' من لوحة التحكم لإعادة تفعيل المجيب الآلي.
                 """.formatted(
                 LogSanitizer.sanitize(request.userId()),
                 LogSanitizer.sanitize(request.correlationId())

@@ -480,6 +480,36 @@ def has_product_intent(message: str) -> bool:
     return any(keyword in msg_lower for keyword in PRODUCT_KEYWORDS)
 
 
+def history_text_for_buffered_message(msg: BufferedMessage) -> str:
+    if msg.type == "audio":
+        return "[رسالة صوتية]"
+    if msg.type == "image":
+        return "[صورة]"
+    return msg.content
+
+
+def content_first_text(content: Any) -> Optional[str]:
+    parts = getattr(content, "parts", None) or []
+    if not parts:
+        return None
+    first_part = parts[0]
+    if isinstance(first_part, dict):
+        return first_part.get("text")
+    return getattr(first_part, "text", None)
+
+
+def history_tail_matches(history: List[Any], expected_texts: List[str]) -> bool:
+    if not expected_texts or len(history) < len(expected_texts):
+        return False
+
+    tail = history[-len(expected_texts):]
+    for content, expected_text in zip(tail, expected_texts):
+        actual_text = (content_first_text(content) or "").strip()
+        if actual_text != (expected_text or "").strip():
+            return False
+    return True
+
+
 @app.post("/chat")
 async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     session_key = get_secure_session_key(req.seller_id, req.user_id)
@@ -745,29 +775,25 @@ async def chat_with_agent_batch(
              sanitize_log_value(seller_id), sanitize_log_value(user_id), len(messages))
 
     try:
-        # 1. Store each message individually in Redis history (natural conversation flow)
-        for msg in messages:
-            if msg.type == "audio":
-                history_text = "[رسالة صوتية]"
-            elif msg.type == "image":
-                history_text = "[صورة]"
-            else:
-                history_text = msg.content
-            await redis_store.append_history(session_key, "user", history_text)
-
-        # 2. Retrieve recent history
+        # 1. Retrieve recent history. Spring Boot owns the shared conversation
+        # history key used by the dashboard; writing batch messages here would
+        # duplicate the initial customer bubbles with synthetic AI-memory IDs.
         log.info("Fetching history from Redis for batch...")
         history = await redis_store.get_history(session_key)
 
-        # Remove the newly appended messages from the retrieved history so we can group them into the combined user turn.
-        # This prevents Gemini from seeing the messages twice in the conversation history context.
-        num_new = len(messages)
-        history_without_new = history[:-num_new] if num_new <= len(history) else []
+        # Remove the current customer turn from the tail only when Spring has
+        # already committed those exact messages. Gemini receives them below as
+        # one combined multimodal user turn.
+        current_history_texts = [history_text_for_buffered_message(msg) for msg in messages]
+        if history_tail_matches(history, current_history_texts):
+            history_without_new = history[:-len(current_history_texts)]
+        else:
+            history_without_new = history
 
         if len(history_without_new) > 6:
             history_without_new = history_without_new[-6:]
 
-        # 3. Build a SINGLE multimodal types.Content with all text parts and media bytes.
+        # 2. Build a SINGLE multimodal types.Content with all text parts and media bytes.
         parts = [
             types.Part(
                 text="الزبون أرسل عدة رسائل متتالية ومترابطة. قم بتحليل كافة النقاط والطلبات الواردة في الرسائل أدناه، وصغ رداً واحداً متكاملاً، متناسقاً، ومحترفاً يغطي كل تفاصيل استفساراته دون تكرار."
