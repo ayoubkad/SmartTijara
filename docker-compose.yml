@@ -1,3 +1,35 @@
+x-firecrawl-common-env: &firecrawl-common-env
+  ENV: ${FIRECRAWL_ENV:-local}
+  HOST: "0.0.0.0"
+  REDIS_URL: "redis://:${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}@firecrawl-redis:6379"
+  REDIS_RATE_LIMIT_URL: "redis://:${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}@firecrawl-redis:6379"
+  PLAYWRIGHT_MICROSERVICE_URL: "http://firecrawl-playwright:3000/scrape"
+  USE_DB_AUTHENTICATION: ${FIRECRAWL_USE_DB_AUTHENTICATION:-false}
+  NUM_WORKERS: ${FIRECRAWL_NUM_WORKERS_PER_QUEUE:-4}
+  NUM_WORKERS_PER_QUEUE: ${FIRECRAWL_NUM_WORKERS_PER_QUEUE:-4}
+  CRAWL_CONCURRENT_REQUESTS: ${FIRECRAWL_CRAWL_CONCURRENT_REQUESTS:-6}
+  BROWSER_POOL_SIZE: ${FIRECRAWL_BROWSER_POOL_SIZE:-12}
+  MAX_CPU: ${FIRECRAWL_MAX_CPU:-0.80}
+  MAX_RAM: ${FIRECRAWL_MAX_RAM:-0.80}
+  BULL_AUTH_KEY: ${FIRECRAWL_BULL_AUTH_KEY:-firecrawl-bull-change-me}
+  POSTGRES_HOST: firecrawl-nuq-postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: ${FIRECRAWL_POSTGRES_USER:-firecrawl}
+  POSTGRES_PASSWORD: ${FIRECRAWL_POSTGRES_PASSWORD:-firecrawl_postgres_change_me}
+  POSTGRES_DB: ${FIRECRAWL_POSTGRES_DB:-firecrawl}
+  POSTGRES_DATABASE: ${FIRECRAWL_POSTGRES_DB:-firecrawl}
+  NUQ_RABBITMQ_URL: "amqp://${FIRECRAWL_RABBITMQ_USER:-firecrawl}:${FIRECRAWL_RABBITMQ_PASSWORD:-firecrawl_rabbitmq_change_me}@firecrawl-rabbitmq:5672"
+  PROXY_SERVER: ${FIRECRAWL_PROXY_SERVER:-}
+  PROXY_USERNAME: ${FIRECRAWL_PROXY_USERNAME:-}
+  PROXY_PASSWORD: ${FIRECRAWL_PROXY_PASSWORD:-}
+  LOGGING_LEVEL: ${FIRECRAWL_LOGGING_LEVEL:-INFO}
+
+x-firecrawl-node-security: &firecrawl-node-security
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
 services:
 
   postgres:
@@ -21,6 +53,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+        reservations:
+          memory: 1G
 
   redis:
     image: redis:7.2.5-alpine3.20
@@ -60,6 +99,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
       USE_PGVECTOR: "true"   # أو DUAL_WRITE حسب المرحلة
+      FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-http://firecrawl-gateway:8080}
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
     ports:
       - "127.0.0.1:8001:8001"
     networks:
@@ -91,6 +132,8 @@ services:
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://fastapi:8001}
+      FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-http://firecrawl-gateway:8080}
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
       EVOLUTION_WEBHOOK_SECRET: ${EVOLUTION_WEBHOOK_SECRET}
@@ -131,8 +174,6 @@ services:
       - smarttijara_network
     depends_on:
       postgres:
-        condition: service_healthy
-      api-gateway:
         condition: service_healthy
 
   web-widget:
@@ -181,12 +222,319 @@ services:
         condition: service_completed_successfully
     networks:
       - smarttijara_network
+
+  firecrawl-gateway:
+    image: nginx:1.27-alpine
+    container_name: smarttijara_firecrawl_gateway
+    restart: unless-stopped
+    environment:
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-fc-local-change-me}
+    entrypoint: ["/bin/sh", "-c"]
+    command: 
+      - |
+        set -eu
+        cat >/etc/nginx/conf.d/default.conf <<'NGINX'
+        map $$http_authorization $$firecrawl_auth_ok {
+          default 0;
+          "Bearer __FIRECRAWL_API_KEY__" 1;
+        }
+
+        upstream firecrawl_api {
+          server firecrawl-api:3002;
+          keepalive 32;
+        }
+
+        server {
+          listen 8080;
+          server_tokens off;
+          client_max_body_size 2m;
+          proxy_connect_timeout 5s;
+          proxy_send_timeout 300s;
+          proxy_read_timeout 300s;
+
+          location = /healthz {
+            proxy_pass http://firecrawl_api/;
+          }
+
+          location / {
+            if ($$firecrawl_auth_ok = 0) {
+              return 401;
+            }
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $$host;
+            proxy_set_header X-Real-IP $$remote_addr;
+            proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $$scheme;
+            proxy_pass http://firecrawl_api;
+          }
+        }
+        NGINX
+        sed -i "s|__FIRECRAWL_API_KEY__|$$FIRECRAWL_API_KEY|g" /etc/nginx/conf.d/default.conf
+        exec nginx -g 'daemon off;'
+    ports:
+      - "127.0.0.1:${FIRECRAWL_PORT:-3002}:8080"
+    networks:
+      - smarttijara_network
+    depends_on:
+      firecrawl-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_GATEWAY_CPUS:-0.25}
+          memory: ${FIRECRAWL_GATEWAY_MEMORY:-128M}
+          pids: 128
+
+  firecrawl-api:
+    <<: *firecrawl-node-security
+    image: ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG:-latest}
+    container_name: smarttijara_firecrawl_api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *firecrawl-common-env
+      PORT: "3002"
+    command: ["node", "dist/src/index.js"]
+    expose:
+      - "3002"
+    networks:
+      - smarttijara_network
+    depends_on:
+      firecrawl-redis:
+        condition: service_healthy
+      firecrawl-rabbitmq:
+        condition: service_healthy
+      firecrawl-nuq-postgres:
+        condition: service_healthy
+      firecrawl-playwright:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const http=require('http'); const req=http.get({host:'127.0.0.1',port:3002,path:'/test',timeout:2500},res=>process.exit(res.statusCode<500?0:1)); req.on('error',()=>process.exit(1)); req.on('timeout',()=>{req.destroy();process.exit(1);});\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_API_CPUS:-1.00}
+          memory: ${FIRECRAWL_API_MEMORY:-768M}
+          pids: 512
+
+  firecrawl-worker:
+    <<: *firecrawl-node-security
+    image: ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *firecrawl-common-env
+      PORT: ${FIRECRAWL_QUEUE_WORKER_PORT:-3005}
+      WORKER_PORT: ${FIRECRAWL_QUEUE_WORKER_PORT:-3005}
+    command: ["node", "dist/src/services/queue-worker.js"]
+    expose:
+      - "${FIRECRAWL_QUEUE_WORKER_PORT:-3005}"
+    networks:
+      - smarttijara_network
+    depends_on:
+      firecrawl-redis:
+        condition: service_healthy
+      firecrawl-rabbitmq:
+        condition: service_healthy
+      firecrawl-nuq-postgres:
+        condition: service_healthy
+      firecrawl-playwright:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const net=require('net'); const port=Number(process.env.WORKER_PORT||process.env.PORT||3005); const socket=net.createConnection({host:'127.0.0.1',port}); const fail=()=>process.exit(1); socket.setTimeout(2500,fail); socket.on('connect',()=>{socket.end();process.exit(0);}); socket.on('error',fail);\""]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_WORKER_CPUS:-1.50}
+          memory: ${FIRECRAWL_WORKER_MEMORY:-1024M}
+          pids: 512
+
+  firecrawl-nuq-worker:
+    <<: *firecrawl-node-security
+    image: ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *firecrawl-common-env
+      PORT: ${FIRECRAWL_NUQ_WORKER_PORT:-3006}
+      NUQ_WORKER_PORT: ${FIRECRAWL_NUQ_WORKER_PORT:-3006}
+      NUQ_WORKER_START_PORT: ${FIRECRAWL_NUQ_WORKER_PORT:-3006}
+      NUQ_WORKER_COUNT: "1"
+    command: ["node", "dist/src/services/worker/nuq-worker.js"]
+    expose:
+      - "${FIRECRAWL_NUQ_WORKER_PORT:-3006}"
+    networks:
+      - smarttijara_network
+    depends_on:
+      firecrawl-redis:
+        condition: service_healthy
+      firecrawl-rabbitmq:
+        condition: service_healthy
+      firecrawl-nuq-postgres:
+        condition: service_healthy
+      firecrawl-playwright:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const net=require('net'); const port=Number(process.env.NUQ_WORKER_PORT||process.env.PORT||3006); const socket=net.createConnection({host:'127.0.0.1',port}); const fail=()=>process.exit(1); socket.setTimeout(2500,fail); socket.on('connect',()=>{socket.end();process.exit(0);}); socket.on('error',fail);\""]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_NUQ_WORKER_CPUS:-1.50}
+          memory: ${FIRECRAWL_NUQ_WORKER_MEMORY:-1024M}
+          pids: 512
+
+  firecrawl-playwright:
+    image: ghcr.io/firecrawl/playwright-service:${FIRECRAWL_PLAYWRIGHT_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      MAX_CONCURRENT_PAGES: ${FIRECRAWL_PLAYWRIGHT_MAX_CONCURRENT_PAGES:-12}
+      BROWSER_POOL_SIZE: ${FIRECRAWL_BROWSER_POOL_SIZE:-12}
+      BLOCK_MEDIA: ${FIRECRAWL_BLOCK_MEDIA:-true}
+      PROXY_SERVER: ${FIRECRAWL_PROXY_SERVER:-}
+      PROXY_USERNAME: ${FIRECRAWL_PROXY_USERNAME:-}
+      PROXY_PASSWORD: ${FIRECRAWL_PROXY_PASSWORD:-}
+    expose:
+      - "3000"
+    networks:
+      - smarttijara_network
+    shm_size: ${FIRECRAWL_PLAYWRIGHT_SHM_SIZE:-1gb}
+    tmpfs:
+      - /tmp:exec,nosuid,size=512m
+      - /tmp/.cache:exec,nosuid,size=512m
+      - /home/pwuser/.cache:exec,nosuid,size=512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const net=require('net'); const socket=net.createConnection({host:'127.0.0.1',port:3000}); const fail=()=>process.exit(1); socket.setTimeout(2500,fail); socket.on('connect',()=>{socket.end();process.exit(0);}); socket.on('error',fail);\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_PLAYWRIGHT_CPUS:-4.0}
+          memory: ${FIRECRAWL_PLAYWRIGHT_MEMORY:-4G}
+          pids: 1024
+
+  firecrawl-redis:
+    image: redis:7.2.5-alpine3.20
+    container_name: smarttijara_firecrawl_redis
+    restart: unless-stopped
+    environment:
+      FIRECRAWL_REDIS_PASSWORD: ${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}
+      - --maxmemory
+      - ${FIRECRAWL_REDIS_MAXMEMORY:-512mb}
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - firecrawl_redis_data:/data
+    expose:
+      - "6379"
+    networks:
+      - smarttijara_network
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${FIRECRAWL_REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_REDIS_CPUS:-0.50}
+          memory: ${FIRECRAWL_REDIS_MEMORY:-768M}
+          pids: 256
+
+  firecrawl-rabbitmq:
+    image: rabbitmq:3.13-alpine
+    container_name: smarttijara_firecrawl_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${FIRECRAWL_RABBITMQ_USER:-firecrawl}
+      RABBITMQ_DEFAULT_PASS: ${FIRECRAWL_RABBITMQ_PASSWORD:-firecrawl_rabbitmq_change_me}
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S ${FIRECRAWL_RABBITMQ_SCHEDULERS:-2}:2"
+    volumes:
+      - firecrawl_rabbitmq_data:/var/lib/rabbitmq
+    expose:
+      - "5672"
+    networks:
+      - smarttijara_network
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping && rabbitmq-diagnostics -q check_running"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_RABBITMQ_CPUS:-0.50}
+          memory: ${FIRECRAWL_RABBITMQ_MEMORY:-512M}
+          pids: 256
+
+  firecrawl-nuq-postgres:
+    image: postgres:16-alpine
+    container_name: smarttijara_firecrawl_nuq_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${FIRECRAWL_POSTGRES_USER:-firecrawl}
+      POSTGRES_PASSWORD: ${FIRECRAWL_POSTGRES_PASSWORD:-firecrawl_postgres_change_me}
+      POSTGRES_DB: ${FIRECRAWL_POSTGRES_DB:-firecrawl}
+    volumes:
+      - firecrawl_nuq_postgres_data:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    networks:
+      - smarttijara_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: ${FIRECRAWL_POSTGRES_CPUS:-0.50}
+          memory: ${FIRECRAWL_POSTGRES_MEMORY:-512M}
+          pids: 256
 volumes:
   postgres_data:
   redis_data:
-  chroma_data:
   evolution_instances_v2:
   evolution_store_v2:
+  firecrawl_redis_data:
+  firecrawl_rabbitmq_data:
+  firecrawl_nuq_postgres_data:
 
 networks:
   smarttijara_network:
