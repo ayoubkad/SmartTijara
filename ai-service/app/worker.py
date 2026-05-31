@@ -127,44 +127,55 @@ class IngestionWorker:
             contents = [c for _, _, c, _ in items_to_upsert]
             embeddings = await encode_passages_batch(contents)
         except Exception as e:
-            log.error(f"Batch embedding computation failed: {e}")
-            raise
+            log.error(f"Batch embedding computation failed: {e}. Falling back to individual processing.")
+            embeddings = None  # Signal fallback to compute individually
 
-        try:
-            # 🚀 ATTEMPT 1: BATCH (Fast Path)
-            log.debug("Attempting batch upsert for %d products", len(items_to_upsert))
-            await vector_db.upsert_products_batch(items_to_upsert, embeddings=embeddings)
-            
-            # Batch success: ACK all
-            await self.redis.xack(STREAM_KEY, GROUP_NAME, *msg_ids)
-            log.info(f"Successfully processed and ACKed batch of {len(msg_ids)}.")
-            self.consecutive_batch_failures = 0
-
-        except Exception as batch_error:
-            # 🛡️ ATTEMPT 2: INDIVIDUAL (Safe Path / Fallback)
-            # If the batch fails (e.g. one poison message), we process one by one
-            # to ensure healthy products are persisted and ACKed.
-            log.warning("Batch processing failed. Falling back to individual processing: %s", batch_error)
-            
-            success_count = 0
-            for i, (seller_id, product_id, content, metadata) in enumerate(items_to_upsert):
-                msg_id = msg_ids[i]
-                data = msg_data_map[msg_id]
-                embedding = embeddings[i]
-                try:
-                    # Reuse embedding from batch computation
-                    await vector_db.upsert_product(seller_id, product_id, content, metadata, embedding=embedding)
-                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                    log.debug("Successfully processed product_id=%s (individual fallback)", product_id)
-                    success_count += 1
-                except Exception as individual_error:
-                    log.error("Individual processing failed for product_id=%s: %s", product_id, individual_error)
-                    await self._handle_failure(msg_id, data, str(individual_error))
-            
-            if success_count == 0 and len(items_to_upsert) > 0:
-                raise Exception("Complete failure in individual fallback processing")
+        if embeddings:
+            async def _persist_and_ack_batch():
+                await vector_db.upsert_products_batch(items_to_upsert, embeddings=embeddings)
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, *msg_ids)
                 
-            self.consecutive_batch_failures = 0
+            try:
+                # 🚀 ATTEMPT 1: BATCH (Fast Path)
+                log.debug("Attempting batch upsert for %d products", len(items_to_upsert))
+                await asyncio.shield(_persist_and_ack_batch())
+                
+                log.info(f"Successfully processed and ACKed batch of {len(msg_ids)}.")
+                self.consecutive_batch_failures = 0
+                return # Exit batch processing successfully
+
+            except Exception as batch_error:
+                # 🛡️ ATTEMPT 2: INDIVIDUAL (Safe Path / Fallback)
+                # If the batch fails (e.g. one poison message), we process one by one
+                # to ensure healthy products are persisted and ACKed.
+                log.warning("Batch processing failed. Falling back to individual processing: %s", batch_error)
+
+        # Execute Individual Fallback (if batch failed OR embeddings failed)
+        success_count = 0
+        for i, (seller_id, product_id, content, metadata) in enumerate(items_to_upsert):
+            msg_id = msg_ids[i]
+            data = msg_data_map[msg_id]
+            # Use precomputed embedding if available, otherwise vector_db.upsert_product will compute it
+            embedding = embeddings[i] if embeddings else None
+            
+            async def _persist_and_ack_single():
+                await vector_db.upsert_product(seller_id, product_id, content, metadata, embedding=embedding)
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                
+            try:
+                await asyncio.shield(_persist_and_ack_single())
+                log.debug("Successfully processed product_id=%s (individual fallback)", product_id)
+                success_count += 1
+            except Exception as individual_error:
+                log.error("Individual processing failed for product_id=%s: %s", product_id, individual_error)
+                await self._handle_failure(msg_id, data, str(individual_error))
+        
+        if success_count == 0 and len(items_to_upsert) > 0:
+            log.error("Complete failure in individual fallback processing")
+            # Don't raise here, otherwise the loop catches it and increments consecutive_batch_failures
+            # The individual messages have already been passed to _handle_failure which handles retries and DLQ
+            
+        self.consecutive_batch_failures = 0
 
     async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
         """
@@ -184,17 +195,21 @@ class IngestionWorker:
                     "final_error": error_msg,
                     "failed_at": str(asyncio.get_event_loop().time())
                 }
-                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
-                # ACK the original to remove it from the processing pipeline
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                async def _dlq_and_ack():
+                    await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
+                    # ACK the original to remove it from the processing pipeline
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                await asyncio.shield(_dlq_and_ack())
             else:
                 # Re-queue to the tail of the stream with incremented retry count
                 log.info(f"Retrying product {product_id} (attempt {retries + 1}/{MAX_RETRIES})")
                 new_payload = {**data, "retries": str(retries + 1)}
                 
-                # Add new message, then ACK old
-                await self.redis.xadd(STREAM_KEY, new_payload)
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                async def _requeue_and_ack():
+                    # Add new message, then ACK old
+                    await self.redis.xadd(STREAM_KEY, new_payload, maxlen=100000, approximate=True)
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                await asyncio.shield(_requeue_and_ack())
                 
         except Exception as e:
             log.error(f"Critical error in failure handler for {msg_id}: {e}")

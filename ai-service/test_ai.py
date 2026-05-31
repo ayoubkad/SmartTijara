@@ -21,6 +21,8 @@ products = [
 ]
 
 
+from unittest.mock import patch, AsyncMock
+
 async def test_health(client: AsyncClient):
     response = await client.get("/health")
     assert response.status_code == 200
@@ -28,15 +30,18 @@ async def test_health(client: AsyncClient):
 
 
 async def test_ingestion(client: AsyncClient):
-    responses = await asyncio.gather(
-        *(client.post("/ingest", json=p) for p in products)
-    )
+    with patch("app.main.vector_db.upsert_product", new_callable=AsyncMock) as mock_upsert:
+        responses = await asyncio.gather(
+            *(client.post("/ingest", json=p) for p in products)
+        )
 
-    for p, response in zip(products, responses):
-        assert response.status_code == 200
-        data = response.json()
-        assert "message" in data
-        assert p["product_id"] in data["message"]
+        for p, response in zip(products, responses):
+            assert response.status_code == 200
+            data = response.json()
+            assert "message" in data
+            assert p["product_id"] in data["message"]
+        
+        assert mock_upsert.call_count == len(products)
 
 
 async def test_chat(client: AsyncClient):

@@ -5,6 +5,8 @@ import static com.smarttijara.conversation.ConversationStreamConstants.STREAM_KE
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -14,32 +16,31 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.hibernate.exception.ConstraintViolationException;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
-import com.smarttijara.common.PhoneNormalizer;
-import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
@@ -51,6 +52,7 @@ public class ConversationService {
     private static final Duration IDEMPOTENCY_KEY_TTL = Duration.ofHours(1);
     private static final int DEFAULT_HISTORY_LIMIT = 20;
     private static final int MAX_HISTORY_LIMIT = 50;
+    private static final String TERMINAL_FAILURE_LAST_MESSAGE = "⚠️ فشل الرد الآلي - يتطلب تدخل بشري";
     private static final String PREVIOUS_STATUS_KEY_PREFIX = "smarttijara:conversation:previous-status:";
     private static final RedisScript<Long> APPEND_HISTORY_SCRIPT = new DefaultRedisScript<>(
             """
@@ -177,6 +179,47 @@ public class ConversationService {
         conversation.setLastActivity(Instant.now());
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
+        return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
+    }
+
+    @Transactional
+    public ConversationDTOs.ConversationSummary escalateToRequiresAttention(
+            UUID sellerId,
+            String customerPhone,
+            @Nullable String reason
+    ) {
+        if (!StringUtils.hasText(customerPhone)) {
+            throw new IllegalArgumentException("Customer phone is required.");
+        }
+
+        String phone = normalizePhone(customerPhone);
+        Instant now = Instant.now();
+        Conversation conversation = conversationRepository
+                .findBySellerIdAndCustomerPhone(sellerId, phone)
+                .orElseGet(() -> {
+                    Conversation created = new Conversation();
+                    created.setSellerId(sellerId);
+                    created.setCustomerPhone(phone);
+                    created.setPriorityScore(0);
+                    return created;
+                });
+
+        if (!MessageClassifier.REQUIRES_ATTENTION.equals(conversation.getStatus())) {
+            conversation.setPreviousStatus(conversation.getStatus());
+        }
+        conversation.setStatus(MessageClassifier.REQUIRES_ATTENTION);
+        conversation.setPriorityScore(Math.max(
+                safePriority(conversation.getPriorityScore()),
+                MessageClassifier.priorityDelta(MessageClassifier.REQUIRES_ATTENTION)
+        ));
+        conversation.setLastMessage(TERMINAL_FAILURE_LAST_MESSAGE);
+        conversation.setLastMessageRole("AI");
+        conversation.setLastActivity(now);
+
+        Conversation saved = persistConversation(conversation);
+        publish(saved);
+        log.warn("Conversation escalated to REQUIRES_ATTENTION sellerId={} phone={} reason={}",
+                sellerId, phone, LogSanitizer.sanitize(reason));
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
     }
 

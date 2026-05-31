@@ -98,6 +98,8 @@ public class Seller implements Persistable<UUID> {
     public String getPersonalPhone() { return personalPhone; }
     public void setPersonalPhone(String personalPhone) { this.personalPhone = personalPhone; }
 
+    public String getPhoneNumber() { return personalPhone; }
+
     public String getCustomPrompt() { return customPrompt; }
     public void setCustomPrompt(String customPrompt) { this.customPrompt = customPrompt; }
 

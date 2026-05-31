@@ -35,6 +35,27 @@ GUARDIAN_INTERVAL = MESSAGE_DEBOUNCE_SECONDS * 2
 GUARDIAN_SET = "smarttijara:active_buffers"
 PENDING_SYNC_SET = os.getenv("PENDING_SYNC_KEY", "smarttijara:pending_state_syncs")
 
+LUA_EXTEND_LOCK = """
+-- KEYS[1] = lock_key
+-- ARGV[1] = lock_token
+-- ARGV[2] = extend_ms
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("pexpire", KEYS[1], ARGV[2])
+else
+    return 0
+end
+"""
+
+LUA_RELEASE_LOCK = """
+-- KEYS[1] = lock_key
+-- ARGV[1] = lock_token
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+else
+    return 0
+end
+"""
+
 LUA_BUFFER_ADD = """
 -- KEYS[1] = buffer_key       "buffer:{seller_id}:{user_id}"
 -- KEYS[2] = dedup_key        "chat:processed:{message_id}"
@@ -391,6 +412,27 @@ class ChatWorker:
             except Exception as e:
                 log.error(f"Error in Buffer Guardian loop: {e}", exc_info=True)
 
+    async def _lock_watchdog_loop(self, lock_key: str, lock_token: str, extend_ms: int, interval_seconds: float):
+        """Background task to auto-renew distributed lock while worker is busy."""
+        try:
+            while True:
+                await asyncio.sleep(interval_seconds)
+                try:
+                    # Extend lock TTL if we still own it
+                    result = await self.redis.eval(LUA_EXTEND_LOCK, 1, lock_key, lock_token, str(extend_ms))
+                    if result == 0:
+                        log.warning(f"[Watchdog] Lock {lock_key} lost or token mismatch. Stopping watchdog.")
+                        break
+                    else:
+                        log.debug(f"[Watchdog] Successfully extended lock {lock_key} by {extend_ms}ms")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    # Ignore transient network issues
+                    log.error(f"[Watchdog] Transient error extending lock {lock_key}: {e}")
+        except asyncio.CancelledError:
+            log.debug(f"[Watchdog] Cancelled for lock {lock_key}")
+
     async def _run_locked_pipeline(
             self,
             seller_id: str,
@@ -408,10 +450,30 @@ class ChatWorker:
 
         log.info(f"[Lock Queue] Requesting lock for seller={seller_id}, user={user_id}")
         try:
-            # The lock lease must outlive the AI deadline so slow Gemini calls fail before Redis can expire the lock.
-            # sleep=1.0: polling interval for waiting tasks to reduce CPU pressure
-            async with self.redis.lock(lock_key, timeout=CHAT_LOCK_TIMEOUT_SECONDS, sleep=1.0):
-                log.info(f"[Lock Acquired] {lock_key}")
+            lock_token = str(uuid.uuid4())
+            lock_timeout_ms = int(CHAT_LOCK_TIMEOUT_SECONDS * 1000)
+            
+            # Simple polling acquisition
+            start_wait = time.time()
+            acquired = False
+            while time.time() - start_wait < 120.0:  # 2 minutes max queue time
+                acquired = await self.redis.set(lock_key, lock_token, nx=True, px=lock_timeout_ms)
+                if acquired:
+                    break
+                await asyncio.sleep(1.0)
+                
+            if not acquired:
+                log.error(f"[Lock Timeout] Could not acquire lock {lock_key} after 120s")
+                return
+
+            log.info(f"[Lock Acquired] {lock_key} with token {lock_token}")
+            
+            # Start Watchdog: extend by full timeout every 10s
+            watchdog_task = asyncio.create_task(
+                self._lock_watchdog_loop(lock_key, lock_token, extend_ms=lock_timeout_ms, interval_seconds=10.0)
+            )
+
+            try:
                 deadline = time.time() + min(AI_INFERENCE_DEADLINE_SECONDS, max(1.0, CHAT_LOCK_TIMEOUT_SECONDS - 5.0))
                 try:
                     if force_msgs:
@@ -434,7 +496,23 @@ class ChatWorker:
                         log.info(f"Nothing to process for {lock_key} (already flushed or ts mismatch)")
 
                 finally:
+                    pass
+            finally:
+                # 1. Cancel Watchdog
+                if not watchdog_task.done():
+                    watchdog_task.cancel()
+                    try:
+                        await watchdog_task
+                    except asyncio.CancelledError:
+                        pass
+                
+                # 2. Atomic Release
+                try:
+                    await self.redis.eval(LUA_RELEASE_LOCK, 1, lock_key, lock_token)
                     log.info(f"[Lock Released] {lock_key}")
+                except Exception as e:
+                    log.error(f"Failed to release lock {lock_key}: {e}")
+
         except Exception as e:
             log.error(f"Critical error in locked pipeline for {lock_key}: {e}", exc_info=True)
 
@@ -687,7 +765,7 @@ class ChatWorker:
                 "failed_at": str(asyncio.get_event_loop().time())
             }
             try:
-                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
+                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
             except Exception as dlq_err:
                 log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
 
@@ -709,7 +787,7 @@ class ChatWorker:
                 "failed_at": str(asyncio.get_event_loop().time())
             }
             try:
-                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
+                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
             except Exception as dlq_err:
                 log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
 
@@ -728,13 +806,17 @@ class ChatWorker:
                     "final_error": error_msg,
                     "failed_at": str(asyncio.get_event_loop().time())
                 }
-                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload)
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                async def _dlq_and_ack():
+                    await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                await asyncio.shield(_dlq_and_ack())
             else:
                 log.info(f"Retrying chat message {msg_id} (attempt {retries + 1}/{MAX_RETRIES})")
                 new_payload = {**data, "retries": str(retries + 1)}
-                await self.redis.xadd(STREAM_KEY, new_payload)
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                async def _requeue_and_ack():
+                    await self.redis.xadd(STREAM_KEY, new_payload, maxlen=100000, approximate=True)
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                await asyncio.shield(_requeue_and_ack())
 
         except Exception as e:
             log.error(f"Critical error in failure handler for chat {msg_id}: {e}")

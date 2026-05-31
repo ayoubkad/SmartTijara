@@ -72,7 +72,7 @@ async def test_chat_worker_force_flush_on_max_size(mock_redis_lock):
     with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
          patch.object(chat_worker, "_execute_batch", new_callable=AsyncMock) as mock_execute_batch:
 
-        mock_redis.lock.return_value = mock_redis_lock
+        mock_redis.set = AsyncMock(return_value=True)
         # First call is LUA_BUFFER_ADD, second (inside _run_locked_pipeline) is LUA_ATOMIC_FLUSH
         mock_redis.eval = AsyncMock(side_effect=[MESSAGE_BUFFER_MAX_SIZE, ["msg1"]])
         mock_redis.xack = AsyncMock()
@@ -80,11 +80,7 @@ async def test_chat_worker_force_flush_on_max_size(mock_redis_lock):
         await chat_worker._process_single_message(msg_id, data)
 
         # Assert lock was called with user-scoped key
-        mock_redis.lock.assert_called_once_with(
-            f"lock:chat:{data['sellerId']}:{data['senderPhone']}", 
-            timeout=CHAT_LOCK_TIMEOUT_SECONDS,
-            sleep=1.0
-        )
+        assert any(call.args[0] == f"lock:chat:{data['sellerId']}:{data['senderPhone']}" for call in mock_redis.set.call_args_list)
         mock_execute_batch.assert_called_once_with(["msg1"], deadline=ANY)
 
 
@@ -97,7 +93,7 @@ async def test_debounce_task_phase1_exit():
         await chat_worker._debounce_task("a75fb482-5acc-4c21-9086-e093666814d1", "212658957078", "ts1")
 
         mock_redis.lrange.assert_called_once()
-        mock_redis.lock.assert_not_called()
+        assert not any(call.args[0].startswith("lock:chat") for call in mock_redis.set.call_args_list)
 
 
 @pytest.mark.asyncio
@@ -107,12 +103,12 @@ async def test_debounce_task_phase1_burst_confirmed(mock_redis_lock):
          patch("asyncio.sleep", new_callable=AsyncMock):
         
         mock_redis.lrange = AsyncMock(return_value=["msg1", "msg2"])
-        mock_redis.lock.return_value = mock_redis_lock
+        mock_redis.set = AsyncMock(return_value=True)
         mock_redis.eval = AsyncMock(return_value=["msg1", "msg2"])
 
         await chat_worker._debounce_task("a75fb482-5acc-4c21-9086-e093666814d1", "212658957078", "ts1")
 
-        mock_redis.lock.assert_called_once_with("lock:chat:a75fb482-5acc-4c21-9086-e093666814d1:212658957078", timeout=CHAT_LOCK_TIMEOUT_SECONDS, sleep=1.0)
+        assert any(call.args[0] == "lock:chat:a75fb482-5acc-4c21-9086-e093666814d1:212658957078" for call in mock_redis.set.call_args_list)
         mock_execute_batch.assert_called_once_with(["msg1", "msg2"], deadline=ANY)
 
 
@@ -123,12 +119,12 @@ async def test_debounce_task_phase2_flush(mock_redis_lock):
          patch("asyncio.sleep", new_callable=AsyncMock):
         
         mock_redis.lrange = AsyncMock(return_value=["msg1"])
-        mock_redis.lock.return_value = mock_redis_lock
+        mock_redis.set = AsyncMock(return_value=True)
         mock_redis.eval = AsyncMock(return_value=["msg1"])
 
         await chat_worker._debounce_task("a75fb482-5acc-4c21-9086-e093666814d1", "212658957078", "ts1")
 
-        mock_redis.lock.assert_called_once_with("lock:chat:a75fb482-5acc-4c21-9086-e093666814d1:212658957078", timeout=CHAT_LOCK_TIMEOUT_SECONDS, sleep=1.0)
+        assert any(call.args[0] == "lock:chat:a75fb482-5acc-4c21-9086-e093666814d1:212658957078" for call in mock_redis.set.call_args_list)
         mock_execute_batch.assert_called_once_with(["msg1"], deadline=ANY)
 
 
@@ -145,7 +141,7 @@ async def test_buffer_guardian_flushes_orphans(mock_redis_lock):
 
         mock_redis.smembers = AsyncMock(side_effect=smembers_mock)
         mock_redis.exists = AsyncMock(side_effect=[True, False]) # buffer exists, timer doesn't
-        mock_redis.lock.return_value = mock_redis_lock
+        mock_redis.set = AsyncMock(return_value=True)
         mock_redis.eval = AsyncMock(return_value=["msg1"])
 
         sleep_calls = 0
@@ -164,7 +160,7 @@ async def test_buffer_guardian_flushes_orphans(mock_redis_lock):
             finally:
                 chat_worker._running = False
 
-        mock_redis.lock.assert_called_once_with("lock:chat:a75fb482-5acc-4c21-9086-e093666814d1:212658957078", timeout=CHAT_LOCK_TIMEOUT_SECONDS, sleep=1.0)
+        assert any(call.args[0] == "lock:chat:a75fb482-5acc-4c21-9086-e093666814d1:212658957078" for call in mock_redis.set.call_args_list)
         mock_execute_batch.assert_called_once_with(["msg1"], deadline=ANY)
 
 
@@ -177,15 +173,13 @@ async def test_run_locked_pipeline_acquires_lock(mock_redis_lock):
     with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
          patch.object(chat_worker, "_execute_batch", new_callable=AsyncMock) as mock_execute_batch:
         
-        mock_redis.lock.return_value = mock_redis_lock
+        mock_redis.set = AsyncMock(return_value=True)
         mock_redis.eval = AsyncMock(return_value=["msg1"])
         
         await chat_worker._run_locked_pipeline(seller_id, user_id, expected_ts)
         
-        mock_redis.lock.assert_called_once_with(f"lock:chat:{seller_id}:{user_id}", timeout=CHAT_LOCK_TIMEOUT_SECONDS, sleep=1.0)
-        mock_redis_lock.__aenter__.assert_called_once()
+        assert any(call.args[0] == f"lock:chat:{seller_id}:{user_id}" for call in mock_redis.set.call_args_list)
         mock_execute_batch.assert_called_once_with(["msg1"], deadline=ANY)
-        mock_redis_lock.__aexit__.assert_called_once()
 
 
 @pytest.mark.asyncio
