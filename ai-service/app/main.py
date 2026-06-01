@@ -447,7 +447,10 @@ WA_STATUS_DISCONNECTED = "DISCONNECTED"
 WA_STATUS_AWAITING_SCAN = "AWAITING_SCAN"
 DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:"
 DASHBOARD_CACHE_TTL_CONNECTED_SEC = 15
-DASHBOARD_CACHE_TTL_DISCONNECTED_SEC = 3
+# 30s: SSE + pub/sub invalidate overview on connectivity changes; avoids Postgres pool exhaustion on polling.
+DASHBOARD_CACHE_TTL_DISCONNECTED_SEC = 30
+HYBRID_SEARCH_CACHE_KEY_PREFIX = "smarttijara:search:cache:"
+HYBRID_SEARCH_CACHE_TTL_SEC = 60
 QR_STALE_AFTER_SECONDS = 130
 
 
@@ -1202,6 +1205,62 @@ def has_product_intent(message: str) -> bool:
     return any(keyword in msg_lower for keyword in PRODUCT_KEYWORDS)
 
 
+def hybrid_search_cache_key(seller_id: str, search_query: str) -> str:
+    normalized = (search_query or "").strip().lower()
+    query_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return f"{HYBRID_SEARCH_CACHE_KEY_PREFIX}{seller_id}:{query_hash}"
+
+
+async def cached_hybrid_search(
+    search_query: str,
+    seller_id: str,
+    top_k: int = 3,
+) -> List[str]:
+    """
+    Redis-backed ephemeral cache for vector hybrid search (embedding + DB).
+    Degrades gracefully to live search on Redis errors.
+    """
+    normalized_query = (search_query or "").strip()
+    if not normalized_query:
+        return await vector_db.hybrid_search(search_query, seller_id=seller_id, top_k=top_k)
+
+    cache_key = hybrid_search_cache_key(seller_id, normalized_query)
+    try:
+        cached_raw = await redis_store.get_value(cache_key)
+        if cached_raw:
+            product_ids = json.loads(cached_raw)
+            if isinstance(product_ids, list):
+                log.info(
+                    "Hybrid search cache hit seller=%s query_hash=%s",
+                    sanitize_log_value(seller_id),
+                    sanitize_log_value(cache_key.rsplit(":", 1)[-1]),
+                )
+                return product_ids
+    except Exception as e:
+        log.warning(
+            "Hybrid search cache read failed seller=%s: %s — live search",
+            sanitize_log_value(seller_id),
+            sanitize_log_value(e),
+        )
+
+    product_ids = await vector_db.hybrid_search(search_query, seller_id=seller_id, top_k=top_k)
+
+    try:
+        await redis_store.set_value(
+            cache_key,
+            json.dumps(product_ids),
+            expire=HYBRID_SEARCH_CACHE_TTL_SEC,
+        )
+    except Exception as e:
+        log.warning(
+            "Hybrid search cache write failed seller=%s: %s",
+            sanitize_log_value(seller_id),
+            sanitize_log_value(e),
+        )
+
+    return product_ids
+
+
 def history_text_for_buffered_message(msg: BufferedMessage) -> str:
     if msg.type == "audio":
         return "[رسالة صوتية]"
@@ -1359,8 +1418,8 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 search_query = fc.args.get("search_query")
                 log.info("Function Call: search_store with query='%s'", sanitize_log_value(search_query))
 
-                # a & b. [vector_db]: Hybrid search (Vector + FTS)
-                product_ids = await vector_db.hybrid_search(search_query, seller_id=req.seller_id)
+                # a & b. Hybrid search (Vector + FTS) with Redis ephemeral cache
+                product_ids = await cached_hybrid_search(search_query, seller_id=req.seller_id)
                 log.info("Hybrid search returned IDs: %s", sanitize_log_value(product_ids))
 
                 # c. [POSTGRES_DB]: Real-time details
@@ -1611,7 +1670,7 @@ async def chat_with_agent_batch(
                 search_query = fc.args.get("search_query")
                 log.info("Function Call: search_store with query='%s'", sanitize_log_value(search_query))
 
-                product_ids = await vector_db.hybrid_search(search_query, seller_id=seller_id)
+                product_ids = await cached_hybrid_search(search_query, seller_id=seller_id)
                 log.info("Hybrid search returned IDs: %s", sanitize_log_value(product_ids))
 
                 db_text = "عذراً، لم أجد هذا المنتج في المتجر حالياً."

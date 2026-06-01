@@ -521,7 +521,17 @@ class ChatWorker:
         if not raw_messages:
             return
 
-        from app.main import BufferedMessage, chat_with_agent_batch, chat_with_agent, ChatRequest, download_media_from_evolution, GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError, InferenceEngineError
+        from app.main import (
+            BufferedMessage,
+            ChatRequest,
+            GeminiMaxQuotaExhaustedError,
+            GeminiServerUnavailableError,
+            InferenceEngineError,
+            chat_with_agent,
+            chat_with_agent_batch,
+            download_media_from_evolution,
+        )
+        # Product hybrid search uses Redis cache (60s) via cached_hybrid_search in chat_with_agent*
 
         # 1. Deserialize and sort by timestamp ascending
         messages: List[BufferedMessage] = []
