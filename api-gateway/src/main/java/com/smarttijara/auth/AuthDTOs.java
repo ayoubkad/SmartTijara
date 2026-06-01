@@ -74,7 +74,10 @@ public interface AuthDTOs {
     enum WhatsAppProvisioningStatus {
         PENDING,
         PROVISIONING,
+        /** Baileys session is open and handling messages. */
         READY,
+        /** QR is available and waiting for a phone scan. */
+        AWAITING_SCAN,
         FAILED
     }
 }

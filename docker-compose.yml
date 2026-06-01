@@ -101,6 +101,8 @@ services:
       USE_PGVECTOR: "true"   # أو DUAL_WRITE حسب المرحلة
       FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-http://firecrawl-gateway:8080}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
     ports:
       - "127.0.0.1:8001:8001"
     networks:
@@ -491,14 +493,14 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping && rabbitmq-diagnostics -q check_running"]
       interval: 15s
-      timeout: 10s
+      timeout: 30s
       retries: 12
-      start_period: 30s
+      start_period: 45s
     deploy:
       resources:
         limits:
           cpus: ${FIRECRAWL_RABBITMQ_CPUS:-0.50}
-          memory: ${FIRECRAWL_RABBITMQ_MEMORY:-512M}
+          memory: ${FIRECRAWL_RABBITMQ_MEMORY:-1G}
           pids: 256
 
   firecrawl-nuq-postgres:

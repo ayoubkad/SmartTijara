@@ -1,6 +1,8 @@
 package com.smarttijara.auth;
 
 import com.smarttijara.exception.EvolutionApiException;
+import com.smarttijara.webhook.WhatsAppRedisStatePublisher;
+import java.time.Duration;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,10 +21,12 @@ public class WhatsAppProvisioningService {
     private static final String WHATSAPP_STATUS_KEY_PREFIX = "smarttijara:wa:status:";
     private static final String WHATSAPP_QR_KEY_PREFIX = "smarttijara:wa:qr:";
     private static final String WHATSAPP_ERROR_KEY_PREFIX = "smarttijara:wa:error:";
+    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(120);
 
     private final EvolutionOnboardingClient evolutionOnboardingClient;
     private final EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer;
     private final StringRedisTemplate redisTemplate;
+    private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
 
     @Async
     public void provisionSellerInstance(UUID sellerId, String defaultInstanceName) {
@@ -31,9 +35,10 @@ public class WhatsAppProvisioningService {
 
         try {
             String qrCode = provisionAndFetchQr(sellerId, defaultInstanceName);
-            redisTemplate.opsForValue().set(WHATSAPP_QR_KEY_PREFIX + sellerId, qrCode);
+            redisTemplate.opsForValue().set(WHATSAPP_QR_KEY_PREFIX + sellerId, qrCode, WHATSAPP_QRCODE_TTL);
             redisTemplate.delete(WHATSAPP_ERROR_KEY_PREFIX + sellerId);
-            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.READY.name());
+            redisTemplate.opsForValue().set(statusKey, WhatsAppRedisStatePublisher.STATUS_AWAITING_SCAN);
+            whatsAppRedisStatePublisher.recordQrUpdated(sellerId);
         } catch (RuntimeException exception) {
             log.error("WhatsApp provisioning failed sellerId={}", sellerId, exception);
             redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.FAILED.name());

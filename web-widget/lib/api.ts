@@ -81,6 +81,7 @@ export const authStorage = {
 export type WhatsAppProvisioningStatus =
     | 'PENDING'
     | 'PROVISIONING'
+    | 'AWAITING_SCAN'
     | 'READY'
     | 'FAILED';
 

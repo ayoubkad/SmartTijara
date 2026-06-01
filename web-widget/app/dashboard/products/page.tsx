@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '@/lib/api';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { 
@@ -214,14 +214,21 @@ export default function ProductsPage() {
     }
   };
 
-  const openAddModal = () => {
+  const openAddModal = useCallback(() => {
     setEditingProductId(null);
     setFormData({ name: '', description: '', price: '', category: 'General', stockQuantity: '' });
     setSelectedImage(null);
     setImagePreview(null);
     setModalError(null);
     setIsModalOpen(true);
-  };
+  }, []);
+
+  useEffect(() => {
+    const action = new URLSearchParams(window.location.search).get('action');
+    if (action === 'new') {
+      openAddModal();
+    }
+  }, [openAddModal]);
 
   const openEditModal = (product: Product) => {
     setEditingProductId(product.id);

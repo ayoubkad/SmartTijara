@@ -14,6 +14,7 @@ import {
   AlertCircle,
   CreditCard
 } from 'lucide-react';
+import { WhatsAppConnexionCard } from '@/components/WhatsAppConnexionCard';
 
 export default function SettingsPage() {
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
@@ -130,6 +131,8 @@ export default function SettingsPage() {
 
         {/* Main Content Area */}
         <div className="lg:col-span-2 space-y-8">
+          <WhatsAppConnexionCard />
+
           {/* Profile Form Card */}
           <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
             <div className="mb-8 flex items-center justify-between">

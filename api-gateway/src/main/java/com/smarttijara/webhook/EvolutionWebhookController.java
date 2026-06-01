@@ -29,10 +29,13 @@ public class EvolutionWebhookController {
 
     @PostMapping("/api/chat/webhook/{sellerId}")
     public ResponseEntity<Void> receiveWebhook(@PathVariable UUID sellerId,
-                                               @RequestBody JsonNode rawNode,
+                                               @RequestBody String rawBody,
                                                HttpServletRequest request) {
+        String sanitizedBody = rawBody.replaceAll(":\\s*undefined\\b", ": null");
+        JsonNode rawNode;
         EvolutionWebhookPayload payload;
         try {
+            rawNode = objectMapper.readTree(sanitizedBody);
             payload = objectMapper.treeToValue(rawNode, EvolutionWebhookPayload.class);
         } catch (Exception e) {
             log.warn("Failed to parse Evolution webhook payload sellerId={} error={}", sellerId, LogSanitizer.sanitize(e.getMessage()));

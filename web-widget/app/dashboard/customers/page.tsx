@@ -51,6 +51,36 @@ const PAGE_SIZE = 20;
 const MAX_MESSAGES_IN_MEMORY = 200;
 const UNKNOWN_MESSAGE_TIMESTAMP = Number.POSITIVE_INFINITY;
 
+function coerceConversationStatusFilter(value: string | null): ConversationStatusFilter | null {
+  return TABS.some((tab) => tab.value === value)
+      ? value as ConversationStatusFilter
+      : null;
+}
+
+function coerceConversationFilter(value: string | null): ConversationStatusFilter | null {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+
+  const aliases: Record<string, ConversationStatusFilter> = {
+    ai_handling: 'AI_HANDLING',
+    all: 'ALL',
+    hot_lead: 'HOT_LEAD',
+    hot_leads: 'HOT_LEAD',
+    human_taken: 'HUMAN_TAKEN',
+    requires_attention: 'REQUIRES_ATTENTION',
+  };
+
+  return aliases[normalized] ?? coerceConversationStatusFilter(value);
+}
+
+function readStatusFromQuery(): ConversationStatusFilter | null {
+  const searchParams = new URLSearchParams(window.location.search);
+  return coerceConversationStatusFilter(searchParams.get('status'))
+      ?? coerceConversationFilter(searchParams.get('filter'));
+}
+
 function getMessageTimestamp(createdAt: string | null | undefined): number {
   if (!createdAt) {
     return UNKNOWN_MESSAGE_TIMESTAMP;
@@ -208,6 +238,13 @@ export default function CustomersPage() {
 
   const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('ALL');
   const activeStatusRef = useRef(activeStatus);
+
+  useEffect(() => {
+    const statusFromUrl = readStatusFromQuery();
+    if (statusFromUrl) {
+      setActiveStatus(statusFromUrl);
+    }
+  }, []);
 
   useEffect(() => {
     activeStatusRef.current = activeStatus;

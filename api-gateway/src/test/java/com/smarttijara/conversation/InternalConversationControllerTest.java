@@ -1,6 +1,8 @@
 package com.smarttijara.conversation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
@@ -10,6 +12,7 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.ResponseEntity;
 
 class InternalConversationControllerTest {
@@ -23,10 +26,12 @@ class InternalConversationControllerTest {
         Seller seller = seller(sellerId, "212611111111");
         CapturingConversationService conversationService = new CapturingConversationService();
         CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         InternalConversationController controller = new InternalConversationController(
                 conversationService,
                 sellerRepositoryReturning(Optional.of(seller)),
-                evolutionApiService
+                evolutionApiService,
+                redisTemplate
         );
 
         ResponseEntity<Void> response = controller.escalate(request);
@@ -41,6 +46,7 @@ class InternalConversationControllerTest {
                 .contains(userId)
                 .contains(correlationId)
                 .contains("المحادثة تحولت الآن إلى الوضع اليدوي");
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
     }
 
     @Test
@@ -51,10 +57,12 @@ class InternalConversationControllerTest {
         CapturingConversationService conversationService = new CapturingConversationService();
         CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
         evolutionApiService.failure = new RuntimeException("Evolution down");
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         InternalConversationController controller = new InternalConversationController(
                 conversationService,
                 sellerRepositoryReturning(Optional.of(seller(sellerId, "212611111111"))),
-                evolutionApiService
+                evolutionApiService,
+                redisTemplate
         );
 
         ResponseEntity<Void> response = controller.escalate(request);
@@ -63,6 +71,7 @@ class InternalConversationControllerTest {
         assertThat(conversationService.sellerId).isEqualTo(sellerId);
         assertThat(conversationService.customerPhone).isEqualTo(userId);
         assertThat(evolutionApiService.calls).isEqualTo(1);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
     }
 
     @Test
@@ -72,16 +81,19 @@ class InternalConversationControllerTest {
         InternalConversationController.EscalationRequest request = request(sellerId, userId, "ERR-NOPHONE");
         CapturingConversationService conversationService = new CapturingConversationService();
         CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         InternalConversationController controller = new InternalConversationController(
                 conversationService,
                 sellerRepositoryReturning(Optional.of(seller(sellerId, " "))),
-                evolutionApiService
+                evolutionApiService,
+                redisTemplate
         );
 
         ResponseEntity<Void> response = controller.escalate(request);
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         assertThat(evolutionApiService.calls).isZero();
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
     }
 
     private static InternalConversationController.EscalationRequest request(

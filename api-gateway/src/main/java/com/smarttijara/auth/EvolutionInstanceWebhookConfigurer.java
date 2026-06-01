@@ -65,7 +65,7 @@ public class EvolutionInstanceWebhookConfigurer {
         webhook.put("enabled", true);
         webhook.put("url", webhookUrl);
         webhook.put("byEvents", false);
-        webhook.put("base64", false);
+        webhook.put("base64", true);
         webhook.put("events", DEFAULT_EVENTS);
         webhook.put("headers",
                 Map.of(EvolutionWebhookCredentialValidator.WEBHOOK_SECRET_HEADER, secretHeaderValue));

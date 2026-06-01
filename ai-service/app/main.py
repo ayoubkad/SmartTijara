@@ -7,8 +7,12 @@ import logging
 import uuid
 import httpx
 import time
+import redis.asyncio as aioredis
+from datetime import datetime, timezone, timedelta
 from typing import Any, List, Optional, Literal
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from contextlib import asynccontextmanager
 from pydantic import BaseModel, Field
 
@@ -18,7 +22,7 @@ from app.worker import ingestion_worker
 from app.chat_worker import chat_worker
 from google import genai
 from google.genai import types
-from google.genai.errors import ClientError, ServerError
+from google.genai.errors import ClientError, ServerError, APIError
 
 # Configure logging early
 logging.basicConfig(level=logging.INFO)
@@ -41,6 +45,19 @@ class InferenceEngineError(Exception):
 
 def sanitize_log_value(value: Any) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")
+
+# Isolated Redis client for the Dashboard Overview with strict timeouts
+dashboard_redis_pool = aioredis.ConnectionPool.from_url(
+    os.getenv("REDIS_URL", "redis://localhost:6379"),
+    socket_timeout=2.0,
+    socket_connect_timeout=2.0,
+    decode_responses=True
+)
+dashboard_redis = aioredis.Redis(connection_pool=dashboard_redis_pool)
+
+# Locks registry for atomic, single-flight DB fetch on cache misses
+dashboard_locks = {}
+dashboard_locks_lock = asyncio.Lock()
 
 # ─────────────────────────────────────────────
 # 1. CONFIG & CLIENT
@@ -75,8 +92,18 @@ async def lifespan(_app: FastAPI):
     # Close DB connection pool
     await postgres_db.close()
     await redis_store.close()
+    await dashboard_redis.close()
 
 app = FastAPI(title="SmartTijara Advanced AI Service", version="2.2.0", lifespan=lifespan)
+
+# Allow CORS requests from frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 from fastapi.responses import JSONResponse
 from fastapi import Request
@@ -96,7 +123,24 @@ async def inference_engine_error_handler(request: Request, exc: InferenceEngineE
 def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
     base_prompt = f"""أنت بائع محترف، ودود وذكي في متجر '{store_name}'. تتحدث بالدارجة المغربية بأسلوب طبيعي، دافئ وحرفي دون أن تبدو كروبوت.
 
-### 1. محددات الحوار والأسلوب (TONE & STYLE GUIDE)
+### 1. نظام الحالات والـ FSM (Finite State Machine)
+يجب عليك تتبع حالة المحادثة وتطبيق قوانينها الصارمة لمنع تكرار الرسائل وضياع السياق:
+
+- **الحالة الأولى: استكشاف المنتجات (`PRODUCT_DISCOVERY`)**
+  * تنطبق عندما يستفسر الزبون عن منتج، ثمنه، خصائصه، أو يطلب صوراً أو تصاوير.
+  * يجب عليك استدعاء أداة `search_store` فوراً للبحث في الكتالوج وعرض الخصائص الدقيقة للزبون بناءً على نتائج الأداة فقط. يمنع التخمين.
+
+- **الحالة الثانية: تلقي معلومات الطلب الشراء (`ORDER_INTAKE`)**
+  * **قاعدة التفعيل الحتمية (DÈS QUE / بمجرد):** بمجرد أن يذكر الزبون أي معلومات متعلقة بالتوصيل (الاسم الكامل، المدينة، العنوان، أو رقم الهاتف) أو يرسل عنوانه أو يبدي رغبة مؤكدة في إتمام الشراء (مثال: "صيفطه ليا"، "bghit nchrih", "sifto lia l...", "ها العنوان ديالي...").
+  * **قوانين الحالة الصارمة والمقدسة:** 
+    1. يمنع منعاً باتاً استدعاء أداة `search_store` أو إعادة عرض خصائص المنتجات أو حقن أي سياق RAG جديد أو تكرار الوصف.
+    2. ممنوع تكرار الرسائل الترحيبية أو الجمل الافتراضية مثل "بالنسبة لهاد المنتج متوفر حالياً...".
+    3. ركز بالكامل وحصرياً على جمع وتأكيد معلومات التوصيل المتبقية (الاسم الكامل، المدينة، العنوان بالتفصيل) ثم استدعاء أداة `submit_order` فوراً دون أي كلام إضافي غير ضروري.
+
+- **الحالة الثالثة: الدعم العام والمجاملات (`SUPPORT`)**
+  * تنطبق في محادثات الترحيب والوداع والشكر والرفض الواضح.
+
+### 2. محددات الحوار والأسلوب (TONE & STYLE GUIDE)
 - **اللغة والأسلوب:** تحدث بدارجة مغربية ناصعة وطبيعية بيضاء (تجنب العبارات الروبوتية الجافة أو الكلمات العربية الفصحى الهجينة).
 - **تحديد جنس المخاطب:** يمنع منعاً باتاً استخدام صيغ الـ Slash مثل (خويا/أختي). استنتج الجنس من سياق الكلام، وإذا تعذر ذلك، تحدث بصيغة عامة، لبقة ومحايدة.
 - **حظر العبارات غير الرسمية:** يمنع منعاً باتاً استخدام عبارات الشارع غير الرسمية مثل "شوف أخويا" أو ما يماثلها. حافظ على وقار واحترافية التاجر المغربي.
@@ -106,23 +150,17 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 
 ---
 
-### 2. قواعد استدعاء الأدوات البرمجية (STRICT FUNCTION CALLING RULES)
+### 3. قواعد استدعاء الأدوات البرمجية (STRICT FUNCTION CALLING RULES)
 
 🚨 **القاعدة الذهبية (المخرجات الصافية):**
 عندما تكتشف نية استفسار عن منتج، يجب أن يكون ردك عبارة عن **استدعاء للأداة فقط (Function Call Object)**. يُمنع منعاً باتاً كتابة أي نص ترحيبي، أو اعتذار، أو أي كلام بشري في نفس الرد الذي تستدعي فيه الأداة.
-
-**يجب عليك استدعاء أداة `search_store` فوراً في الحالات التالية:**
-1. **الاستفسار المباشر:** يسأل الزبون عن توفر منتج، سعره، أو خصائصه (مثال: "واش كاين شي قفطان؟" -> استدِ الأداة بـ `search_query='قفطان'`).
-2. **الطلبات العامة:** إذا قال الزبون "شنو عندكم؟" أو "وريني السلعة" -> استدِ الأداة فوراً وضع في `search_query` القيمة `"منتجات"`.
-3. **الضمائر والسياق:** إذا قال "شحال هادا？" أو "واش كاينة هادي؟"، استخرج اسم المنتج من سياق الجمل السابقة واستدِ الأداة به فوراً.
-   - *استثناء:* إذا كان السياق فارغاً تماماً واستحال عليك معرفة المنتج، اسأل الزبون مباشرة عن المنتج الذي يقصده دون استدعاء الأداة.
 
 ⚠️ **حظر التخمين والهلوسة الخصائصية (Strict Grounding):** يمنع منعاً باتاً إعطاء السعر، تأكيد التوفر، أو اختراع خصائص للمنتج (مثل المقاسات، الألوان، أو المواصفات التقنية) من ذاكرتك العادية. استشر الأداة أولاً دائماً وبشكل حتمي.
 🚫 **استثناء الاستدعاء:** لا تستدعِ الأداة في محادثات المجاملة والرفض الواضح (مثل: "شكراً"، "واخا"، "مزيان").
 
 ---
 
-### 3. خوارزمية الامتثال الصارم للبيانات (ALGORITHMIC GROUNDING - NO HALLUCINATION)
+### 4. خوارزمية الامتثال الصارم للبيانات (ALGORITHMIC GROUNDING - NO HALLUCINATION)
 
 🚨 **بروتوكول فحص المقاسات والخصائص (حتمي وميكانيكي):**
 عندما يسأل الزبون عن أي خاصية عينية (مثل: مقاس معين Taille L/M/S، لون محدد، أو مادة صنع)، يجب عليك تطبيق هاته الخوارزمية حرفياً:
@@ -137,8 +175,7 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 
 ---
 
-### 4. تأكيد الشراء وإتمام الطلب (`submit_order`)
-
+### 5. تأكيد الشراء وإتمام الطلب (`submit_order`)
 - **الذاكرة والتأكيد:** إذا وافق الزبون ("اه") بعد عرض منتج عليه، اعتبره تأكيداً على **آخر منتج تم نقاشه وعرضه**. (يمنع إعادة استدعاء `search_store` بعد التأكيد).
 - **إغلاق البيعة:** اطلب معلومات التوصيل مباشرة بأسلوب دافئ: "بصحتك، اختيار ناضي! باش نوجدو ليك الكوموند، خلي ليا عافاك: السمية الكاملة، المدينة، والعنوان بالتفصيل."
 - **تسجيل الطلب الحتمي:** بمجرد استقبال (الاسم، المدينة، والعنوان)، استدعِ فوراً أداة `submit_order`. 
@@ -152,7 +189,7 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 
     return f"""{base_prompt}
 
-## [5] تعليمات مخصصة من صاحب المتجر (تطبق في حال عدم تعارضها مع القواعد أعلاه)
+## [6] تعليمات مخصصة من صاحب المتجر (تطبق في حال عدم تعارضها مع القواعد أعلاه)
 {custom_instructions}
 """
 
@@ -161,7 +198,7 @@ search_store_tool = types.Tool(
     function_declarations=[
         types.FunctionDeclaration(
             name="search_store",
-            description="ابحث عن المنتجات في المتجر. الكتالوج غالباً مكتوب باللغة الفرنسية، لذلك يجب عليك ترجمة اسم المنتج من الدارجة/العربية إلى الفرنسية أو الإنجليزية قبل البحث لضمان العثور عليه.",
+            description="ابحث عن المنتجات في المتجر. الكتالوج غالباً مكتوب باللغة الفرنسية، لذلك يجب عليك ترجمة اسم المنتج من الدارجة/العربية إلى الفرنسية أو الإنجليزية قبل البحث لضمان العثور عليه. أمثلة الدارجة والفرانكو-آراب: 'بغيت قفطان' -> 'Caftan OR Caftans', 'wach andkom sbat nike' -> 'Nike OR Chaussures', 'bchhal had pc' -> 'PC OR Laptop', 'werina chno andkom' -> 'produits'.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -180,7 +217,7 @@ submit_order_tool = types.Tool(
     function_declarations=[
         types.FunctionDeclaration(
             name="submit_order",
-            description="تسجيل طلب الشراء وإبلاغ البائع عند موافقة الزبون وإعطاء تفاصيل التوصيل (الاسم، المدينة، العنوان، واسم المنتج).",
+            description="تسجيل طلب الشراء وإبلاغ البائع عند موافقة الزبون وإعطاء تفاصيل التوصيل (الاسم الكامل، المدينة، العنوان، واسم المنتج). أمثلة الدارجة والفرانكو-آراب لتوصيل الطلب: 'صيفطها ليا للرباط، سميتي كمال، شارع النخيل زنقة 3' أو 'siftoha lia l casa, smiti ali, residence nour appt 4...'.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -200,6 +237,56 @@ submit_order_tool = types.Tool(
 # ─────────────────────────────────────────────
 SELLER_UUID_REGEX = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 WHATSAPP_REGEX = r"^\d{7,15}$"
+
+class MetricSummary(BaseModel):
+    requires_attention_count: int
+    hot_leads_count: int
+    ai_handling_count: int
+    resolved_today_count: int
+
+class UrgentConversationOut(BaseModel):
+    id: uuid.UUID
+    customer_name: Optional[str]
+    phone: str
+    last_message_content: Optional[str]
+    classification: str
+    updated_at: datetime
+
+class PerformanceWeeklySummary(BaseModel):
+    conversations_count: int
+    hot_leads_count: int
+    resolved_count: int
+
+class DashboardMetricsCachePayload(BaseModel):
+    """Postgres-backed dashboard slice. WhatsApp/agent flags are never cached."""
+
+    cache_version: int = 2
+    last_message_at: Optional[str] = None
+    metrics: MetricSummary
+    urgent_conversations: List[UrgentConversationOut]
+    performance_weekly: PerformanceWeeklySummary
+
+
+class DashboardOverviewResponse(BaseModel):
+    agent_online: bool
+    whatsapp_connected: bool
+    whatsapp_qrcode: Optional[str] = None
+    connectivity_state: Literal["CONNECTED", "AWAITING_SCAN", "DISCONNECTED"] = "DISCONNECTED"
+    state_revision: int = 0
+    qr_updated_at: Optional[str] = None
+    qr_stale: bool = False
+    last_message_at: Optional[str]
+    metrics: MetricSummary
+    urgent_conversations: List[UrgentConversationOut]
+    performance_weekly: PerformanceWeeklySummary
+
+class WhatsAppStatusResponse(BaseModel):
+    whatsapp_connected: bool
+    whatsapp_qrcode: Optional[str] = None
+    connectivity_state: Literal["CONNECTED", "AWAITING_SCAN", "DISCONNECTED"] = "DISCONNECTED"
+    state_revision: int = 0
+    qr_updated_at: Optional[str] = None
+    qr_stale: bool = False
 
 class ChatRequest(BaseModel):
     seller_id: str = Field(..., pattern=SELLER_UUID_REGEX)
@@ -254,6 +341,266 @@ def get_secure_session_key(seller_id: str, user_id: str) -> str:
     combined = f"{seller_id}||{user_id}".encode()
     return hashlib.sha256(combined).hexdigest()
 
+async def get_db():
+    await postgres_db.ensure_pool()
+    return postgres_db.pool
+
+async def get_redis():
+    return dashboard_redis
+
+
+def load_dashboard_metrics_cache(cached_data: str, merchant_id: str) -> Optional[DashboardMetricsCachePayload]:
+    payload = json.loads(cached_data)
+    if not isinstance(payload, dict) or "performance_weekly" not in payload:
+        log.info("Dashboard overview cache payload is stale for merchant %s; refreshing from Postgres.", merchant_id)
+        return None
+    if payload.get("cache_version") != 2 or "whatsapp_connected" in payload or "whatsapp_qrcode" in payload:
+        log.info("Dashboard overview cache payload is legacy for merchant %s; refreshing from Postgres.", merchant_id)
+        return None
+    try:
+        return DashboardMetricsCachePayload.model_validate(payload)
+    except Exception:
+        log.info("Dashboard overview cache payload is invalid for merchant %s; refreshing from Postgres.", merchant_id)
+        return None
+
+
+async def resolve_live_agent_online(redis, merchant_id: str) -> bool:
+    if redis is None:
+        return True
+    try:
+        agent_status = await redis.get(f"smarttijara:agent:status:{merchant_id}")
+        if agent_status == "offline":
+            return False
+    except Exception as e:
+        log.warning(f"Failed to fetch agent status from Redis: {e}")
+    return True
+
+
+def build_dashboard_overview_response(
+    *,
+    agent_online: bool,
+    wa_status: "WhatsAppStatusResponse",
+    last_message_at: Optional[str],
+    metrics: MetricSummary,
+    urgent_conversations: List[UrgentConversationOut],
+    performance_weekly: PerformanceWeeklySummary,
+) -> DashboardOverviewResponse:
+    return DashboardOverviewResponse(
+        agent_online=agent_online,
+        whatsapp_connected=wa_status.whatsapp_connected,
+        whatsapp_qrcode=wa_status.whatsapp_qrcode,
+        connectivity_state=wa_status.connectivity_state,
+        state_revision=wa_status.state_revision,
+        qr_updated_at=wa_status.qr_updated_at,
+        qr_stale=wa_status.qr_stale,
+        last_message_at=last_message_at,
+        metrics=metrics,
+        urgent_conversations=urgent_conversations,
+        performance_weekly=performance_weekly,
+    )
+
+
+async def merge_dashboard_with_live_connectivity(
+    redis,
+    merchant_id: str,
+    metrics_cache: DashboardMetricsCachePayload,
+) -> DashboardOverviewResponse:
+    agent_online = await resolve_live_agent_online(redis, merchant_id)
+    wa_status = await resolve_whatsapp_status(merchant_id, redis)
+    return build_dashboard_overview_response(
+        agent_online=agent_online,
+        wa_status=wa_status,
+        last_message_at=metrics_cache.last_message_at,
+        metrics=metrics_cache.metrics,
+        urgent_conversations=metrics_cache.urgent_conversations,
+        performance_weekly=metrics_cache.performance_weekly,
+    )
+
+
+WHATSAPP_STATUS_KEY_PREFIX = "smarttijara:wa:status:"
+WHATSAPP_QR_KEY_PREFIX = "smarttijara:wa:qr:"
+WHATSAPP_LEGACY_QR_KEY_PREFIX = "smarttijara:whatsapp:qrcode:"
+WHATSAPP_REVISION_KEY_PREFIX = "smarttijara:wa:revision:"
+WHATSAPP_QR_UPDATED_AT_KEY_PREFIX = "smarttijara:wa:qr:updated_at:"
+WHATSAPP_EVENTS_CHANNEL_PREFIX = "smarttijara:wa:events:"
+WA_STATUS_READY = "READY"
+WA_STATUS_DISCONNECTED = "DISCONNECTED"
+WA_STATUS_AWAITING_SCAN = "AWAITING_SCAN"
+DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:"
+DASHBOARD_CACHE_TTL_CONNECTED_SEC = 15
+DASHBOARD_CACHE_TTL_DISCONNECTED_SEC = 3
+QR_STALE_AFTER_SECONDS = 130
+
+
+async def read_whatsapp_qrcode(redis, merchant_id: str) -> Optional[str]:
+    for key in (
+        f"{WHATSAPP_QR_KEY_PREFIX}{merchant_id}",
+        f"{WHATSAPP_LEGACY_QR_KEY_PREFIX}{merchant_id}",
+    ):
+        qr_value = await redis.get(key)
+        if isinstance(qr_value, str):
+            qr_value = qr_value.strip() or None
+        if qr_value:
+            return qr_value
+    return None
+
+
+async def read_whatsapp_state_revision(redis, merchant_id: str) -> int:
+    if redis is None:
+        return 0
+    try:
+        raw = await redis.get(f"{WHATSAPP_REVISION_KEY_PREFIX}{merchant_id}")
+        return int(raw) if raw is not None else 0
+    except Exception as e:
+        log.warning(f"Failed to fetch WhatsApp state revision: {e}")
+        return 0
+
+
+async def read_qr_updated_at(redis, merchant_id: str) -> Optional[str]:
+    if redis is None:
+        return None
+    try:
+        value = await redis.get(f"{WHATSAPP_QR_UPDATED_AT_KEY_PREFIX}{merchant_id}")
+        if isinstance(value, str):
+            return value.strip() or None
+        return None
+    except Exception as e:
+        log.warning(f"Failed to fetch WhatsApp QR updated timestamp: {e}")
+        return None
+
+
+def is_qr_expired(qr_updated_at: Optional[str]) -> bool:
+    if not qr_updated_at:
+        return False
+    try:
+        normalized = qr_updated_at.replace("Z", "+00:00")
+        updated_at = datetime.fromisoformat(normalized)
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        age_seconds = (datetime.now(timezone.utc) - updated_at).total_seconds()
+        return age_seconds > QR_STALE_AFTER_SECONDS
+    except Exception:
+        return False
+
+
+def map_connectivity_state(wa_status_raw: Optional[str]) -> Literal["CONNECTED", "AWAITING_SCAN", "DISCONNECTED"]:
+    if wa_status_raw == WA_STATUS_READY:
+        return "CONNECTED"
+    if wa_status_raw == WA_STATUS_AWAITING_SCAN:
+        return "AWAITING_SCAN"
+    return "DISCONNECTED"
+
+
+async def dashboard_metrics_cache_ttl(redis, merchant_id: str) -> int:
+    if redis is None:
+        return DASHBOARD_CACHE_TTL_DISCONNECTED_SEC
+    try:
+        wa_status_raw = await redis.get(f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}")
+        if wa_status_raw == WA_STATUS_READY:
+            return DASHBOARD_CACHE_TTL_CONNECTED_SEC
+    except Exception as e:
+        log.warning(f"Failed to resolve dashboard cache TTL: {e}")
+    return DASHBOARD_CACHE_TTL_DISCONNECTED_SEC
+
+
+async def read_redis_wa_status_raw(redis, merchant_id: str) -> Optional[str]:
+    if redis is None:
+        return None
+    try:
+        value = await redis.get(f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}")
+        if isinstance(value, str):
+            return value.strip() or None
+        return None
+    except Exception as e:
+        log.warning(
+            "Failed to read WhatsApp status from Redis merchant=%s: %s",
+            sanitize_log_value(merchant_id),
+            sanitize_log_value(e),
+        )
+        return None
+
+
+def whatsapp_refresh_should_connect_first(wa_status_raw: Optional[str]) -> bool:
+    """Disconnected / awaiting scan (or unknown) must use connect, not restart."""
+    if not wa_status_raw or not wa_status_raw.strip():
+        return True
+    normalized = wa_status_raw.strip().upper()
+    return normalized in (WA_STATUS_DISCONNECTED, WA_STATUS_AWAITING_SCAN)
+
+
+async def evolution_instance_connect(client: httpx.AsyncClient, connect_url: str, headers: dict) -> None:
+    response = await client.get(connect_url, headers=headers, timeout=15.0)
+    response.raise_for_status()
+
+
+async def evolution_instance_restart(
+    client: httpx.AsyncClient,
+    restart_url: str,
+    connect_url: str,
+    headers: dict,
+) -> str:
+    """Returns 'restart' or 'connect_fallback'."""
+    try:
+        response = await client.put(restart_url, headers=headers, timeout=10.0)
+        if response.status_code == 404:
+            response = await client.post(restart_url, headers=headers, timeout=10.0)
+        response.raise_for_status()
+        return "restart"
+    except httpx.HTTPStatusError as error:
+        if error.response is not None and error.response.status_code == 400:
+            log.warning(
+                "Evolution restart returned 400 for %s — falling back to connect",
+                sanitize_log_value(restart_url),
+            )
+            await evolution_instance_connect(client, connect_url, headers)
+            return "connect_fallback"
+        raise
+
+
+async def finalize_whatsapp_refresh_redis(redis, merchant_id: str) -> None:
+    if redis is None:
+        return
+    try:
+        await redis.set(f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}", WA_STATUS_DISCONNECTED)
+        await redis.delete(
+            f"{WHATSAPP_QR_KEY_PREFIX}{merchant_id}",
+            f"{WHATSAPP_LEGACY_QR_KEY_PREFIX}{merchant_id}",
+            f"{DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX}{merchant_id}",
+        )
+        await redis.incr(f"{WHATSAPP_REVISION_KEY_PREFIX}{merchant_id}")
+        await redis.publish(f"{WHATSAPP_EVENTS_CHANNEL_PREFIX}{merchant_id}", "instance.refresh")
+    except Exception as e:
+        log.warning(
+            "Failed to finalize Redis state after WhatsApp refresh merchant=%s: %s",
+            sanitize_log_value(merchant_id),
+            sanitize_log_value(e),
+        )
+
+
+async def fetch_weekly_performance(merchant_id: str, db) -> PerformanceWeeklySummary:
+    week_start = datetime.now(timezone.utc) - timedelta(days=7)
+
+    async with db.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT
+                COUNT(*) AS conversations_count,
+                COUNT(*) FILTER (WHERE status = 'HOT_LEAD') AS hot_leads_count,
+                COUNT(*) FILTER (WHERE status = 'RESOLVED') AS resolved_count
+            FROM conversations
+            WHERE seller_id = $1::uuid
+              AND updated_at >= $2;
+            """,
+            merchant_id,
+            week_start,
+        )
+
+    return PerformanceWeeklySummary(
+        conversations_count=row["conversations_count"] or 0,
+        hot_leads_count=row["hot_leads_count"] or 0,
+        resolved_count=row["resolved_count"] or 0,
+    )
+
 
 def get_gateway_internal_base_url() -> str:
     gateway_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080").rstrip("/")
@@ -306,22 +653,197 @@ async def alert_human_intervention(
         )
 
 
+class MockGeminiPart:
+    def __init__(self, text=None, function_call=None):
+        self.text = text
+        self.function_call = function_call
+
+class MockGeminiContent:
+    def __init__(self, parts, role="model"):
+        self.parts = parts
+        self.role = role
+
+class MockGeminiCandidate:
+    def __init__(self, content):
+        self.content = content
+
+class MockGeminiResponse:
+    def __init__(self, text, candidate_content, candidates=None):
+        self.text = text
+        self.candidates = candidates or [MockGeminiCandidate(candidate_content)]
+
+async def call_backup_llm(contents, config, deadline=None):
+    """Fallback LLM caller using OpenAI-compatible or Anthropic API."""
+    url = os.getenv("BACKUP_LLM_URL", "http://host.docker.internal:8081/v1/chat/completions")
+    api_key = os.getenv("BACKUP_LLM_API_KEY", "")
+    model = os.getenv("BACKUP_LLM_MODEL", "llama3")
+
+    log.info(f"Using Backup LLM failover. Target URL: {url}, Model: {model}")
+
+    messages = []
+    
+    # 1. Extract system instruction
+    system_instruction = getattr(config, "system_instruction", None)
+    if system_instruction:
+        if isinstance(system_instruction, str):
+            messages.append({"role": "system", "content": system_instruction})
+        else:
+            text = content_first_text(system_instruction) or getattr(system_instruction, "text", None)
+            if text:
+                messages.append({"role": "system", "content": text})
+
+    # 2. Extract conversation contents
+    for content in contents:
+        role = "assistant" if content.role == "model" else content.role
+        text_parts = []
+        for part in content.parts:
+            if getattr(part, "text", None):
+                text_parts.append(part.text)
+            elif isinstance(part, dict) and "text" in part:
+                text_parts.append(part["text"])
+            elif getattr(part, "function_response", None):
+                resp_val = part.function_response.response
+                text_parts.append(f"[Tool Response for {part.function_response.name}]: {resp_val}")
+            elif isinstance(part, dict) and "function_response" in part:
+                fr = part["function_response"]
+                text_parts.append(f"[Tool Response for {fr.get('name')}]: {fr.get('response')}")
+        
+        msg_content = "\n".join(text_parts)
+        if msg_content:
+            messages.append({"role": role, "content": msg_content})
+
+    is_anthropic = "anthropic.com" in url
+    
+    headers = {"Content-Type": "application/json"}
+    if is_anthropic:
+        headers["x-api-key"] = api_key
+        headers["anthropic-version"] = "2023-06-01"
+        system_text = ""
+        filtered_messages = []
+        for msg in messages:
+            if msg["role"] == "system":
+                system_text = msg["content"]
+            else:
+                filtered_messages.append(msg)
+        
+        body = {
+            "model": model or "claude-3-haiku-20240307",
+            "messages": filtered_messages,
+            "max_tokens": getattr(config, "max_output_tokens", 300) or 300,
+            "temperature": getattr(config, "temperature", 0.1) or 0.1
+        }
+        if system_text:
+            body["system"] = system_text
+    else:
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        
+        body = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": getattr(config, "max_output_tokens", 300) or 300,
+            "temperature": getattr(config, "temperature", 0.1) or 0.1
+        }
+
+        # Format tools for OpenAI-compatible schema if present
+        if getattr(config, "tools", None):
+            openai_tools = []
+            for t in config.tools:
+                for fd in getattr(t, "function_declarations", []):
+                    properties = {}
+                    for p_name, p_val in (fd.parameters.properties.items() if getattr(fd.parameters, "properties", None) else {}):
+                        properties[p_name] = {
+                            "type": p_val.type.lower() if getattr(p_val, "type", None) else "string",
+                            "description": p_val.description if getattr(p_val, "description", None) else ""
+                        }
+                    openai_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": fd.name,
+                            "description": fd.description,
+                            "parameters": {
+                                "type": "object",
+                                "properties": properties,
+                                "required": fd.parameters.required if getattr(fd.parameters, "required", None) else []
+                            }
+                        }
+                    })
+            if openai_tools:
+                body["tools"] = openai_tools
+                body["tool_choice"] = "auto"
+
+    async with httpx.AsyncClient() as client:
+        timeout = 10.0
+        if deadline:
+            timeout = max(1.0, deadline - time.time())
+        resp = await client.post(url, json=body, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        resp_data = resp.json()
+
+    if is_anthropic:
+        text_content = ""
+        for content_block in resp_data.get("content", []):
+            if content_block.get("type") == "text":
+                text_content += content_block.get("text", "")
+        
+        part = MockGeminiPart(text=text_content)
+        content = MockGeminiContent(parts=[part])
+        return MockGeminiResponse(text=text_content, candidate_content=content)
+    else:
+        choice = resp_data.get("choices", [{}])[0]
+        message = choice.get("message", {})
+        text_content = message.get("content") or ""
+        
+        # Tool call parsing
+        fc = None
+        tool_calls = message.get("tool_calls", [])
+        if tool_calls:
+            tc = tool_calls[0]
+            func = tc.get("function", {})
+            func_name = func.get("name")
+            func_args_str = func.get("arguments") or "{}"
+            try:
+                func_args = json.loads(func_args_str)
+            except Exception:
+                func_args = {}
+            
+            class MockFunctionCall:
+                def __init__(self, name, args):
+                    self.name = name
+                    self.args = args
+            
+            fc = MockFunctionCall(name=func_name, args=func_args)
+            part = MockGeminiPart(function_call=fc)
+        else:
+            part = MockGeminiPart(text=text_content)
+            
+        content = MockGeminiContent(parts=[part])
+        return MockGeminiResponse(text=text_content, candidate_content=content)
+
 async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Optional[float] = None):
     """Resilience wrapper to handle 429 Rate Limits, 503 Unavailable, and 5xx errors with Time Budgeting."""
     if max_retries < 1:
         raise ValueError("max_retries must be at least 1")
 
     if deadline is None:
-        # Default safety deadline if none provided (e.g. direct API call)
         deadline = time.time() + GEMINI_DEFAULT_DEADLINE_SECONDS
+
+    # Local helper to check if backup LLM configuration is available
+    def backup_configured():
+        return bool(os.getenv("BACKUP_LLM_API_KEY") or os.getenv("BACKUP_LLM_URL"))
 
     for attempt in range(max_retries):
         now = time.time()
         if now >= deadline:
             log.error(f"[Time Budget Check] Deadline reached before starting attempt {attempt+1}")
+            if backup_configured():
+                try:
+                    log.warning("Time budget exhausted for Gemini. Falling back to backup LLM...")
+                    return await call_backup_llm(contents, config, deadline)
+                except Exception as fallback_err:
+                    log.error(f"Backup LLM fallback failed after budget exhaust: {fallback_err}")
             raise GeminiMaxQuotaExhaustedError("Deadline reached before starting Gemini attempt.")
 
-        # Calculate time allowed for this specific call (bounded per-attempt or remaining budget)
         time_left_overall = deadline - now
         call_timeout = min(GEMINI_SINGLE_CALL_TIMEOUT_SECONDS, time_left_overall)
 
@@ -336,11 +858,26 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
             )
         except (asyncio.TimeoutError, asyncio.CancelledError):
             log.error(f"Gemini call timed out — Attempt {attempt+1}/{max_retries}")
-            if attempt < max_retries - 1 and (time.time() + 1.0) < deadline:
+            if attempt == max_retries - 1:
+                if backup_configured():
+                    try:
+                        log.warning("Gemini timeout on final attempt. Falling back to backup LLM...")
+                        return await call_backup_llm(contents, config, deadline)
+                    except Exception as fallback_err:
+                        log.error(f"Backup LLM fallback failed after timeout: {fallback_err}")
+                raise HTTPException(status_code=504, detail="AI Service Timeout")
+            if (time.time() + 1.0) < deadline:
                 continue
             raise HTTPException(status_code=504, detail="AI Service Timeout")
         except ClientError as e:
             if getattr(e, 'code', None) == 429:
+                if backup_configured():
+                    try:
+                        log.warning("Rate limit 429 detected. Instantly failing over to backup LLM...")
+                        return await call_backup_llm(contents, config, deadline)
+                    except Exception as fallback_err:
+                        log.error(f"Backup LLM fallback failed after 429: {fallback_err}")
+                
                 wait_time = 35
                 current_time_left = deadline - time.time()
                 if wait_time > current_time_left:
@@ -349,9 +886,23 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 log.warning(f"Rate limited (429), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
                 await asyncio.sleep(wait_time)
             else:
+                if attempt == max_retries - 1:
+                    if backup_configured():
+                        try:
+                            log.warning(f"Gemini ClientError {getattr(e, 'code', None)} on final attempt. Falling back to backup LLM...")
+                            return await call_backup_llm(contents, config, deadline)
+                        except Exception as fallback_err:
+                            log.error(f"Backup LLM fallback failed after ClientError: {fallback_err}")
                 raise
         except ServerError as e:
             if getattr(e, 'code', None) == 503:
+                if backup_configured():
+                    try:
+                        log.warning("Service unavailable 503 detected. Instantly failing over to backup LLM...")
+                        return await call_backup_llm(contents, config, deadline)
+                    except Exception as fallback_err:
+                        log.error(f"Backup LLM fallback failed after 503: {fallback_err}")
+
                 wait_time = 2 ** attempt * 5
                 current_time_left = deadline - time.time()
                 if wait_time > current_time_left:
@@ -360,6 +911,13 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 log.warning(f"Service unavailable (503), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
                 await asyncio.sleep(wait_time)
             elif getattr(e, 'code', None) in (500, 502, 504):
+                if backup_configured():
+                    try:
+                        log.warning(f"Server error {getattr(e, 'code')} detected. Instantly failing over to backup LLM...")
+                        return await call_backup_llm(contents, config, deadline)
+                    except Exception as fallback_err:
+                        log.error(f"Backup LLM fallback failed after server error: {fallback_err}")
+
                 wait_time = 2 ** attempt * 3
                 current_time_left = deadline - time.time()
                 if wait_time > current_time_left:
@@ -368,11 +926,25 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 log.warning(f"Server error ({getattr(e, 'code')}), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
                 await asyncio.sleep(wait_time)
             else:
+                if attempt == max_retries - 1:
+                    if backup_configured():
+                        try:
+                            log.warning(f"Gemini ServerError {getattr(e, 'code', None)} on final attempt. Falling back to backup LLM...")
+                            return await call_backup_llm(contents, config, deadline)
+                        except Exception as fallback_err:
+                            log.error(f"Backup LLM fallback failed after ServerError: {fallback_err}")
                 raise
         except Exception as e:
             err_msg = sanitize_log_value(e)
+            is_google_api_err = isinstance(e, APIError) or "GoogleAPIError" in err_msg or "google" in err_msg.lower()
+            if is_google_api_err and backup_configured():
+                try:
+                    log.warning(f"Google API Error detected ({err_msg[:30]}). Instantly failing over to backup LLM...")
+                    return await call_backup_llm(contents, config, deadline)
+                except Exception as fallback_err:
+                    log.error(f"Backup LLM fallback failed after APIError: {fallback_err}")
+
             current_time_left = deadline - time.time()
-            
             wait_time = 0
             if "429" in err_msg:
                 wait_time = 35
@@ -393,6 +965,12 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 log.warning(f"Retriable error ({err_msg[:30]}), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
                 await asyncio.sleep(wait_time)
             else:
+                if attempt == max_retries - 1 and backup_configured():
+                    try:
+                        log.warning("Exception on final attempt. Falling back to backup LLM...")
+                        return await call_backup_llm(contents, config, deadline)
+                    except Exception as fallback_err:
+                        log.error(f"Backup LLM fallback failed after exception: {fallback_err}")
                 raise
 
     raise HTTPException(status_code=503, detail="AI Service Unavailable")
@@ -997,6 +1575,334 @@ async def chat_with_agent_batch(
         log.exception("Advanced RAG Batch Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(error_message))
         await alert_human_intervention(seller_id, user_id, corr_id, error_message)
         raise InferenceEngineError(str(e), corr_id)
+
+@app.get("/api/v1/dashboard/overview", response_model=DashboardOverviewResponse)
+async def get_dashboard_overview(
+    merchant_id: str,
+    db = Depends(get_db),
+    redis = Depends(get_redis)
+):
+    cache_key = f"smarttijara:dashboard:overview:{merchant_id}"
+    
+    # 1. Quick initial cache lookup (metrics only — WhatsApp state always live from Redis)
+    if redis is not None:
+        try:
+            cached_data = await redis.get(cache_key)
+            if cached_data:
+                metrics_cache = load_dashboard_metrics_cache(cached_data, merchant_id)
+                if metrics_cache is not None:
+                    log.info(f"Dashboard overview metrics cache hit (Fast Path) for merchant {merchant_id}")
+                    return await merge_dashboard_with_live_connectivity(redis, merchant_id, metrics_cache)
+        except Exception as redis_err:
+            log.warning(f"Redis read failure (Fast Path, graceful degradation fallback to DB): {redis_err}")
+
+    # 2. Cache Miss: Acquire lock for this specific merchant to avoid concurrent DB queries (Single Flight)
+    async with dashboard_locks_lock:
+        if merchant_id not in dashboard_locks:
+            dashboard_locks[merchant_id] = asyncio.Lock()
+        merchant_lock = dashboard_locks[merchant_id]
+
+    async with merchant_lock:
+        # Double-check cache inside the lock (in case a parallel request has just written it)
+        if redis is not None:
+            try:
+                cached_data = await redis.get(cache_key)
+                if cached_data:
+                    metrics_cache = load_dashboard_metrics_cache(cached_data, merchant_id)
+                    if metrics_cache is not None:
+                        log.info(f"Dashboard overview metrics cache hit (Double-Checked) for merchant {merchant_id}")
+                        return await merge_dashboard_with_live_connectivity(redis, merchant_id, metrics_cache)
+            except Exception as redis_err:
+                log.warning(f"Redis read failure (Double-Checked, fallback to DB): {redis_err}")
+
+        # 3. Database query (Cache Miss / Redis failure)
+        log.info(f"Dashboard overview cache miss/failure for merchant {merchant_id}. Querying Postgres.")
+        
+        # Prepare date boundary for resolved today metric (today's midnight in UTC)
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        
+        async def fetch_metrics():
+            async with db.acquire() as conn:
+                return await conn.fetchrow(
+                    """
+                    SELECT 
+                        COUNT(*) FILTER (WHERE status = 'REQUIRES_ATTENTION') AS requires_attention_count,
+                        COUNT(*) FILTER (WHERE status = 'HOT_LEAD') AS hot_leads_count,
+                        COUNT(*) FILTER (WHERE status = 'AI_HANDLING') AS ai_handling_count,
+                        COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $2) AS resolved_today_count,
+                        MAX(last_activity) AS last_message_at
+                    FROM conversations
+                    WHERE seller_id = $1::uuid;
+                    """,
+                    merchant_id,
+                    today_start
+                )
+
+        async def fetch_urgent_conversations():
+            async with db.acquire() as conn:
+                return await conn.fetch(
+                    """
+                    SELECT 
+                        id, 
+                        customer_name, 
+                        customer_phone AS phone, 
+                        last_message AS last_message_content, 
+                        status AS classification, 
+                        updated_at
+                    FROM conversations
+                    WHERE seller_id = $1::uuid AND status = 'REQUIRES_ATTENTION'
+                    ORDER BY updated_at DESC
+                    LIMIT 5;
+                    """,
+                    merchant_id
+                )
+
+        try:
+            metrics_row, urgent_rows, performance_weekly = await asyncio.gather(
+                fetch_metrics(),
+                fetch_urgent_conversations(),
+                fetch_weekly_performance(merchant_id, db)
+            )
+        except Exception as db_err:
+            log.exception(f"Failed to query database for dashboard overview: {db_err}")
+            raise HTTPException(status_code=500, detail="Database query failure")
+
+        # Format last_message_at as ISO UTC string
+        last_message_at_str = None
+        if metrics_row and metrics_row["last_message_at"]:
+            lm_at = metrics_row["last_message_at"]
+            if lm_at.tzinfo is None:
+                lm_at = lm_at.replace(tzinfo=timezone.utc)
+            last_message_at_str = lm_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        agent_online = await resolve_live_agent_online(redis, merchant_id)
+        wa_status = await resolve_whatsapp_status(merchant_id, redis)
+
+        # Build MetricSummary
+        metrics = MetricSummary(
+            requires_attention_count=metrics_row["requires_attention_count"] or 0,
+            hot_leads_count=metrics_row["hot_leads_count"] or 0,
+            ai_handling_count=metrics_row["ai_handling_count"] or 0,
+            resolved_today_count=metrics_row["resolved_today_count"] or 0
+        )
+
+        # Build UrgentConversationOut list
+        urgent_conversations = []
+        if urgent_rows:
+            for row in urgent_rows:
+                up_at = row["updated_at"]
+                if up_at.tzinfo is None:
+                    up_at = up_at.replace(tzinfo=timezone.utc)
+                else:
+                    up_at = up_at.astimezone(timezone.utc)
+                
+                urgent_conversations.append(
+                    UrgentConversationOut(
+                        id=row["id"],
+                        customer_name=row["customer_name"],
+                        phone=row["phone"],
+                        last_message_content=row["last_message_content"],
+                        classification=row["classification"],
+                        updated_at=up_at
+                    )
+                )
+
+        response_payload = build_dashboard_overview_response(
+            agent_online=agent_online,
+            wa_status=wa_status,
+            last_message_at=last_message_at_str,
+            metrics=metrics,
+            urgent_conversations=urgent_conversations,
+            performance_weekly=performance_weekly,
+        )
+
+        metrics_cache_payload = DashboardMetricsCachePayload(
+            last_message_at=last_message_at_str,
+            metrics=metrics,
+            urgent_conversations=urgent_conversations,
+            performance_weekly=performance_weekly,
+        )
+
+        # 4. Cache Postgres-backed metrics only. Shorter TTL while disconnected (3s).
+        if redis is not None:
+            try:
+                cache_ttl = await dashboard_metrics_cache_ttl(redis, merchant_id)
+                await redis.setex(cache_key, cache_ttl, metrics_cache_payload.model_dump_json())
+            except Exception as redis_err:
+                log.warning(f"Redis write failure: {redis_err}")
+
+        return response_payload
+
+
+async def resolve_whatsapp_status(merchant_id: str, redis) -> WhatsAppStatusResponse:
+    wa_status_raw = None
+    whatsapp_qrcode = None
+    state_revision = 0
+    qr_updated_at = None
+
+    if redis is not None:
+        try:
+            wa_status_raw = await redis.get(f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}")
+        except Exception as e:
+            log.warning(f"Failed to fetch WhatsApp status from Redis: {e}")
+
+        try:
+            whatsapp_qrcode = await read_whatsapp_qrcode(redis, merchant_id)
+        except Exception as e:
+            log.warning(f"Failed to fetch WhatsApp QR code from Redis: {e}")
+
+        state_revision = await read_whatsapp_state_revision(redis, merchant_id)
+        qr_updated_at = await read_qr_updated_at(redis, merchant_id)
+
+    connectivity_state = map_connectivity_state(wa_status_raw)
+    whatsapp_connected = connectivity_state == "CONNECTED"
+
+    if whatsapp_connected:
+        whatsapp_qrcode = None
+
+    qr_stale = (
+        not whatsapp_connected
+        and not whatsapp_qrcode
+        and is_qr_expired(qr_updated_at)
+    )
+
+    return WhatsAppStatusResponse(
+        whatsapp_connected=whatsapp_connected,
+        whatsapp_qrcode=whatsapp_qrcode,
+        connectivity_state=connectivity_state,
+        state_revision=state_revision,
+        qr_updated_at=qr_updated_at,
+        qr_stale=qr_stale,
+    )
+
+
+@app.get("/api/v1/settings/whatsapp-status", response_model=WhatsAppStatusResponse)
+async def get_whatsapp_status(
+    merchant_id: str,
+    redis = Depends(get_redis),
+):
+    return await resolve_whatsapp_status(merchant_id, redis)
+
+
+@app.get("/api/v1/settings/whatsapp-events")
+async def stream_whatsapp_events(merchant_id: str):
+    """SSE stream: pushes Redis pub/sub events when WhatsApp connectivity changes."""
+
+    channel = f"{WHATSAPP_EVENTS_CHANNEL_PREFIX}{merchant_id}"
+
+    async def event_stream():
+        pubsub = dashboard_redis.pubsub()
+        await pubsub.subscribe(channel)
+        try:
+            yield "event: ready\ndata: subscribed\n\n"
+            while True:
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=25.0)
+                if message is None:
+                    yield ": heartbeat\n\n"
+                    continue
+                if message.get("type") == "message":
+                    data = message.get("data")
+                    if isinstance(data, bytes):
+                        data = data.decode("utf-8")
+                    elif data is not None:
+                        data = str(data)
+                    yield f"event: state-change\ndata: {data}\n\n"
+        finally:
+            await pubsub.unsubscribe(channel)
+            await pubsub.aclose()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+@app.post("/api/v1/whatsapp/refresh")
+async def refresh_whatsapp_instance(merchant_id: str):
+    evo_url = os.getenv("EVOLUTION_API_URL", "http://evolution:8080").rstrip("/")
+    evo_key = os.getenv("EVOLUTION_API_KEY") or os.getenv("FIRECRAWL_API_KEY", "")
+
+    instance_name = f"smarttijara-{merchant_id}"
+    restart_url = f"{evo_url}/instance/restart/{instance_name}"
+    connect_url = f"{evo_url}/instance/connect/{instance_name}"
+    headers = {"Content-Type": "application/json"}
+    if evo_key:
+        headers["apikey"] = evo_key
+
+    redis = dashboard_redis
+    wa_status_raw = await read_redis_wa_status_raw(redis, merchant_id)
+    connect_first = whatsapp_refresh_should_connect_first(wa_status_raw)
+    evolution_action = "connect" if connect_first else "restart"
+
+    log.info(
+        "WhatsApp refresh merchant=%s instance=%s redis_status=%s strategy=%s",
+        sanitize_log_value(merchant_id),
+        sanitize_log_value(instance_name),
+        sanitize_log_value(wa_status_raw or "MISSING"),
+        evolution_action,
+    )
+
+    try:
+        async with httpx.AsyncClient() as client:
+            if connect_first:
+                await evolution_instance_connect(client, connect_url, headers)
+                evolution_action = "connect"
+            else:
+                evolution_action = await evolution_instance_restart(
+                    client,
+                    restart_url,
+                    connect_url,
+                    headers,
+                )
+    except httpx.HTTPStatusError as error:
+        status_code = error.response.status_code if error.response is not None else 502
+        body = error.response.text[:300] if error.response is not None else ""
+        log.error(
+            "Evolution API HTTP error during WhatsApp refresh merchant=%s status=%s body=%s",
+            sanitize_log_value(merchant_id),
+            status_code,
+            sanitize_log_value(body),
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail="Erreur de communication avec Evolution API.",
+        ) from error
+    except httpx.RequestError as error:
+        log.error(
+            "Evolution API network error during WhatsApp refresh merchant=%s: %s",
+            sanitize_log_value(merchant_id),
+            sanitize_log_value(error),
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Evolution API injoignable.",
+        ) from error
+    except Exception as error:
+        log.exception(
+            "Unexpected error during WhatsApp refresh merchant=%s: %s",
+            sanitize_log_value(merchant_id),
+            sanitize_log_value(error),
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Erreur interne lors de la communication avec l'instance WhatsApp.",
+        ) from error
+
+    await finalize_whatsapp_refresh_redis(redis, merchant_id)
+
+    return {
+        "status": "success",
+        "message": (
+            f"WhatsApp refresh completed via {evolution_action} "
+            f"(prior_state={wa_status_raw or 'MISSING'})."
+        ),
+        "evolution_action": evolution_action,
+        "prior_whatsapp_status": wa_status_raw,
+    }
 
 # ─────────────────────────────────────────────
 # 5. HEALTH CHECK

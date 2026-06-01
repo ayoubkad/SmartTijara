@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,9 +26,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class InternalConversationController {
 
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:";
+
     private final ConversationService conversationService;
     private final SellerRepository sellerRepository;
     private final EvolutionApiService evolutionApiService;
+    private final StringRedisTemplate redisTemplate;
 
     @PostMapping("/escalate")
     public ResponseEntity<Void> escalate(@Valid @RequestBody EscalationRequest request) {
@@ -45,6 +49,7 @@ public class InternalConversationController {
                 request.userId(),
                 request.reason()
         );
+        invalidateDashboardOverviewCache(request.sellerId());
         log.info("Conversation escalated by AI safety net sellerId={} userId={} conversationId={} correlationId={}",
                 request.sellerId(),
                 LogSanitizer.sanitize(request.userId()),
@@ -53,6 +58,16 @@ public class InternalConversationController {
 
         notifySellerBestEffort(request);
         return ResponseEntity.ok().build();
+    }
+
+    private void invalidateDashboardOverviewCache(UUID sellerId) {
+        try {
+            redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+        } catch (Exception exception) {
+            log.warn("Failed to invalidate dashboard overview cache after escalation sellerId={} error={}",
+                    sellerId,
+                    LogSanitizer.sanitize(exception.getMessage()));
+        }
     }
 
     private void notifySellerBestEffort(EscalationRequest request) {

@@ -1,15 +1,27 @@
 package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.WriterException;
+import com.google.zxing.client.j2se.MatrixToImageWriter;
+import com.google.zxing.qrcode.QRCodeWriter;
+import com.smarttijara.auth.Seller;
+import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.MessageClassifier;
+import com.smarttijara.notification.SmsNotificationService;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import javax.imageio.ImageIO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -25,19 +37,38 @@ public class MessageProcessingService {
 
     private static final Duration WEBHOOK_IDEMPOTENCE_TTL = Duration.ofHours(24);
     private static final Duration WEBHOOK_PROCESSING_TTL = Duration.ofMinutes(5);
+    /** Covers several Evolution QR rotations (~20s each) before Redis expiry. */
+    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(120);
+    private static final Duration WHATSAPP_QRCODE_ALERT_TTL = Duration.ofMinutes(30);
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:";
+    private static final String WHATSAPP_STATUS_KEY_PREFIX = "smarttijara:wa:status:";
+    private static final String WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX = "smarttijara:whatsapp:status:";
+    private static final String WHATSAPP_QRCODE_KEY_PREFIX = "smarttijara:wa:qr:";
+    private static final String WHATSAPP_LEGACY_QRCODE_KEY_PREFIX = "smarttijara:whatsapp:qrcode:";
+    private static final String WHATSAPP_QRCODE_ALERT_KEY_PREFIX = "smarttijara:whatsapp:qrcode:alerted:";
+    private static final int WHATSAPP_DISCONNECT_STATUS_REASON = 428;
+    private static final int QR_IMAGE_SIZE = 320;
+    private static final List<String> QRCODE_FIELDS = List.of(
+            "base64", "image", "qrOrCode", "qrcode", "code", "pairingCode");
     private static final String DEFAULT_STORE_NAME = "المتجر";
+    private static final String FALLBACK_SMS_MESSAGE =
+            "Alerte SmartTijara : Votre assistant IA est en pause suite à une déconnexion WhatsApp. "
+                    + "Rendez-vous sur votre tableau de bord pour scanner le nouveau QR code.";
 
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
     private final ConversationService conversationService;
+    private final SellerRepository sellerRepository;
+    private final SmsNotificationService smsNotificationService;
+    private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
 
-    @Async
+    @Async("webhookExecutor")
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
         processIncomingMessage(sellerId, payload, null);
     }
 
-    @Async
+    @Async("webhookExecutor")
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload, JsonNode rawWebhookNode) {
         MDC.put("sellerId", sellerId.toString());
         try {
@@ -47,6 +78,14 @@ public class MessageProcessingService {
             }
 
             // Tâche 2 : Filtrer les logs inutiles - ne logger succinctement que les événements non traités
+            if ("qrcode.updated".equalsIgnoreCase(payload.event())) {
+                handleQrCodeUpdated(sellerId, rawWebhookNode);
+                return;
+            }
+            if ("connection.update".equalsIgnoreCase(payload.event())) {
+                handleConnectionUpdate(sellerId, rawWebhookNode);
+                return;
+            }
             if (!"messages.upsert".equalsIgnoreCase(payload.event())) {
                 log.info("🔍 DEBUG WEBHOOK: Received unhandled event sellerId={} event={}",
                         sellerId, logSafe(payload.event()));
@@ -135,6 +174,7 @@ public class MessageProcessingService {
                             }
 
                             conversationService.recordMerchantReply(sellerId, senderPhone, merchantMessage);
+                            invalidateDashboardOverviewCache(sellerId);
                             redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                             continue;
                         }
@@ -192,6 +232,7 @@ public class MessageProcessingService {
                         streamData.put("priorityDelta", String.valueOf(MessageClassifier.priorityDelta(conversationStatus)));
 
                         redisTemplate.opsForStream().add("chat:events", streamData);
+                        invalidateDashboardOverviewCache(sellerId);
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
@@ -204,6 +245,389 @@ public class MessageProcessingService {
             }
         } finally {
             MDC.remove("sellerId");
+        }
+    }
+
+    private void invalidateDashboardOverviewCache(UUID sellerId) {
+        try {
+            redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+        } catch (Exception exception) {
+            log.warn("Failed to invalidate dashboard overview cache sellerId={} error={}",
+                    sellerId,
+                    logSafe(exception.getMessage()));
+        }
+    }
+
+    private void handleConnectionUpdate(UUID sellerId, JsonNode rawWebhookNode) {
+        if (isWhatsappConnection(rawWebhookNode)) {
+            markWhatsappConnected(sellerId);
+            return;
+        }
+
+        if (!isWhatsappDisconnection(rawWebhookNode)) {
+            log.debug("connection.update without disconnection signal sellerId={}", sellerId);
+            return;
+        }
+
+        markWhatsappDisconnected(sellerId);
+    }
+
+    private void markWhatsappConnected(UUID sellerId) {
+        try {
+            redisTemplate.execute(new org.springframework.data.redis.core.SessionCallback<java.util.List<Object>>() {
+                @Override
+                @SuppressWarnings("unchecked")
+                public java.util.List<Object> execute(org.springframework.data.redis.core.RedisOperations operations) throws org.springframework.dao.DataAccessException {
+                    operations.multi();
+                    operations.opsForValue().set(
+                            WHATSAPP_STATUS_KEY_PREFIX + sellerId,
+                            WhatsAppRedisStatePublisher.STATUS_READY);
+                    operations.delete(WHATSAPP_QRCODE_KEY_PREFIX + sellerId);
+                    operations.delete(WHATSAPP_LEGACY_QRCODE_KEY_PREFIX + sellerId);
+                    operations.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+                    operations.delete(WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX + sellerId);
+                    return operations.exec();
+                }
+            });
+            whatsAppRedisStatePublisher.publishStateChange(sellerId, "connection.connected");
+            log.info("WhatsApp connected successfully sellerId={}", sellerId);
+        } catch (Exception exception) {
+            log.warn("Failed to mark WhatsApp connected sellerId={} error={}",
+                    sellerId,
+                    logSafe(exception.getMessage()));
+        }
+    }
+
+    private static boolean isWhatsappConnection(JsonNode rawWebhookNode) {
+        if (rawWebhookNode == null || rawWebhookNode.isNull() || rawWebhookNode.isMissingNode()) {
+            return false;
+        }
+        if (isConnectionNode(rawWebhookNode)) {
+            return true;
+        }
+        return isConnectionNode(rawWebhookNode.path("data"));
+    }
+
+    private static boolean isConnectionNode(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return false;
+        }
+
+        JsonNode stateNode = node.get("state");
+        if (stateNode != null && stateNode.isTextual()) {
+            String state = stateNode.asText();
+            if ("open".equalsIgnoreCase(state) || "CONNECTED".equalsIgnoreCase(state)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void markWhatsappDisconnected(UUID sellerId) {
+        try {
+            redisTemplate.execute(new org.springframework.data.redis.core.SessionCallback<java.util.List<Object>>() {
+                @Override
+                @SuppressWarnings("unchecked")
+                public java.util.List<Object> execute(org.springframework.data.redis.core.RedisOperations operations) throws org.springframework.dao.DataAccessException {
+                    operations.multi();
+                    operations.opsForValue().set(
+                            WHATSAPP_STATUS_KEY_PREFIX + sellerId,
+                            WhatsAppRedisStatePublisher.STATUS_DISCONNECTED);
+                    operations.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+                    operations.delete(WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX + sellerId);
+                    return operations.exec();
+                }
+            });
+            whatsAppRedisStatePublisher.publishStateChange(sellerId, "connection.disconnected");
+            log.info("WhatsApp disconnected (manual or forced logout) sellerId={}", sellerId);
+        } catch (Exception exception) {
+            log.warn("Failed to mark WhatsApp disconnected sellerId={} error={}",
+                    sellerId,
+                    logSafe(exception.getMessage()));
+        }
+    }
+
+    private static boolean isWhatsappDisconnection(JsonNode rawWebhookNode) {
+        if (rawWebhookNode == null || rawWebhookNode.isNull() || rawWebhookNode.isMissingNode()) {
+            return false;
+        }
+        if (isDisconnectionNode(rawWebhookNode)) {
+            return true;
+        }
+        return isDisconnectionNode(rawWebhookNode.path("data"));
+    }
+
+    private static boolean isDisconnectionNode(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return false;
+        }
+
+        JsonNode statusNode = node.get("status");
+        if (statusNode != null && statusNode.isTextual()) {
+            String status = statusNode.asText();
+            if ("CLOSE".equalsIgnoreCase(status) || "closed".equalsIgnoreCase(status)) {
+                return true;
+            }
+        }
+
+        JsonNode stateNode = node.get("state");
+        if (stateNode != null && stateNode.isTextual()) {
+            String state = stateNode.asText();
+            if ("close".equalsIgnoreCase(state) || "refused".equalsIgnoreCase(state)) {
+                return true;
+            }
+        }
+
+        if (isDisconnectStatusReason(node.get("statusReason"))) {
+            return true;
+        }
+
+        JsonNode disconnectedNode = node.get("disconnected");
+        if (disconnectedNode != null && disconnectedNode.isBoolean() && disconnectedNode.asBoolean()) {
+            return true;
+        }
+
+        JsonNode subEventNode = node.get("subEvent");
+        return subEventNode != null
+                && subEventNode.isTextual()
+                && "logout".equalsIgnoreCase(subEventNode.asText());
+    }
+
+    private static boolean isDisconnectStatusReason(JsonNode statusReasonNode) {
+        if (statusReasonNode == null || statusReasonNode.isNull() || statusReasonNode.isMissingNode()) {
+            return false;
+        }
+        if (statusReasonNode.isIntegralNumber()) {
+            return statusReasonNode.asInt() == WHATSAPP_DISCONNECT_STATUS_REASON;
+        }
+        if (statusReasonNode.isTextual()) {
+            try {
+                return Integer.parseInt(statusReasonNode.asText().trim()) == WHATSAPP_DISCONNECT_STATUS_REASON;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private void handleQrCodeUpdated(UUID sellerId, JsonNode rawWebhookNode) {
+        if (rawWebhookNode == null || rawWebhookNode.isNull() || rawWebhookNode.isMissingNode()) {
+            log.warn("qrcode.updated received without raw payload sellerId={}", sellerId);
+            return;
+        }
+
+        JsonNode dataNode = rawWebhookNode.path("data");
+
+        if (dataNode.has("statusCode") && dataNode.get("statusCode").asInt() >= 400) {
+            log.warn("Evolution API returned error payload for qrcode.updated event sellerId={} statusCode={} message={}",
+                    sellerId,
+                    dataNode.get("statusCode").asInt(),
+                    dataNode.path("message").asText("Unknown error"));
+            return;
+        }
+
+        String qrCodeBase64 = extractQrCodeImageBase64(rawWebhookNode);
+        if (!StringUtils.hasText(qrCodeBase64)) {
+            log.warn("qrcode.updated missing usable QR payload sellerId={}", sellerId);
+            return;
+        }
+
+        try {
+            storeQrCodeAtomically(sellerId, qrCodeBase64.trim());
+            whatsAppRedisStatePublisher.recordQrUpdated(sellerId);
+            log.info("WhatsApp QR code stored sellerId={} key={} ttlSeconds={}",
+                    sellerId,
+                    WHATSAPP_QRCODE_KEY_PREFIX + sellerId,
+                    WHATSAPP_QRCODE_TTL.toSeconds());
+        } catch (Exception exception) {
+            log.warn("Failed to store WhatsApp QR code sellerId={} error={}",
+                    sellerId,
+                    logSafe(exception.getMessage()));
+            return;
+        }
+
+        triggerFallbackSmsIfNeeded(sellerId);
+    }
+
+    private void storeQrCodeAtomically(UUID sellerId, String qrCodeBase64) {
+        redisTemplate.execute(new org.springframework.data.redis.core.SessionCallback<java.util.List<Object>>() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public java.util.List<Object> execute(org.springframework.data.redis.core.RedisOperations operations)
+                    throws org.springframework.dao.DataAccessException {
+                operations.multi();
+                operations.opsForValue().set(
+                        WHATSAPP_STATUS_KEY_PREFIX + sellerId,
+                        WhatsAppRedisStatePublisher.STATUS_AWAITING_SCAN);
+                operations.opsForValue().set(
+                        WHATSAPP_QRCODE_KEY_PREFIX + sellerId,
+                        qrCodeBase64,
+                        WHATSAPP_QRCODE_TTL);
+                operations.delete(WHATSAPP_LEGACY_QRCODE_KEY_PREFIX + sellerId);
+                operations.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+                operations.delete(WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX + sellerId);
+                return operations.exec();
+            }
+        });
+    }
+
+    private void triggerFallbackSmsIfNeeded(UUID sellerId) {
+        Boolean firstAlert = null;
+        try {
+            firstAlert = redisTemplate.opsForValue()
+                    .setIfAbsent(WHATSAPP_QRCODE_ALERT_KEY_PREFIX + sellerId, "1", WHATSAPP_QRCODE_ALERT_TTL);
+        } catch (Exception exception) {
+            log.warn("Failed to set WhatsApp QR alert flag sellerId={} error={}",
+                    sellerId,
+                    logSafe(exception.getMessage()));
+        }
+
+        if (firstAlert != null && !firstAlert) {
+            return;
+        }
+
+        String sellerPhone = resolveSellerPhone(sellerId);
+        if (!StringUtils.hasText(sellerPhone)) {
+            log.warn("Skipping fallback SMS because seller phone is missing sellerId={}", sellerId);
+            return;
+        }
+
+        smsNotificationService.sendFallbackSms(sellerPhone, FALLBACK_SMS_MESSAGE);
+    }
+
+    private String resolveSellerPhone(UUID sellerId) {
+        try {
+            return sellerRepository.findById(sellerId)
+                    .map(Seller::getPersonalPhone)
+                    .map(PhoneNormalizer::normalizeMoroccan)
+                    .filter(StringUtils::hasText)
+                    .orElse(null);
+        } catch (Exception exception) {
+            log.warn("Failed to resolve seller phone sellerId={} error={}",
+                    sellerId,
+                    logSafe(exception.getMessage()));
+            return null;
+        }
+    }
+
+    private static String extractQrCodeImageBase64(JsonNode rawWebhookNode) {
+        String qrCode = extractQrCode(rawWebhookNode);
+        if (!StringUtils.hasText(qrCode)) {
+            return null;
+        }
+        return normalizeQrValueToImageBase64(qrCode);
+    }
+
+    private static String extractQrCode(JsonNode rawWebhookNode) {
+        if (rawWebhookNode == null || rawWebhookNode.isNull() || rawWebhookNode.isMissingNode()) {
+            return null;
+        }
+
+        JsonNode dataNode = rawWebhookNode.path("data");
+        String qrCode = extractQrField(dataNode, QRCODE_FIELDS);
+        if (!StringUtils.hasText(qrCode)) {
+            qrCode = extractQrField(rawWebhookNode, QRCODE_FIELDS);
+        }
+
+        return StringUtils.hasText(qrCode) ? qrCode.trim() : null;
+    }
+
+    private static String extractQrField(JsonNode node, List<String> candidates) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+
+        for (String candidate : candidates) {
+            JsonNode valueNode = node.get(candidate);
+            String value = extractQrValue(valueNode);
+            if (StringUtils.hasText(value)) {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static String extractQrValue(JsonNode valueNode) {
+        if (valueNode == null || valueNode.isNull() || valueNode.isMissingNode()) {
+            return null;
+        }
+        if (valueNode.isTextual() || valueNode.isValueNode()) {
+            return valueNode.asText();
+        }
+        if (valueNode.isArray()) {
+            for (JsonNode element : valueNode) {
+                String nested = extractQrValue(element);
+                if (StringUtils.hasText(nested)) {
+                    return nested;
+                }
+            }
+            return null;
+        }
+        if (valueNode.isObject()) {
+            for (String nestedField : QRCODE_FIELDS) {
+                String nested = extractQrValue(valueNode.get(nestedField));
+                if (StringUtils.hasText(nested)) {
+                    return nested;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeQrValueToImageBase64(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+
+        String candidate = value.trim();
+        int commaIndex = candidate.indexOf(',');
+        if (candidate.regionMatches(true, 0, "data:image/", 0, "data:image/".length()) && commaIndex >= 0) {
+            candidate = candidate.substring(commaIndex + 1).trim();
+        }
+
+        if (looksLikeImageBase64(candidate)) {
+            return candidate;
+        }
+
+        return renderQrPayloadAsBase64(candidate);
+    }
+
+    private static boolean looksLikeImageBase64(String candidate) {
+        try {
+            byte[] decoded = Base64.getDecoder().decode(candidate);
+            return hasPrefix(decoded, (byte) 0x89, (byte) 0x50, (byte) 0x4E, (byte) 0x47)
+                    || hasPrefix(decoded, (byte) 0xFF, (byte) 0xD8, (byte) 0xFF)
+                    || hasPrefix(decoded, (byte) 0x47, (byte) 0x49, (byte) 0x46)
+                    || hasPrefix(decoded, (byte) 0x52, (byte) 0x49, (byte) 0x46, (byte) 0x46);
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hasPrefix(byte[] value, byte... prefix) {
+        if (value.length < prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (value[i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String renderQrPayloadAsBase64(String qrPayload) {
+        try {
+            BufferedImage image = MatrixToImageWriter.toBufferedImage(
+                    new QRCodeWriter().encode(qrPayload, BarcodeFormat.QR_CODE, QR_IMAGE_SIZE, QR_IMAGE_SIZE)
+            );
+            ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+            ImageIO.write(image, "PNG", outputStream);
+            return Base64.getEncoder().encodeToString(outputStream.toByteArray());
+        } catch (WriterException | IOException exception) {
+            log.warn("Failed to render raw WhatsApp QR payload as image error={}", logSafe(exception.getMessage()));
+            return null;
         }
     }
 
