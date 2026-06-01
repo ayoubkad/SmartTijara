@@ -94,6 +94,7 @@ return msgs
 
 ESCALATION_KEYWORDS = (
     "بغيت نهضر", "عيطو ليا", "مشكل", "غلط", "ما خدمتش", "إرجاع",
+    "مول محال", "مول المحل", "صاحب المحل", "صاحب لمحل", "بغيت نهضر مع شي حد", "عطني الإدارة", "شي حد"
 )
 HOT_LEAD_KEYWORDS = (
     "شحال", "الثمن", "التوصيل", "كيفاش ندفع", "واش كاين", "بغيت نشري",
@@ -698,6 +699,26 @@ class ChatWorker:
             agent_reply = ai_data.get("agent_reply")
             if not agent_reply:
                 raise Exception("Empty reply from AI service")
+
+            # 🟢 ─── التعديل الحاسم: اعتراض رد الوكيل للـ Human Handoff اللفظي ───
+            TAKEOVER_PHRASE = "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
+            if TAKEOVER_PHRASE in agent_reply:
+                log.info(f"🚨 AI Agent triggered textual human handoff for user={sender_phone}. Overriding status to REQUIRES_ATTENTION.")
+                try:
+                    await self._upsert_conversation(
+                        seller_id=seller_id,
+                        sender_phone=sender_phone,
+                        customer_name=customer_name,
+                        last_message=preview_text,
+                        status="REQUIRES_ATTENTION",
+                        delta=50,
+                        record_history=False,
+                        message_id=last_effective_msg_id,
+                        created_at=last_created_at,
+                    )
+                except Exception as sync_err:
+                    log.error(f"Failed to update database status to REQUIRES_ATTENTION during handoff: {sync_err}")
+            # ──────────────────────────────────────────────────────────────────
 
             # 7. Send reply to Spring Boot (WhatsApp delivery)
             spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"

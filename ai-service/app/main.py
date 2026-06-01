@@ -423,6 +423,25 @@ WHATSAPP_LEGACY_QR_KEY_PREFIX = "smarttijara:whatsapp:qrcode:"
 WHATSAPP_REVISION_KEY_PREFIX = "smarttijara:wa:revision:"
 WHATSAPP_QR_UPDATED_AT_KEY_PREFIX = "smarttijara:wa:qr:updated_at:"
 WHATSAPP_EVENTS_CHANNEL_PREFIX = "smarttijara:wa:events:"
+WHATSAPP_REFRESH_LOCK_KEY_PREFIX = "lock:whatsapp:refresh:"
+WHATSAPP_REFRESH_LOCK_TTL_SEC = 10
+EVOLUTION_HTTP_TIMEOUT_SEC = 30.0
+EVOLUTION_CONNECTED_STATES = frozenset({"open", "connected"})
+EVOLUTION_DISCONNECTED_STATES = frozenset(
+    {
+        "close",
+        "closed",
+        "disconnected",
+        "disconnect",
+        "refused",
+        "logout",
+        "logged_out",
+        "unpaired",
+        "not_found",
+        "destroyed",
+        "conflict",
+    }
+)
 WA_STATUS_READY = "READY"
 WA_STATUS_DISCONNECTED = "DISCONNECTED"
 WA_STATUS_AWAITING_SCAN = "AWAITING_SCAN"
@@ -528,8 +547,106 @@ def whatsapp_refresh_should_connect_first(wa_status_raw: Optional[str]) -> bool:
     return normalized in (WA_STATUS_DISCONNECTED, WA_STATUS_AWAITING_SCAN)
 
 
+def whatsapp_refresh_lock_key(merchant_id: str) -> str:
+    return f"{WHATSAPP_REFRESH_LOCK_KEY_PREFIX}{merchant_id}"
+
+
+def _normalize_evolution_state(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    text = str(value).strip().lower()
+    return text or None
+
+
+def _extract_evolution_connection_state(payload: dict) -> Optional[str]:
+    for key in ("state", "connectionStatus", "connection_state"):
+        normalized = _normalize_evolution_state(payload.get(key))
+        if normalized:
+            return normalized
+    instance = payload.get("instance")
+    if isinstance(instance, dict):
+        for key in ("state", "connectionStatus", "status"):
+            normalized = _normalize_evolution_state(instance.get(key))
+            if normalized:
+                return normalized
+    return None
+
+
+def _evolution_message_indicates_failure(message: str) -> bool:
+    lower = message.lower()
+    if "restarted" in lower and "error" not in lower and "fail" not in lower:
+        return False
+    failure_markers = (
+        "not connected",
+        "disconnected",
+        "not open",
+        "session closed",
+        "connection closed",
+        "logged out",
+        "logout",
+        "unpaired",
+        "not initialized",
+        "not initialise",
+        "unable to restart",
+        "cannot restart",
+        "baileys",
+        "error",
+        "failed",
+        "failure",
+    )
+    return any(marker in lower for marker in failure_markers)
+
+
+def evolution_restart_response_indicates_failure(payload: Any) -> bool:
+    """
+    Evolution may return HTTP 200 with error flags or a non-open Baileys state.
+    Treat those as restart failures and fall back to /instance/connect.
+    """
+    if payload is None:
+        return False
+    if isinstance(payload, list):
+        return any(evolution_restart_response_indicates_failure(item) for item in payload)
+    if not isinstance(payload, dict):
+        return False
+
+    if payload.get("error") is True:
+        return True
+    if payload.get("success") is False:
+        return True
+
+    status = payload.get("status")
+    if isinstance(status, bool) and status is False:
+        return True
+    if isinstance(status, (int, str)):
+        status_text = str(status).strip().lower()
+        if status_text in ("error", "failed", "failure", "disconnected", "close", "closed"):
+            return True
+        if status_text.isdigit() and int(status_text) >= 400:
+            return True
+
+    connection_state = _extract_evolution_connection_state(payload)
+    if connection_state and connection_state in EVOLUTION_DISCONNECTED_STATES:
+        return True
+
+    message = payload.get("message")
+    if isinstance(message, str) and _evolution_message_indicates_failure(message):
+        return True
+    if isinstance(message, list):
+        for item in message:
+            if isinstance(item, str) and _evolution_message_indicates_failure(item):
+                return True
+
+    nested = payload.get("response")
+    if isinstance(nested, dict) and evolution_restart_response_indicates_failure(nested):
+        return True
+
+    return False
+
+
 async def evolution_instance_connect(client: httpx.AsyncClient, connect_url: str, headers: dict) -> None:
-    response = await client.get(connect_url, headers=headers, timeout=15.0)
+    response = await client.get(connect_url, headers=headers, timeout=EVOLUTION_HTTP_TIMEOUT_SEC)
     response.raise_for_status()
 
 
@@ -539,12 +656,25 @@ async def evolution_instance_restart(
     connect_url: str,
     headers: dict,
 ) -> str:
-    """Returns 'restart' or 'connect_fallback'."""
+    """Returns 'restart', 'connect_fallback', or 'connect_fallback_false_positive'."""
     try:
-        response = await client.put(restart_url, headers=headers, timeout=10.0)
+        response = await client.put(restart_url, headers=headers, timeout=EVOLUTION_HTTP_TIMEOUT_SEC)
         if response.status_code == 404:
-            response = await client.post(restart_url, headers=headers, timeout=10.0)
+            response = await client.post(restart_url, headers=headers, timeout=EVOLUTION_HTTP_TIMEOUT_SEC)
         response.raise_for_status()
+
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+
+        if evolution_restart_response_indicates_failure(payload):
+            log.warning(
+                "Evolution restart HTTP 200 with anomalous body for %s — connect fallback",
+                sanitize_log_value(restart_url),
+            )
+            await evolution_instance_connect(client, connect_url, headers)
+            return "connect_fallback_false_positive"
         return "restart"
     except httpx.HTTPStatusError as error:
         if error.response is not None and error.response.status_code == 400:
@@ -629,7 +759,7 @@ async def alert_human_intervention(
 
     try:
         async with httpx.AsyncClient() as client:
-            resp = await client.post(api_url, json=payload, timeout=10.0)
+            resp = await client.post(api_url, json=payload, timeout=30.0)
             resp.raise_for_status()
         log.info(
             "Human intervention escalation sent [Correlation ID: %s] seller=%s user=%s",
@@ -1052,8 +1182,22 @@ PRODUCT_KEYWORDS = [
     "كاين", "واش", "ثمن", "ديالاش", "بيسي", "pc", "موديل", "تصاور"
 ]
 
+# Handoff: do not force product search when the customer asks for a human / owner.
+ESCALATION_MARKERS = [
+    "مول", "صاحب", "المحل", "محال", "نهضر", "عيط", "مشكل", "إدارة", "شي حد",
+]
+
+
+def detects_escalation_request(text: str) -> bool:
+    if not text:
+        return False
+    lower = text.lower()
+    return any(marker in lower for marker in ESCALATION_MARKERS)
+
+
 def has_product_intent(message: str) -> bool:
-    if not message: return False
+    if not message:
+        return False
     msg_lower = message.lower()
     return any(keyword in msg_lower for keyword in PRODUCT_KEYWORDS)
 
@@ -1139,8 +1283,9 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
             if last_text and last_text.strip() == (history_text or "").strip():
                 history = history[:-1]
 
-        # 2 & 3. Construct context and call Gemini
-        intent_detected = has_product_intent(req.message)
+        # Handoff protection: skip forced search_store when escalation to human is likely.
+        is_escalation = detects_escalation_request(req.message or "")
+        intent_detected = has_product_intent(req.message) and not is_escalation
 
         tool_config = None
 
@@ -1377,9 +1522,11 @@ async def chat_with_agent_batch(
                 text="الزبون أرسل عدة رسائل متتالية ومترابطة. قم بتحليل كافة النقاط والطلبات الواردة في الرسائل أدناه، وصغ رداً واحداً متكاملاً، متناسقاً، ومحترفاً يغطي كل تفاصيل استفساراته دون تكرار."
             )
         ]
+        combined_text_for_escalation = ""
         for msg in messages:
             if msg.type == "text":
                 parts.append(types.Part(text=msg.content))
+                combined_text_for_escalation += " " + (msg.content or "")
             elif msg.type == "image" and msg.image_base64:
                 img_bytes = base64.b64decode(msg.image_base64)
                 mime = msg.mimetype or "image/jpeg"
@@ -1393,7 +1540,11 @@ async def chat_with_agent_batch(
 
         combined_user_content = types.Content(role="user", parts=parts)
 
-        intent_detected = any(has_product_intent(msg.content) for msg in messages if msg.type == "text")
+        is_escalation = detects_escalation_request(combined_text_for_escalation)
+        intent_detected = (
+            any(has_product_intent(msg.content) for msg in messages if msg.type == "text")
+            and not is_escalation
+        )
 
         config = types.GenerateContentConfig(
             system_instruction=get_system_prompt(seller_name, custom_prompt),
@@ -1823,86 +1974,145 @@ async def stream_whatsapp_events(merchant_id: str):
 
 @app.post("/api/v1/whatsapp/refresh")
 async def refresh_whatsapp_instance(merchant_id: str):
-    evo_url = os.getenv("EVOLUTION_API_URL", "http://evolution:8080").rstrip("/")
-    evo_key = os.getenv("EVOLUTION_API_KEY") or os.getenv("FIRECRAWL_API_KEY", "")
-
-    instance_name = f"smarttijara-{merchant_id}"
-    restart_url = f"{evo_url}/instance/restart/{instance_name}"
-    connect_url = f"{evo_url}/instance/connect/{instance_name}"
-    headers = {"Content-Type": "application/json"}
-    if evo_key:
-        headers["apikey"] = evo_key
-
+    """
+    State-driven WhatsApp refresh (Phase 2.5):
+    - Redis distributed lock (anti double-click)
+    - connect-first when DISCONNECTED / AWAITING_SCAN
+    - restart body inspection + connect fallback on Evolution false positives
+    - 30s Evolution HTTP timeouts; finalize Redis only after upstream success
+    """
     redis = dashboard_redis
-    wa_status_raw = await read_redis_wa_status_raw(redis, merchant_id)
-    connect_first = whatsapp_refresh_should_connect_first(wa_status_raw)
-    evolution_action = "connect" if connect_first else "restart"
+    lock_key = whatsapp_refresh_lock_key(merchant_id)
+    lock_acquired = False
+    evolution_success = False
+    wa_status_raw: Optional[str] = None
+    evolution_action = "unknown"
 
-    log.info(
-        "WhatsApp refresh merchant=%s instance=%s redis_status=%s strategy=%s",
-        sanitize_log_value(merchant_id),
-        sanitize_log_value(instance_name),
-        sanitize_log_value(wa_status_raw or "MISSING"),
-        evolution_action,
-    )
-
-    try:
-        async with httpx.AsyncClient() as client:
-            if connect_first:
-                await evolution_instance_connect(client, connect_url, headers)
-                evolution_action = "connect"
-            else:
-                evolution_action = await evolution_instance_restart(
-                    client,
-                    restart_url,
-                    connect_url,
-                    headers,
-                )
-    except httpx.HTTPStatusError as error:
-        status_code = error.response.status_code if error.response is not None else 502
-        body = error.response.text[:300] if error.response is not None else ""
-        log.error(
-            "Evolution API HTTP error during WhatsApp refresh merchant=%s status=%s body=%s",
-            sanitize_log_value(merchant_id),
-            status_code,
-            sanitize_log_value(body),
-        )
-        raise HTTPException(
-            status_code=status_code,
-            detail="Erreur de communication avec Evolution API.",
-        ) from error
-    except httpx.RequestError as error:
-        log.error(
-            "Evolution API network error during WhatsApp refresh merchant=%s: %s",
-            sanitize_log_value(merchant_id),
-            sanitize_log_value(error),
-        )
+    if redis is None:
         raise HTTPException(
             status_code=503,
-            detail="Evolution API injoignable.",
-        ) from error
-    except Exception as error:
-        log.exception(
-            "Unexpected error during WhatsApp refresh merchant=%s: %s",
-            sanitize_log_value(merchant_id),
-            sanitize_log_value(error),
+            detail="Redis indisponible pour l'opération de rafraîchissement WhatsApp.",
         )
-        raise HTTPException(
-            status_code=500,
-            detail="Erreur interne lors de la communication avec l'instance WhatsApp.",
-        ) from error
 
-    await finalize_whatsapp_refresh_redis(redis, merchant_id)
+    try:
+        lock_acquired = await redis.set(
+            lock_key,
+            "true",
+            nx=True,
+            ex=WHATSAPP_REFRESH_LOCK_TTL_SEC,
+        )
+        if not lock_acquired:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "Une opération de rafraîchissement est déjà en cours pour cette instance. "
+                    "Veuillez patienter."
+                ),
+            )
 
-    return {
-        "status": "success",
-        "message": (
-            f"WhatsApp refresh completed via {evolution_action} "
-            f"(prior_state={wa_status_raw or 'MISSING'})."
-        ),
-        "evolution_action": evolution_action,
-        "prior_whatsapp_status": wa_status_raw,
-    }
+        evo_url = os.getenv("EVOLUTION_API_URL", "http://evolution:8080").rstrip("/")
+        evo_key = os.getenv("EVOLUTION_API_KEY") or os.getenv("FIRECRAWL_API_KEY", "")
+
+        instance_name = f"smarttijara-{merchant_id}"
+        restart_url = f"{evo_url}/instance/restart/{instance_name}"
+        connect_url = f"{evo_url}/instance/connect/{instance_name}"
+        headers = {"Content-Type": "application/json"}
+        if evo_key:
+            headers["apikey"] = evo_key
+
+        wa_status_raw = await read_redis_wa_status_raw(redis, merchant_id)
+        connect_first = whatsapp_refresh_should_connect_first(wa_status_raw)
+        evolution_action = "connect" if connect_first else "restart"
+
+        log.info(
+            "WhatsApp refresh merchant=%s instance=%s redis_status=%s strategy=%s",
+            sanitize_log_value(merchant_id),
+            sanitize_log_value(instance_name),
+            sanitize_log_value(wa_status_raw or "MISSING"),
+            evolution_action,
+        )
+
+        try:
+            async with httpx.AsyncClient() as client:
+                if connect_first:
+                    await evolution_instance_connect(client, connect_url, headers)
+                    evolution_action = "connect"
+                else:
+                    evolution_action = await evolution_instance_restart(
+                        client,
+                        restart_url,
+                        connect_url,
+                        headers,
+                    )
+            evolution_success = True
+        except httpx.TimeoutException as error:
+            log.error(
+                "Evolution API timeout during WhatsApp refresh merchant=%s: %s",
+                sanitize_log_value(merchant_id),
+                sanitize_log_value(error),
+            )
+            raise HTTPException(
+                status_code=504,
+                detail="Evolution API : délai d'attente dépassé (connexion Baileys lente).",
+            ) from error
+        except httpx.HTTPStatusError as error:
+            status_code = error.response.status_code if error.response is not None else 502
+            body = error.response.text[:300] if error.response is not None else ""
+            log.error(
+                "Evolution API HTTP error during WhatsApp refresh merchant=%s status=%s body=%s",
+                sanitize_log_value(merchant_id),
+                status_code,
+                sanitize_log_value(body),
+            )
+            raise HTTPException(
+                status_code=status_code,
+                detail="Erreur de communication avec Evolution API.",
+            ) from error
+        except httpx.RequestError as error:
+            log.error(
+                "Evolution API network error during WhatsApp refresh merchant=%s: %s",
+                sanitize_log_value(merchant_id),
+                sanitize_log_value(error),
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Evolution API injoignable.",
+            ) from error
+        except HTTPException:
+            raise
+        except Exception as error:
+            log.exception(
+                "Unexpected error during WhatsApp refresh merchant=%s: %s",
+                sanitize_log_value(merchant_id),
+                sanitize_log_value(error),
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Erreur interne lors de la communication avec l'instance WhatsApp.",
+            ) from error
+
+        if evolution_success:
+            await finalize_whatsapp_refresh_redis(redis, merchant_id)
+
+        return {
+            "status": "success",
+            "message": (
+                f"WhatsApp refresh completed via {evolution_action} "
+                f"(prior_state={wa_status_raw or 'MISSING'})."
+            ),
+            "evolution_action": evolution_action,
+            "prior_whatsapp_status": wa_status_raw,
+        }
+    finally:
+        if lock_acquired:
+            try:
+                await redis.delete(lock_key)
+            except Exception as error:
+                log.warning(
+                    "Failed to release WhatsApp refresh lock merchant=%s: %s",
+                    sanitize_log_value(merchant_id),
+                    sanitize_log_value(error),
+                )
 
 # ─────────────────────────────────────────────
 # 5. HEALTH CHECK
