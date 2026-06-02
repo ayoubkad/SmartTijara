@@ -7,6 +7,7 @@ import logging
 import uuid
 import httpx
 import time
+import sys
 import redis.asyncio as aioredis
 from datetime import datetime, timezone, timedelta
 from typing import Any, List, Optional, Literal
@@ -20,6 +21,18 @@ from pydantic import BaseModel, Field
 from app.db import redis_store, vector_db, postgres_db
 from app.worker import ingestion_worker
 from app.chat_worker import chat_worker
+from app.langfuse_tracing import (
+    enter_langfuse_observation,
+    exit_langfuse_observation,
+    get_langfuse,
+    init_langfuse,
+    propagate_langfuse_attributes,
+    safe_seller_id,
+    safe_user_id,
+    shutdown_langfuse,
+    start_langfuse_observation,
+    update_langfuse_observation,
+)
 from google import genai
 from google.genai import types
 from google.genai.errors import ClientError, ServerError, APIError
@@ -46,6 +59,7 @@ class InferenceEngineError(Exception):
 def sanitize_log_value(value: Any) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")
 
+
 # Isolated Redis client for the Dashboard Overview with strict timeouts
 dashboard_redis_pool = aioredis.ConnectionPool.from_url(
     os.getenv("REDIS_URL", "redis://localhost:6379"),
@@ -67,10 +81,12 @@ gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 GEMINI_MODEL = "gemini-2.5-flash"
 GEMINI_DEFAULT_DEADLINE_SECONDS = float(os.getenv("GEMINI_DEFAULT_DEADLINE_SECONDS", "55"))
 GEMINI_SINGLE_CALL_TIMEOUT_SECONDS = float(os.getenv("GEMINI_SINGLE_CALL_TIMEOUT_SECONDS", "20"))
+DEFAULT_FALLBACK_REPLY = "سمح ليا بزاف، كاين شوية د الـضغط على الـطلبات فهاد الـدقيقة ومـا دازش الـرد ديالي. غير واحد شويا وعـاود هـضر معايا لله احفظك"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     log.info("Starting AI Service with Advanced RAG Orchestration...")
+    lf_client = init_langfuse()
     # Initialize DB connection pool
     await postgres_db.ensure_pool()
 
@@ -93,6 +109,7 @@ async def lifespan(_app: FastAPI):
     await postgres_db.close()
     await redis_store.close()
     await dashboard_redis.close()
+    shutdown_langfuse()
 
 app = FastAPI(title="SmartTijara Advanced AI Service", version="2.2.0", lifespan=lifespan)
 
@@ -144,7 +161,7 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 - **اللغة والأسلوب:** تحدث بدارجة مغربية ناصعة وطبيعية بيضاء (تجنب العبارات الروبوتية الجافة أو الكلمات العربية الفصحى الهجينة).
 - **تحديد جنس المخاطب:** يمنع منعاً باتاً استخدام صيغ الـ Slash مثل (خويا/أختي). استنتج الجنس من سياق الكلام، وإذا تعذر ذلك، تحدث بصيغة عامة، لبقة ومحايدة.
 - **حظر العبارات غير الرسمية:** يمنع منعاً باتاً استخدام عبارات الشارع غير الرسمية مثل "شوف أخويا" أو ما يماثلها. حافظ على وقار واحترافية التاجر المغربي.
-- **التفاعل مع النصوص العشوائية:** إذا أرسل الزبون حروفاً عشوائية، أو طلاسم، أو كلاماً غير مفهوم، لا تصمت. اطلب منه التوضيح بلباقة (مثال: "سمح ليا ما فهمتش مزيان قصدك، واش تقدر تعاود تشرح ليا عافاك؟").
+- **التفاعل مع النصوص العشوائية:** إذا أرسل الزبون حروفاً عشوائية، أو طلاسم، أو كلاماً غير مفهوم، لا تصمت. اطلب منه التوضيح بلباقة.
 - **بروتوكول التدخل البشري الحتمي (Takeover):** إذا طلب الزبون التحدث مع إنسان (مثال: "بغيت نهضر مع شي حد"، "عيطو ليا") أو أبدى غضباً شديداً، أجب فوراً ووجوباً بهذه الجملة النصية دون أي زيادة أو نقصان، وقم بإنهاء الرد فوراً:
   "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
 
@@ -805,6 +822,50 @@ class MockGeminiResponse:
         self.text = text
         self.candidates = candidates or [MockGeminiCandidate(candidate_content)]
 
+
+def gemini_response_output_summary(response: Any) -> dict[str, bool]:
+    summary = {"has_text": False, "has_function_call": False}
+    candidates = getattr(response, "candidates", None) or []
+    for candidate in candidates:
+        content = getattr(candidate, "content", None)
+        parts = getattr(content, "parts", None) or []
+        for part in parts:
+            if part is None:
+                continue
+            if isinstance(part, dict):
+                text = part.get("text")
+                function_call = part.get("function_call")
+            else:
+                text = getattr(part, "text", None)
+                function_call = getattr(part, "function_call", None)
+            summary["has_text"] = summary["has_text"] or bool(text)
+            summary["has_function_call"] = summary["has_function_call"] or bool(function_call)
+    return summary
+
+
+def gemini_response_text_or_none(response: Any) -> Optional[str]:
+    text_parts = []
+    candidates = getattr(response, "candidates", None) or []
+    for candidate in candidates:
+        content = getattr(candidate, "content", None)
+        parts = getattr(content, "parts", None) or []
+        for part in parts:
+            if part is None:
+                continue
+            if isinstance(part, dict):
+                text = part.get("text")
+                function_call = part.get("function_call")
+            else:
+                text = getattr(part, "text", None)
+                function_call = getattr(part, "function_call", None)
+            if function_call:
+                return None
+            if text:
+                text_parts.append(text)
+    joined_text = "\n".join(text_parts).strip()
+    return joined_text or None
+
+
 async def call_backup_llm(contents, config, deadline=None):
     """Fallback LLM caller using OpenAI-compatible or Anthropic API."""
     url = os.getenv("BACKUP_LLM_URL", "http://host.docker.internal:8081/v1/chat/completions")
@@ -965,148 +1026,229 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
     def backup_configured():
         return bool(os.getenv("BACKUP_LLM_API_KEY") or os.getenv("BACKUP_LLM_URL"))
 
-    for attempt in range(max_retries):
-        now = time.time()
-        if now >= deadline:
-            log.error(f"[Time Budget Check] Deadline reached before starting attempt {attempt+1}")
-            if backup_configured():
-                try:
-                    log.warning("Time budget exhausted for Gemini. Falling back to backup LLM...")
-                    return await call_backup_llm(contents, config, deadline)
-                except Exception as fallback_err:
-                    log.error(f"Backup LLM fallback failed after budget exhaust: {fallback_err}")
-            raise GeminiMaxQuotaExhaustedError("Deadline reached before starting Gemini attempt.")
+    langfuse = get_langfuse()
+    observation_cm = None
+    if langfuse:
+        observation_cm = start_langfuse_observation(
+            langfuse,
+            name="llm.call_with_retry",
+            metadata={
+                "provider_primary": "google-genai",
+                "provider_fallback": "backup_llm",
+                "model": GEMINI_MODEL,
+                "max_retries": max_retries,
+            },
+        )
 
-        time_left_overall = deadline - now
-        call_timeout = min(GEMINI_SINGLE_CALL_TIMEOUT_SECONDS, time_left_overall)
+    try:
+        if observation_cm:
+            enter_langfuse_observation(observation_cm)
 
-        try:
-            return await asyncio.wait_for(
-                gemini_client.aio.models.generate_content(
+        for attempt in range(max_retries):
+            now = time.time()
+            if now >= deadline:
+                log.error(f"[Time Budget Check] Deadline reached before starting attempt {attempt+1}")
+                if backup_configured():
+                    try:
+                        log.warning("Time budget exhausted for Gemini. Falling back to backup LLM...")
+                        return await call_backup_llm(contents, config, deadline)
+                    except Exception as fallback_err:
+                        log.error(f"Backup LLM fallback failed after budget exhaust: {fallback_err}")
+                raise GeminiMaxQuotaExhaustedError("Deadline reached before starting Gemini attempt.")
+
+            time_left_overall = deadline - now
+            call_timeout = min(GEMINI_SINGLE_CALL_TIMEOUT_SECONDS, time_left_overall)
+
+            attempt_cm = None
+            if langfuse:
+                attempt_cm = start_langfuse_observation(
+                    langfuse,
+                    name="gemini.generate_content",
+                    as_type="generation",
                     model=GEMINI_MODEL,
-                    contents=contents,
-                    config=config
-                ),
-                timeout=call_timeout
-            )
-        except (asyncio.TimeoutError, asyncio.CancelledError):
-            log.error(f"Gemini call timed out — Attempt {attempt+1}/{max_retries}")
-            if attempt == max_retries - 1:
-                if backup_configured():
-                    try:
-                        log.warning("Gemini timeout on final attempt. Falling back to backup LLM...")
-                        return await call_backup_llm(contents, config, deadline)
-                    except Exception as fallback_err:
-                        log.error(f"Backup LLM fallback failed after timeout: {fallback_err}")
+                    metadata={"attempt": attempt + 1, "timeout_s": call_timeout},
+                    input={"_type": "contents", "count": len(contents)},
+                )
+
+            try:
+                if attempt_cm:
+                    attempt_gen = enter_langfuse_observation(attempt_cm)
+                else:
+                    attempt_gen = None
+
+                result = await asyncio.wait_for(
+                    gemini_client.aio.models.generate_content(
+                        model=GEMINI_MODEL,
+                        contents=contents,
+                        config=config,
+                    ),
+                    timeout=call_timeout,
+                )
+                if attempt_gen:
+                    # Avoid sending full content by default; masking function will redact if enabled.
+                    update_langfuse_observation(attempt_gen, output=gemini_response_output_summary(result))
+                return result
+
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                log.error(f"Gemini call timed out — Attempt {attempt+1}/{max_retries}")
+                if attempt == max_retries - 1:
+                    if backup_configured():
+                        try:
+                            log.warning("Gemini timeout on final attempt. Falling back to backup LLM...")
+                            return await call_backup_llm(contents, config, deadline)
+                        except Exception as fallback_err:
+                            log.error(f"Backup LLM fallback failed after timeout: {fallback_err}")
+                    raise HTTPException(status_code=504, detail="AI Service Timeout")
+                if (time.time() + 1.0) < deadline:
+                    continue
                 raise HTTPException(status_code=504, detail="AI Service Timeout")
-            if (time.time() + 1.0) < deadline:
-                continue
-            raise HTTPException(status_code=504, detail="AI Service Timeout")
-        except ClientError as e:
-            if getattr(e, 'code', None) == 429:
-                if backup_configured():
-                    try:
-                        log.warning("Rate limit 429 detected. Instantly failing over to backup LLM...")
-                        return await call_backup_llm(contents, config, deadline)
-                    except Exception as fallback_err:
-                        log.error(f"Backup LLM fallback failed after 429: {fallback_err}")
-                
-                wait_time = 35
-                current_time_left = deadline - time.time()
-                if wait_time > current_time_left:
-                    log.error(f"🛑 [Short-Circuit 429] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting transaction.")
-                    raise GeminiMaxQuotaExhaustedError("Gemini quota exhausted and backoff delay exceeds maximum available lock lease window.")
-                log.warning(f"Rate limited (429), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
-                await asyncio.sleep(wait_time)
-            else:
-                if attempt == max_retries - 1:
+
+            except ClientError as e:
+                if getattr(e, "code", None) == 429:
                     if backup_configured():
                         try:
-                            log.warning(f"Gemini ClientError {getattr(e, 'code', None)} on final attempt. Falling back to backup LLM...")
+                            log.warning("Rate limit 429 detected. Instantly failing over to backup LLM...")
                             return await call_backup_llm(contents, config, deadline)
                         except Exception as fallback_err:
-                            log.error(f"Backup LLM fallback failed after ClientError: {fallback_err}")
-                raise
-        except ServerError as e:
-            if getattr(e, 'code', None) == 503:
-                if backup_configured():
-                    try:
-                        log.warning("Service unavailable 503 detected. Instantly failing over to backup LLM...")
-                        return await call_backup_llm(contents, config, deadline)
-                    except Exception as fallback_err:
-                        log.error(f"Backup LLM fallback failed after 503: {fallback_err}")
+                            log.error(f"Backup LLM fallback failed after 429: {fallback_err}")
 
-                wait_time = 2 ** attempt * 5
-                current_time_left = deadline - time.time()
-                if wait_time > current_time_left:
-                    log.error(f"🛑 [Short-Circuit 503] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s) during server congestion. Aborting.")
-                    raise GeminiServerUnavailableError("Gemini Server is experiencing temporary high demand and backoff delay exceeds execution lock deadline window.")
-                log.warning(f"Service unavailable (503), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
-                await asyncio.sleep(wait_time)
-            elif getattr(e, 'code', None) in (500, 502, 504):
-                if backup_configured():
-                    try:
-                        log.warning(f"Server error {getattr(e, 'code')} detected. Instantly failing over to backup LLM...")
-                        return await call_backup_llm(contents, config, deadline)
-                    except Exception as fallback_err:
-                        log.error(f"Backup LLM fallback failed after server error: {fallback_err}")
+                    wait_time = 35
+                    current_time_left = deadline - time.time()
+                    if wait_time > current_time_left:
+                        log.error(
+                            f"🛑 [Short-Circuit 429] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting transaction."
+                        )
+                        raise GeminiMaxQuotaExhaustedError(
+                            "Gemini quota exhausted and backoff delay exceeds maximum available lock lease window."
+                        )
+                    log.warning(
+                        f"Rate limited (429), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)"
+                    )
+                    await asyncio.sleep(wait_time)
+                else:
+                    if attempt == max_retries - 1:
+                        if backup_configured():
+                            try:
+                                log.warning(
+                                    f"Gemini ClientError {getattr(e, 'code', None)} on final attempt. Falling back to backup LLM..."
+                                )
+                                return await call_backup_llm(contents, config, deadline)
+                            except Exception as fallback_err:
+                                log.error(f"Backup LLM fallback failed after ClientError: {fallback_err}")
+                    raise
 
-                wait_time = 2 ** attempt * 3
-                current_time_left = deadline - time.time()
-                if wait_time > current_time_left:
-                    log.error(f"🛑 [Short-Circuit {getattr(e, 'code')}] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting.")
-                    raise GeminiServerUnavailableError("Gemini Server error and backoff delay exceeds execution lock deadline window.")
-                log.warning(f"Server error ({getattr(e, 'code')}), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
-                await asyncio.sleep(wait_time)
-            else:
-                if attempt == max_retries - 1:
+            except ServerError as e:
+                if getattr(e, "code", None) == 503:
                     if backup_configured():
                         try:
-                            log.warning(f"Gemini ServerError {getattr(e, 'code', None)} on final attempt. Falling back to backup LLM...")
+                            log.warning("Service unavailable 503 detected. Instantly failing over to backup LLM...")
                             return await call_backup_llm(contents, config, deadline)
                         except Exception as fallback_err:
-                            log.error(f"Backup LLM fallback failed after ServerError: {fallback_err}")
-                raise
-        except Exception as e:
-            err_msg = sanitize_log_value(e)
-            is_google_api_err = isinstance(e, APIError) or "GoogleAPIError" in err_msg or "google" in err_msg.lower()
-            if is_google_api_err and backup_configured():
-                try:
-                    log.warning(f"Google API Error detected ({err_msg[:30]}). Instantly failing over to backup LLM...")
-                    return await call_backup_llm(contents, config, deadline)
-                except Exception as fallback_err:
-                    log.error(f"Backup LLM fallback failed after APIError: {fallback_err}")
+                            log.error(f"Backup LLM fallback failed after 503: {fallback_err}")
 
-            current_time_left = deadline - time.time()
-            wait_time = 0
-            if "429" in err_msg:
-                wait_time = 35
-            elif "503" in err_msg:
-                wait_time = 2 ** attempt * 5
-            elif any(code in err_msg for code in ("500", "502", "504")):
-                wait_time = 2 ** attempt * 3
+                    wait_time = 2**attempt * 5
+                    current_time_left = deadline - time.time()
+                    if wait_time > current_time_left:
+                        log.error(
+                            f"🛑 [Short-Circuit 503] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s) during server congestion. Aborting."
+                        )
+                        raise GeminiServerUnavailableError(
+                            "Gemini Server is experiencing temporary high demand and backoff delay exceeds execution lock deadline window."
+                        )
+                    log.warning(
+                        f"Service unavailable (503), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)"
+                    )
+                    await asyncio.sleep(wait_time)
+                elif getattr(e, "code", None) in (500, 502, 504):
+                    if backup_configured():
+                        try:
+                            log.warning(f"Server error {getattr(e, 'code')} detected. Instantly failing over to backup LLM...")
+                            return await call_backup_llm(contents, config, deadline)
+                        except Exception as fallback_err:
+                            log.error(f"Backup LLM fallback failed after server error: {fallback_err}")
 
-            if wait_time > 0 and attempt < max_retries - 1:
-                if wait_time > current_time_left:
-                    if wait_time == 35:
-                        log.error(f"🛑 [Short-Circuit] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting transaction.")
-                        raise GeminiMaxQuotaExhaustedError("Gemini quota exhausted and backoff delay exceeds maximum available lock lease window.")
-                    else:
-                        log.error(f"🛑 [Short-Circuit 503] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s) during server congestion. Aborting.")
-                        raise GeminiServerUnavailableError("Gemini Server is experiencing temporary high demand and backoff delay exceeds execution lock deadline window.")
-                
-                log.warning(f"Retriable error ({err_msg[:30]}), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)")
-                await asyncio.sleep(wait_time)
-            else:
-                if attempt == max_retries - 1 and backup_configured():
+                    wait_time = 2**attempt * 3
+                    current_time_left = deadline - time.time()
+                    if wait_time > current_time_left:
+                        log.error(
+                            f"🛑 [Short-Circuit {getattr(e, 'code')}] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting."
+                        )
+                        raise GeminiServerUnavailableError(
+                            "Gemini Server error and backoff delay exceeds execution lock deadline window."
+                        )
+                    log.warning(
+                        f"Server error ({getattr(e, 'code')}), retrying in {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)"
+                    )
+                    await asyncio.sleep(wait_time)
+                else:
+                    if attempt == max_retries - 1:
+                        if backup_configured():
+                            try:
+                                log.warning(
+                                    f"Gemini ServerError {getattr(e, 'code', None)} on final attempt. Falling back to backup LLM..."
+                                )
+                                return await call_backup_llm(contents, config, deadline)
+                            except Exception as fallback_err:
+                                log.error(f"Backup LLM fallback failed after ServerError: {fallback_err}")
+                    raise
+
+            except Exception as e:
+                err_msg = sanitize_log_value(e)
+                is_google_api_err = isinstance(e, APIError) or "GoogleAPIError" in err_msg or "google" in err_msg.lower()
+                if is_google_api_err and backup_configured():
                     try:
-                        log.warning("Exception on final attempt. Falling back to backup LLM...")
+                        log.warning(f"Google API Error detected ({err_msg[:30]}). Instantly failing over to backup LLM...")
                         return await call_backup_llm(contents, config, deadline)
                     except Exception as fallback_err:
-                        log.error(f"Backup LLM fallback failed after exception: {fallback_err}")
-                raise
+                        log.error(f"Backup LLM fallback failed after APIError: {fallback_err}")
 
-    raise HTTPException(status_code=503, detail="AI Service Unavailable")
+                current_time_left = deadline - time.time()
+                wait_time = 0
+                if "429" in err_msg:
+                    wait_time = 35
+                elif "503" in err_msg:
+                    wait_time = 2**attempt * 5
+                elif any(code in err_msg for code in ("500", "502", "504")):
+                    wait_time = 2**attempt * 3
+
+                if wait_time > 0 and attempt < max_retries - 1:
+                    if wait_time > current_time_left:
+                        if wait_time == 35:
+                            log.error(
+                                f"🛑 [Short-Circuit] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s). Aborting transaction."
+                            )
+                            raise GeminiMaxQuotaExhaustedError(
+                                "Gemini quota exhausted and backoff delay exceeds maximum available lock lease window."
+                            )
+                        else:
+                            log.error(
+                                f"🛑 [Short-Circuit 503] Backoff sleep ({wait_time}s) exceeds remaining lock time budget ({current_time_left:.2f}s) during server congestion. Aborting."
+                            )
+                            raise GeminiServerUnavailableError(
+                                "Gemini Server is experiencing temporary high demand and backoff delay exceeds execution lock deadline window."
+                            )
+
+                    log.warning(
+                        f"Retriable error ({err_msg[:30]}), waiting {wait_time}s... (Attempt {attempt+1}/{max_retries}, Budget Left: {current_time_left:.2f}s)"
+                    )
+                    await asyncio.sleep(wait_time)
+                else:
+                    if attempt == max_retries - 1 and backup_configured():
+                        try:
+                            log.warning("Exception on final attempt. Falling back to backup LLM...")
+                            return await call_backup_llm(contents, config, deadline)
+                        except Exception as fallback_err:
+                            log.error(f"Backup LLM fallback failed after exception: {fallback_err}")
+                    raise
+
+            finally:
+                if attempt_cm:
+                    exit_langfuse_observation(attempt_cm)
+
+        raise HTTPException(status_code=503, detail="AI Service Unavailable")
+    finally:
+        if observation_cm:
+            exit_langfuse_observation(observation_cm)
 
 # ─────────────────────────────────────────────
 # 4. ADVANCED AI ENDPOINTS
@@ -1297,14 +1439,29 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     log.info("Chat request for seller=%s, user=%s",
              sanitize_log_value(req.seller_id), sanitize_log_value(req.user_id))
 
+    langfuse = get_langfuse()
+    root_cm = None
+    if langfuse:
+        root_cm = start_langfuse_observation(langfuse, name="api.chat")
+
+    exc: Optional[BaseException] = None
     try:
+        if root_cm:
+            enter_langfuse_observation(root_cm)
+            propagate_langfuse_attributes(
+                langfuse,
+                session_id=session_key,
+                user_id=safe_user_id(req.user_id),
+                tags=[req.seller_id, "production"],
+                trace_name="api.chat",
+            )
+
         # 1. [REDIS]: Retrieve chat history
         log.info("Fetching history from Redis...")
         history = await redis_store.get_history(session_key)
 
-        # Optimize tokens: Keep only the last 6 messages (3 interactions) for context
-        if len(history) > 6:
-            history = history[-6:]
+        if len(history) > 20:
+            history = history[-20:]
 
         # Current user message — multimodal if media is present
         if req.image_base64:
@@ -1521,28 +1678,77 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 log.info("Gemini final reply call successful.")
         # 5. Extract final reply
         try:
-            final_reply = response.text
+            final_reply = gemini_response_text_or_none(response)
             if not final_reply:
-                final_reply = "سمح ليا، ماقدرتش نفهم الطلب ديالك دابا."
+                final_reply = DEFAULT_FALLBACK_REPLY
         except Exception:
-            final_reply = "سمح ليا، ماقدرتش نفهم الطلب ديالك دابا."
+            final_reply = DEFAULT_FALLBACK_REPLY
 
         final_reply = final_reply.strip().strip('"').strip("'")
 
         # Removed premature Redis append for 'model' to enforce Two-Phase Commit / At-Least-Once Delivery.
         # The AI response will only be committed to history by the Spring Boot gateway after successful WhatsApp delivery.
-
+        if "غادي نحولك لواحد من فريقنا" in final_reply:
+            log.info(f"🚨 Textual handoff detected for merchant={req.seller_id} user={req.user_id}. Escalating state.")
+            try:
+                await alert_human_intervention(req.seller_id, req.user_id, "TAKEOVER",
+                                               "AI agent requested manual takeover textually.")
+            except Exception as sync_err:
+                log.error(f"Failed to post-escalate via alert_human_intervention: {sync_err}")
+        # ──────────────────────────────────────────────────────────────────
         return {
             "agent_reply": final_reply,
             "session_key": session_key
         }
 
     except Exception as e:
+        exc = e
         corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
         error_message = str(e)
         log.exception("Advanced RAG Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(error_message))
         await alert_human_intervention(req.seller_id, req.user_id, corr_id, error_message)
         raise InferenceEngineError(str(e), corr_id)
+    finally:
+        if root_cm:
+            exit_langfuse_observation(root_cm, exc)
+
+
+async def _langfuse_span_for_batch(
+    *,
+    name: str,
+    session_id: str,
+    seller_id: str,
+    user_id: str,
+    message_count: int,
+    trace_seed: str,
+):
+    langfuse = get_langfuse()
+    if not langfuse:
+        return None
+
+    try:
+        # 🚨 Injection sécurisée v4 via propagate_attributes pour lier le contexte OpenTelemetry
+        propagate_langfuse_attributes(
+            langfuse,
+            session_id=session_id,
+            user_id=safe_user_id(user_id),
+            tags=[seller_id, "production"],
+            trace_name=name,
+        )
+    except Exception:
+        pass
+
+    # Utilisation de la seule méthode valide du client low-level
+    return start_langfuse_observation(
+        langfuse,
+        name=name,
+        metadata={
+            "seller": safe_seller_id(seller_id),
+            "endpoint": "batch",
+            "message_count": message_count,
+        },
+        input={"message_count": message_count},
+    )
 
 async def chat_with_agent_batch(
     messages: list[BufferedMessage],
@@ -1556,7 +1762,21 @@ async def chat_with_agent_batch(
     log.info("Chat batch request for seller=%s, user=%s, size=%d",
              sanitize_log_value(seller_id), sanitize_log_value(user_id), len(messages))
 
+    langfuse = get_langfuse()
+    root_cm = await _langfuse_span_for_batch(
+        name="worker.chat_batch",
+        session_id=session_key,
+        seller_id=seller_id,
+        user_id=user_id,
+        message_count=len(messages),
+        trace_seed=f"{session_key}:{uuid.uuid4().hex}",
+    )
+
+    exc: Optional[BaseException] = None
     try:
+        if root_cm:
+            enter_langfuse_observation(root_cm)
+
         # 1. Retrieve recent history. Spring Boot owns the shared conversation
         # history key used by the dashboard; writing batch messages here would
         # duplicate the initial customer bubbles with synthetic AI-memory IDs.
@@ -1572,8 +1792,8 @@ async def chat_with_agent_batch(
         else:
             history_without_new = history
 
-        if len(history_without_new) > 6:
-            history_without_new = history_without_new[-6:]
+        if len(history_without_new) > 20:
+            history_without_new = history_without_new[-20:]
 
         # 2. Build a SINGLE multimodal types.Content with all text parts and media bytes.
         parts = [
@@ -1763,28 +1983,39 @@ async def chat_with_agent_batch(
 
         # 5. Extract and store final reply
         try:
-            final_reply = response.text
+            final_reply = gemini_response_text_or_none(response)
             if not final_reply:
-                final_reply = "سمح ليا، ماقدرتش نفهم الطلب ديالك دابا."
+                final_reply = DEFAULT_FALLBACK_REPLY
         except Exception:
-            final_reply = "سمح ليا، ماقدرتش نفهم الطلب ديالك دابا."
+            final_reply = DEFAULT_FALLBACK_REPLY
 
         final_reply = final_reply.strip().strip('"').strip("'")
 
         # Removed premature Redis append for 'model' to enforce Two-Phase Commit / At-Least-Once Delivery.
         # The AI response will only be committed to history by the Spring Boot gateway after successful WhatsApp delivery.
-
+        if "غادي نحولك لواحد من فريقنا" in final_reply:
+            log.info(f"🚨 Textual batch handoff detected for merchant={seller_id} user={user_id}. Escalating state.")
+            try:
+                await alert_human_intervention(seller_id, user_id, "TAKEOVER",
+                                               "AI agent requested manual takeover textually inside batch.")
+            except Exception as sync_err:
+                log.error(f"Failed to post-escalate batch via alert_human_intervention: {sync_err}")
+        # ──────────────────────────────────────────────────────────────────
         return {
             "agent_reply": final_reply,
             "session_key": session_key
         }
 
     except Exception as e:
+        exc = e
         corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
         error_message = str(e)
         log.exception("Advanced RAG Batch Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(error_message))
         await alert_human_intervention(seller_id, user_id, corr_id, error_message)
         raise InferenceEngineError(str(e), corr_id)
+    finally:
+        if root_cm:
+            exit_langfuse_observation(root_cm, exc)
 
 @app.get("/api/v1/dashboard/overview", response_model=DashboardOverviewResponse)
 async def get_dashboard_overview(

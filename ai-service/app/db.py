@@ -92,13 +92,11 @@ class RedisStore:
 
     async def get_history(self, session_key: str) -> List[types.Content]:
         try:
-            raw = await self.client.lrange(f"session:{session_key}", 0, 19)
+            raw = await self.client.lrange(f"session:{session_key}", -20, -1)
             history = []
             for entry in raw:
                 data = json.loads(entry)
                 raw_role = data.get("role", "")
-                if raw_role in {"user", "assistant"}:
-                    continue
                 role_map = {"CUSTOMER": "user", "HUMAN": "user", "USER": "user", "AI": "model", "MERCHANT": "user", "assistant": "model"}
                 role = role_map.get(raw_role, "user")
                 history.append(types.Content(
@@ -118,7 +116,7 @@ class RedisStore:
                     "id": str(uuid.uuid4()),
                     "role": role,
                     "content": content,
-                    "createdAt": datetime.utcnow().isoformat() + "Z"
+                    "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 }
                 pipe.rpush(redis_key, json.dumps(entry))
                 pipe.expire(redis_key, 86400)

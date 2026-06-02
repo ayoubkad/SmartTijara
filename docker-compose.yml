@@ -103,6 +103,12 @@ services:
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
+      LANGFUSE_BASE_URL: "http://langfuse-server:3000"
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_FLUSH_AT: ${LANGFUSE_FLUSH_AT:-32}
+      LANGFUSE_FLUSH_INTERVAL: ${LANGFUSE_FLUSH_INTERVAL:-1.0}
+      LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-false}
     ports:
       - "127.0.0.1:8001:8001"
     networks:
@@ -403,7 +409,136 @@ services:
           cpus: ${FIRECRAWL_NUQ_WORKER_CPUS:-1.50}
           memory: ${FIRECRAWL_NUQ_WORKER_MEMORY:-1024M}
           pids: 512
+  langfuse-postgres:
+    image: postgres:15-alpine
+    container_name: smarttijara_langfuse_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse_admin
+      POSTGRES_PASSWORD: LangfuseSecurePassword2026_CHANGE_ME
+      POSTGRES_DB: langfuse_telemetry
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    networks:
+      - smarttijara_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse_admin -d langfuse_telemetry"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    container_name: smarttijara_langfuse_ch
+    restart: unless-stopped
+    environment:
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=ClickHouseSecurePass2026
+      - CLICKHOUSE_DB=default
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+    networks:
+      - smarttijara_network
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--user", "default", "--password", "ClickHouseSecurePass2026", "--query", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  langfuse-minio:
+    image: minio/minio:latest
+    container_name: smarttijara_langfuse_s3
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minio_admin_user
+      MINIO_ROOT_PASSWORD: MinioSecurePassword2026
+    volumes:
+      - langfuse_minio_data:/data
+    networks:
+      - smarttijara_network
+
+  # 🟢 صمام أمان: كونتـينر تّـلقائي كايـصاوب الـ Bucket "langfuse" لداخل د الـ MinIO عند الـ Startup ويـخرج
+  langfuse-minio-init:
+    image: minio/mc:latest
+    container_name: smarttijara_langfuse_s3_init
+    depends_on:
+      - langfuse-minio
+    networks:
+      - smarttijara_network
+    entrypoint: >
+      /bin/sh -c "
+      until (/usr/bin/mc alias set local_minio http://langfuse-minio:9000 minio_admin_user MinioSecurePassword2026) do echo 'Waiting for MinIO...' && sleep 1; done;
+      /usr/bin/mc mb local_minio/langfuse || true;
+      exit 0;
+      "
+
+  # 🟢 4. خادم الـ Langfuse الـرئيسي (مصلّح بـالـمتغيّرات الـمخصصة د الـ v3)
+  langfuse-server:
+    image: langfuse/langfuse:3
+    container_name: smarttijara_langfuse_web
+    restart: unless-stopped
+    ports:
+      - "3030:3000"
+    environment:
+      - NODE_ENV=production
+      - NEXTAUTH_URL=http://localhost:3030
+      - NEXTAUTH_SECRET=6b7c2ee475ae4654a2c95c72ff9eab1b
+      - SALT=f8422ee5dca44921a796db1835b92318
+      - ENCRYPTION_KEY=6618ced139a0b85ef8875ab6a70dafc3961af6e18ef3be244e6b77fd5c752f93
+      - TELEMETRY_ENABLED=false
+      - DATABASE_URL=postgresql://langfuse_admin:LangfuseSecurePassword2026_CHANGE_ME@langfuse-postgres:5432/langfuse_telemetry
+      - CLICKHOUSE_CLUSTER_ENABLED=false
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=ClickHouseSecurePass2026
+      - CLICKHOUSE_MIGRATION_URL=clickhouse://default:ClickHouseSecurePass2026@clickhouse:9000/default
+      - REDIS_CONNECTION_STRING=redis://:SecretRedis_2026@redis:6379/2
+
+      # 🚨 الـتّـقاد الـجديد والـمبلـيند د الـ S3 المخصصة لـ Langfuse v3
+      - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
+      - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://langfuse-minio:9000
+      - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1
+      - LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID=minio_admin_user
+      - LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=MinioSecurePassword2026
+      - LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE=true
+    networks:
+      - smarttijara_network
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      langfuse-minio-init:
+        condition: service_completed_successfully # مـا يـقْـلّـع الـ سّيرفر تال يـصاوب الـ كونتـينر الـ Bucket بـنـجاح!
+
+  # 🟢 5. الـ معالج الـموزّع د الـ الـ Worker (مصلّح تّـاهو بـنفس الـتّقاد)
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    container_name: smarttijara_langfuse_worker
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://langfuse_admin:LangfuseSecurePassword2026_CHANGE_ME@langfuse-postgres:5432/langfuse_telemetry
+      - CLICKHOUSE_CLUSTER_ENABLED=false
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=ClickHouseSecurePass2026
+      - REDIS_CONNECTION_STRING=redis://:SecretRedis_2026@redis:6379/2
+      - ENCRYPTION_KEY=6618ced139a0b85ef8875ab6a70dafc3961af6e18ef3be244e6b77fd5c752f93
+
+      # 🚨 نفس صمام الأمان للـ Worker
+      - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
+      - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://langfuse-minio:9000
+      - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1
+      - LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID=minio_admin_user
+      - LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=MinioSecurePassword2026
+      - LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE=true
+    networks:
+      - smarttijara_network
+    depends_on:
+      - langfuse-server
   firecrawl-playwright:
     image: ghcr.io/firecrawl/playwright-service:${FIRECRAWL_PLAYWRIGHT_IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -537,6 +672,9 @@ volumes:
   firecrawl_redis_data:
   firecrawl_rabbitmq_data:
   firecrawl_nuq_postgres_data:
+  langfuse_postgres_data:
+  langfuse_clickhouse_data:
+  langfuse_minio_data:
 
 networks:
   smarttijara_network:

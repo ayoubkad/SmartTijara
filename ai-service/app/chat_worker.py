@@ -710,7 +710,6 @@ class ChatWorker:
             if not agent_reply:
                 raise Exception("Empty reply from AI service")
 
-            # 🟢 ─── التعديل الحاسم: اعتراض رد الوكيل للـ Human Handoff اللفظي ───
             TAKEOVER_PHRASE = "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
             if TAKEOVER_PHRASE in agent_reply:
                 log.info(f"🚨 AI Agent triggered textual human handoff for user={sender_phone}. Overriding status to REQUIRES_ATTENTION.")

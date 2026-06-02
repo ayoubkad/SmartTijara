@@ -3,10 +3,17 @@ import json
 import logging
 import os
 import traceback
-from typing import List, Dict, Any, Tuple
+import random
+from typing import List, Dict, Any, Tuple, Optional
 
 import redis.asyncio as aioredis
 from app.db import encode_passages_batch, vector_db
+from app.langfuse_tracing import (
+    enter_langfuse_observation,
+    exit_langfuse_observation,
+    get_langfuse,
+    start_langfuse_observation,
+)
 
 log = logging.getLogger(__name__)
 
@@ -98,84 +105,143 @@ class IngestionWorker:
         items_to_upsert = []
         msg_ids = []
         msg_data_map = {}
-        
-        log.info(f"Received {len(messages)} messages from stream.")
 
-        for msg_id, data in messages:
-            try:
-                seller_id = data.get("sellerId")
-                product_id = data.get("productId")
-                content = data.get("content", "")
-                
-                if not seller_id or not product_id:
-                    log.warning(f"Invalid message format msg_id={msg_id}, skipping.")
-                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                    continue
+        langfuse = get_langfuse()
+        batch_cm = None
+        if langfuse:
+            batch_cm = start_langfuse_observation(
+                langfuse,
+                as_type="span",
+                name="ingestion.process_batch",
+                metadata={
+                    "stream": STREAM_KEY,
+                    "consumer": CONSUMER_NAME,
+                    "group": GROUP_NAME,
+                    "batch_size": len(messages),
+                },
+                input={"message_count": len(messages)},
+            )
 
-                items_to_upsert.append((seller_id, product_id, content, {}))
-                msg_ids.append(msg_id)
-                msg_data_map[msg_id] = data
-
-            except Exception as e:
-                log.error(f"Early parse error for {msg_id}: {e}")
-                await self._handle_failure(msg_id, data, str(e))
-
-        if not items_to_upsert:
-            return
-
+        exc: Optional[BaseException] = None
         try:
-            contents = [c for _, _, c, _ in items_to_upsert]
-            embeddings = await encode_passages_batch(contents)
+            if batch_cm:
+                enter_langfuse_observation(batch_cm)
+
+            log.info(f"Received {len(messages)} messages from stream.")
+
+            for msg_id, data in messages:
+                try:
+                    seller_id = data.get("sellerId")
+                    product_id = data.get("productId")
+                    content = data.get("content", "")
+
+                    if not seller_id or not product_id:
+                        log.warning(f"Invalid message format msg_id={msg_id}, skipping.")
+                        await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                        continue
+
+                    items_to_upsert.append((seller_id, product_id, content, {}))
+                    msg_ids.append(msg_id)
+                    msg_data_map[msg_id] = data
+
+                except Exception as e:
+                    log.error(f"Early parse error for {msg_id}: {e}")
+                    await self._handle_failure(msg_id, data, str(e))
+
+            if not items_to_upsert:
+                return
+
+            try:
+                contents = [c for _, _, c, _ in items_to_upsert]
+                embed_cm = None
+                if langfuse:
+                    embed_cm = start_langfuse_observation(
+                        langfuse,
+                        as_type="span",
+                        name="ingestion.embed_batch",
+                        metadata={"count": len(contents)},
+                        input={"count": len(contents)},
+                    )
+                if embed_cm:
+                    enter_langfuse_observation(embed_cm)
+                try:
+                    embeddings = await encode_passages_batch(contents)
+                finally:
+                    if embed_cm:
+                        exit_langfuse_observation(embed_cm)
+            except Exception as e:
+                log.error(f"Batch embedding computation failed: {e}. Falling back to individual processing.")
+                embeddings = None  # Signal fallback to compute individually
+
+            if embeddings:
+
+                async def _persist_and_ack_batch():
+                    await vector_db.upsert_products_batch(items_to_upsert, embeddings=embeddings)
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, *msg_ids)
+
+                try:
+                    # 🚀 ATTEMPT 1: BATCH (Fast Path)
+                    log.debug("Attempting batch upsert for %d products", len(items_to_upsert))
+                    upsert_cm = None
+                    if langfuse:
+                        upsert_cm = start_langfuse_observation(
+                            langfuse,
+                            as_type="span",
+                            name="ingestion.upsert_batch",
+                            metadata={"count": len(items_to_upsert)},
+                            input={"count": len(items_to_upsert)},
+                        )
+                    if upsert_cm:
+                        enter_langfuse_observation(upsert_cm)
+                    try:
+                        await asyncio.shield(_persist_and_ack_batch())
+                    finally:
+                        if upsert_cm:
+                            exit_langfuse_observation(upsert_cm)
+
+                    log.info(f"Successfully processed and ACKed batch of {len(msg_ids)}.")
+                    self.consecutive_batch_failures = 0
+                    return  # Exit batch processing successfully
+
+                except Exception as batch_error:
+                    # 🛡️ ATTEMPT 2: INDIVIDUAL (Safe Path / Fallback)
+                    log.warning("Batch processing failed. Falling back to individual processing: %s", batch_error)
+
+            # Execute Individual Fallback (if batch failed OR embeddings failed)
+            success_count = 0
+            for i, (seller_id, product_id, content, metadata) in enumerate(items_to_upsert):
+                msg_id = msg_ids[i]
+                data = msg_data_map[msg_id]
+                # Use precomputed embedding if available, otherwise vector_db.upsert_product will compute it
+                embedding = embeddings[i] if embeddings else None
+
+                async def _persist_and_ack_single():
+                    await vector_db.upsert_product(seller_id, product_id, content, metadata, embedding=embedding)
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+
+                try:
+                    await asyncio.shield(_persist_and_ack_single())
+                    log.debug("Successfully processed product_id=%s (individual fallback)", product_id)
+                    success_count += 1
+                except Exception as individual_error:
+                    log.error(
+                        "Individual processing failed for product_id=%s: %s",
+                        product_id,
+                        individual_error,
+                    )
+                    await self._handle_failure(msg_id, data, str(individual_error))
+
+            if success_count == 0 and len(items_to_upsert) > 0:
+                log.error("Complete failure in individual fallback processing")
+
+            self.consecutive_batch_failures = 0
+
         except Exception as e:
-            log.error(f"Batch embedding computation failed: {e}. Falling back to individual processing.")
-            embeddings = None  # Signal fallback to compute individually
-
-        if embeddings:
-            async def _persist_and_ack_batch():
-                await vector_db.upsert_products_batch(items_to_upsert, embeddings=embeddings)
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, *msg_ids)
-                
-            try:
-                # 🚀 ATTEMPT 1: BATCH (Fast Path)
-                log.debug("Attempting batch upsert for %d products", len(items_to_upsert))
-                await asyncio.shield(_persist_and_ack_batch())
-                
-                log.info(f"Successfully processed and ACKed batch of {len(msg_ids)}.")
-                self.consecutive_batch_failures = 0
-                return # Exit batch processing successfully
-
-            except Exception as batch_error:
-                # 🛡️ ATTEMPT 2: INDIVIDUAL (Safe Path / Fallback)
-                # If the batch fails (e.g. one poison message), we process one by one
-                # to ensure healthy products are persisted and ACKed.
-                log.warning("Batch processing failed. Falling back to individual processing: %s", batch_error)
-
-        # Execute Individual Fallback (if batch failed OR embeddings failed)
-        success_count = 0
-        for i, (seller_id, product_id, content, metadata) in enumerate(items_to_upsert):
-            msg_id = msg_ids[i]
-            data = msg_data_map[msg_id]
-            # Use precomputed embedding if available, otherwise vector_db.upsert_product will compute it
-            embedding = embeddings[i] if embeddings else None
-            
-            async def _persist_and_ack_single():
-                await vector_db.upsert_product(seller_id, product_id, content, metadata, embedding=embedding)
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-                
-            try:
-                await asyncio.shield(_persist_and_ack_single())
-                log.debug("Successfully processed product_id=%s (individual fallback)", product_id)
-                success_count += 1
-            except Exception as individual_error:
-                log.error("Individual processing failed for product_id=%s: %s", product_id, individual_error)
-                await self._handle_failure(msg_id, data, str(individual_error))
-        
-        if success_count == 0 and len(items_to_upsert) > 0:
-            log.error("Complete failure in individual fallback processing")
-            # Don't raise here, otherwise the loop catches it and increments consecutive_batch_failures
-            # The individual messages have already been passed to _handle_failure which handles retries and DLQ
-            
-        self.consecutive_batch_failures = 0
+            exc = e
+            raise
+        finally:
+            if batch_cm:
+                exit_langfuse_observation(batch_cm, exc)
 
     async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
         """
@@ -206,6 +272,11 @@ class IngestionWorker:
                 new_payload = {**data, "retries": str(retries + 1)}
                 
                 async def _requeue_and_ack():
+                    base_delay = min(6.0, 1.5 ** retries)
+                    jitter = random.uniform(0.1, 0.5)
+                    total_delay = base_delay + jitter
+                    log.debug(f"Applying backoff of {total_delay:.2f}s before requeuing product_id={product_id}")
+                    await asyncio.sleep(total_delay)
                     # Add new message, then ACK old
                     await self.redis.xadd(STREAM_KEY, new_payload, maxlen=100000, approximate=True)
                     await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
