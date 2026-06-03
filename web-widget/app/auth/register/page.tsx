@@ -37,6 +37,7 @@ export default function RegisterPage() {
 
   const pollingIntervalRef = useRef<number | null>(null);
   const isMountedRef = useRef<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const [formData, setFormData] = useState<RegisterRequest>({
     name: '',
@@ -49,10 +50,23 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [successData, setSuccessData] = useState<RegisterResponse | null>(null);
 
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearRedirectTimer = useCallback(() => {
+    if (redirectTimerRef.current !== null) {
+      clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
+  }, []);
+
   const clearPolling = useCallback(() => {
     if (pollingIntervalRef.current !== null) {
       window.clearInterval(pollingIntervalRef.current);
       pollingIntervalRef.current = null;
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
   }, []);
 
@@ -73,11 +87,20 @@ export default function RegisterPage() {
 
   const fetchOnboardingStatus = useCallback(
     async (sellerId: string) => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       try {
-        const response = await api.get<WhatsAppOnboardingResponse>(`/api/whatsapp/onboarding/${sellerId}`);
+        const response = await api.get<WhatsAppOnboardingResponse>(
+          `/api/whatsapp/onboarding/${sellerId}`,
+          { signal: controller.signal }
+        );
         const onboarding = response.data;
 
-        if (!isMountedRef.current) {
+        if (!isMountedRef.current || controller.signal.aborted) {
           return;
         }
 
@@ -87,7 +110,7 @@ export default function RegisterPage() {
           clearPolling();
         }
       } catch (err) {
-        if (!isMountedRef.current) {
+        if (!isMountedRef.current || controller.signal.aborted) {
           return;
         }
         const axiosError = err as AxiosError<ProblemDetail>;
@@ -168,12 +191,6 @@ export default function RegisterPage() {
     [isFormValid, normalizedFormData, router]
   );
 
-  const handleContinueToDashboard = useCallback(() => {
-    if (successData?.whatsappProvisioningStatus === 'READY') {
-      router.push('/dashboard/products');
-    }
-  }, [router, successData?.whatsappProvisioningStatus]);
-
   const handleRetryOnboarding = useCallback(async () => {
     const sellerId = authStorage.getSellerId() ?? successData?.sellerId;
 
@@ -228,8 +245,9 @@ export default function RegisterPage() {
     return () => {
       isMountedRef.current = false;
       clearPolling();
+      clearRedirectTimer();
     };
-  }, [clearPolling]);
+  }, [clearPolling, clearRedirectTimer]);
 
   useEffect(() => {
     const reason = new URLSearchParams(window.location.search).get('reason');
@@ -277,13 +295,21 @@ export default function RegisterPage() {
   ]);
 
   useEffect(() => {
-    if (successData?.whatsappProvisioningStatus !== 'READY') {
-      return;
+    if (successData?.whatsappProvisioningStatus === 'READY') {
+      router.prefetch('/dashboard/products'); // Prefetch in background for Zero-Lag UX
+      clearPolling();
+      clearRedirectTimer(); // Clear any existing timer to avoid duplicate triggers
+      redirectTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) {
+          router.push('/dashboard/products');
+        }
+      }, 1500); // 1.5 seconds delay for UX
     }
 
-    clearPolling();
-    router.push('/dashboard/products');
-  }, [clearPolling, router, successData?.whatsappProvisioningStatus]);
+    return () => {
+      clearRedirectTimer();
+    };
+  }, [clearPolling, clearRedirectTimer, router, successData?.whatsappProvisioningStatus]);
 
   if (successData) {
     const canContinue = successData.whatsappProvisioningStatus === 'READY';
@@ -371,16 +397,21 @@ export default function RegisterPage() {
             </div>
           )}
 
-          <div className="pt-6">
-            <button
-              onClick={handleContinueToDashboard}
-              disabled={!canContinue}
-              className="btn-brand flex w-full items-center justify-center py-4 text-lg disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Continue to Dashboard
-              <ArrowRight className="ml-2 h-5 w-5 group-hover:translate-x-1 transition-transform" />
-            </button>
-          </div>
+          {canContinue && (
+            <div className="pt-6 animate-fade-in-up">
+              <div className="relative overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/50 p-6 text-center backdrop-blur-sm">
+                <div className="absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/40 to-transparent" />
+                <div className="relative flex flex-col items-center gap-3">
+                  <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
+                  <p className="text-sm font-semibold text-emerald-800">
+                    Connexion réussie ! Préparation de votre tableau de bord...
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+
         </div>
       </div>
     );

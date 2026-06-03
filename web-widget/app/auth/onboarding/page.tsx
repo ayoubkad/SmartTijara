@@ -247,6 +247,9 @@ export default function WhatsAppOnboardingPage() {
   // ── Auto-redirect when READY ────────────────
   useEffect(() => {
     if (status === 'READY') {
+      router.prefetch('/dashboard/products'); // Prefetch in background for Zero-Lag UX
+      clearPolling();
+      clearRedirectTimer(); // Clear any existing timer to avoid duplicate triggers
       redirectTimerRef.current = setTimeout(() => {
         if (isMountedRef.current) {
           router.push('/dashboard/products');
@@ -257,7 +260,7 @@ export default function WhatsAppOnboardingPage() {
     return () => {
       clearRedirectTimer();
     };
-  }, [status, router, clearRedirectTimer]);
+  }, [status, router, clearRedirectTimer, clearPolling]);
 
   // ── Visibility-Aware Polling ────────────────
   useEffect(() => {
@@ -285,7 +288,7 @@ export default function WhatsAppOnboardingPage() {
     return () => {
       isMountedRef.current = false;
       clearPolling();
-      clearRedirectTimer();
+      clearRedirectTimer(); // 👈 صمام أمان مبليند 
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [clearPolling, clearRedirectTimer, fetchOnboardingStatus]);
@@ -412,10 +415,20 @@ export default function WhatsAppOnboardingPage() {
             )}
 
             {isReady && (
-              <Link href="/dashboard/products" className="btn-brand flex w-full items-center justify-center gap-2 py-4 text-lg">
-                Go to Dashboard <ArrowRight className="h-5 w-5" />
-              </Link>
+              <div className="pt-2 animate-fade-in-up">
+                <div className="relative overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/50 p-6 text-center backdrop-blur-sm">
+                  <div className="absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/40 to-transparent" />
+                  <div className="relative flex flex-col items-center gap-3">
+                    <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
+                    <p className="text-sm font-semibold text-emerald-800">
+                      Connexion réussie ! Préparation de votre tableau de bord...
+                    </p>
+                  </div>
+                </div>
+              </div>
             )}
+
+
           </div>
         )}
 
