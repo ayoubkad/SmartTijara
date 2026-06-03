@@ -24,6 +24,12 @@ public class GatewayAccessDeniedHandler implements AccessDeniedHandler {
     public void handle(HttpServletRequest request,
                        HttpServletResponse response,
                        AccessDeniedException accessDeniedException) throws IOException, ServletException {
+        if (response.isCommitted()) {
+            log.debug("Skipping access-denied response because the response is already committed path={}",
+                    LogSanitizer.sanitize(request.getRequestURI()));
+            return;
+        }
+
         String sellerId = AuthenticatedSellerResolver.currentSeller()
                 .map(seller -> seller.sellerId().toString())
                 .orElse("ANONYMOUS");

@@ -492,6 +492,11 @@ class MessageProcessingServiceTest {
                 eq("1"),
                 any(Duration.class)
         )).thenReturn(false);
+        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(
+                eq(sellerId),
+                eq(qrImageBase64),
+                eq(Duration.ofSeconds(240))
+        )).thenReturn(true);
 
         JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
                 {
@@ -507,16 +512,39 @@ class MessageProcessingServiceTest {
 
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
-        verify(redisTemplate).execute(any(SessionCallback.class));
-        verify(valueOperations).set("smarttijara:wa:status:" + sellerId, WhatsAppRedisStatePublisher.STATUS_AWAITING_SCAN);
-        verify(whatsAppRedisStatePublisher).recordQrUpdated(sellerId);
-        verify(valueOperations).set(
-                eq("smarttijara:wa:qr:" + sellerId),
+        verify(whatsAppRedisStatePublisher).storeQrCodeUnlessReady(
+                sellerId,
+                qrImageBase64,
+                Duration.ofSeconds(240));
+    }
+
+    @Test
+    void ignoresQrCodeWebhookWhenStateIsAlreadyReady() throws Exception {
+        String qrImageBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
+        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(
+                eq(sellerId),
                 eq(qrImageBase64),
-                eq(Duration.ofSeconds(120)));
-        verify(redisTemplate).delete("smarttijara:whatsapp:qrcode:" + sellerId);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
-        verify(redisTemplate).delete("smarttijara:whatsapp:status:" + sellerId);
+                eq(Duration.ofSeconds(240))
+        )).thenReturn(false);
+
+        JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
+                {
+                  "event": "qrcode.updated",
+                  "data": {
+                    "qrcode": {
+                      "base64": "%s"
+                    }
+                  }
+                }
+                """.formatted(qrImageBase64));
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("qrcode.updated", instanceName, "apikey", null);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        verify(valueOperations, never()).setIfAbsent(
+                eq("smarttijara:whatsapp:qrcode:alerted:" + sellerId),
+                eq("1"),
+                any(Duration.class));
     }
 
     @Test
@@ -526,6 +554,11 @@ class MessageProcessingServiceTest {
                 eq("1"),
                 any(Duration.class)
         )).thenReturn(false);
+        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(
+                eq(sellerId),
+                any(String.class),
+                eq(Duration.ofSeconds(240))
+        )).thenReturn(true);
 
         JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
                 {
@@ -542,10 +575,10 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
         ArgumentCaptor<String> renderedQrCaptor = ArgumentCaptor.forClass(String.class);
-        verify(valueOperations).set(
-                eq("smarttijara:wa:qr:" + sellerId),
+        verify(whatsAppRedisStatePublisher).storeQrCodeUnlessReady(
+                eq(sellerId),
                 renderedQrCaptor.capture(),
-                eq(Duration.ofSeconds(120)));
+                eq(Duration.ofSeconds(240)));
         assertThat(renderedQrCaptor.getValue()).startsWith("iVBOR");
     }
 }

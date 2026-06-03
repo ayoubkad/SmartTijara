@@ -162,7 +162,7 @@ class RegistrationOnboardingTest {
                     .get("/api/auth/whatsapp/onboarding");
 
             assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
-            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("READY");
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("AWAITING_SCAN");
             assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("iVBORw0KGgo");
 
             Response sellerScopedOnboardingResponse = given()
@@ -173,7 +173,7 @@ class RegistrationOnboardingTest {
                     .get("/api/whatsapp/onboarding/{sellerId}", sellerId);
 
             assertThat(sellerScopedOnboardingResponse.getStatusCode()).isEqualTo(200);
-            assertThat(sellerScopedOnboardingResponse.jsonPath().getString("status")).isEqualTo("READY");
+            assertThat(sellerScopedOnboardingResponse.jsonPath().getString("status")).isEqualTo("AWAITING_SCAN");
             assertThat(sellerScopedOnboardingResponse.jsonPath().getString("qrCodeBase64"))
                     .startsWith("iVBORw0KGgo");
         });
@@ -292,10 +292,13 @@ class RegistrationOnboardingTest {
                     .get("/api/auth/whatsapp/onboarding");
 
             assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
-            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("READY");
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("AWAITING_SCAN");
             assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("iVBORw0KGgo");
         });
 
-        WireMock.verify(1, WireMock.postRequestedFor(urlEqualTo("/instance/create")));
+        // Verify that the instance creation was attempted during both initial registration and retry.
+        // The retry correctly reuses it by handling the 409 Conflict from Evolution API.
+        WireMock.verify(WireMock.exactly(2), WireMock.postRequestedFor(urlEqualTo("/instance/create")));
+        WireMock.verify(WireMock.moreThan(0), WireMock.getRequestedFor(WireMock.urlMatching("/instance/connect/.*")));
     }
 }

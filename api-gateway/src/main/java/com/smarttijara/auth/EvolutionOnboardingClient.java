@@ -49,8 +49,8 @@ public class EvolutionOnboardingClient {
     private static final String CONNECT_INSTANCE_PATH = "/instance/connect/{instanceName}";
     private static final String DELETE_INSTANCE_PATH = "/instance/delete/{instanceName}";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
-    private static final int QR_FETCH_MAX_ATTEMPTS = 5;
-    private static final Duration QR_FETCH_RETRY_DELAY = Duration.ofSeconds(2);
+    private static final int QR_FETCH_MAX_ATTEMPTS = 3;
+    private static final Duration QR_FETCH_RETRY_DELAY = Duration.ofSeconds(5);
     private static final int QR_IMAGE_SIZE = 320;
     private static final Duration DELETE_GRACE_PERIOD = Duration.ofSeconds(7);
     private static final int DELETE_MAX_ATTEMPTS = 3;
@@ -207,7 +207,15 @@ public class EvolutionOnboardingClient {
     }
 
     private void handleQrFetchError(HttpRequest request, ClientHttpResponse response) throws IOException {
-        throw new EvolutionApiException(response.getStatusCode(), extractErrorDetail(response, "Failed to fetch WhatsApp QR code."));
+        String detail = extractErrorDetail(response, "Failed to fetch WhatsApp QR code.");
+        if (StringUtils.hasText(detail)) {
+            String lowerDetail = detail.toLowerCase(java.util.Locale.ROOT);
+            if (lowerDetail.contains("already connected") || lowerDetail.contains("already_connected")
+                    || lowerDetail.contains("open") || lowerDetail.contains("connected")) {
+                throw new EvolutionInstanceAlreadyConnectedException(request.getURI().getPath());
+            }
+        }
+        throw new EvolutionApiException(response.getStatusCode(), detail);
     }
 
     private String fetchQrCode(String instanceName) {
@@ -217,6 +225,13 @@ public class EvolutionOnboardingClient {
                     .retrieve()
                     .onStatus(HttpStatusCode::isError, this::handleQrFetchError)
                     .body(JsonNode.class);
+
+            // Short-circuit: if the instance is already connected, throw specific exception
+            // to allow the service to mark it as READY immediately.
+            if (isConnectedInstance(connectResponse)) {
+                log.info("Detected already connected instance during QR fetch. instance={} attempt={}", instanceName, attempt);
+                throw new EvolutionInstanceAlreadyConnectedException(instanceName);
+            }
 
             String qrCode = extractQrCodeBase64(connectResponse);
             if (StringUtils.hasText(qrCode)) {
@@ -235,6 +250,62 @@ public class EvolutionOnboardingClient {
         }
 
         throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, "Evolution API did not return a QR code.");
+    }
+
+    private boolean isConnectedInstance(JsonNode responseBody) {
+        if (responseBody == null || responseBody.isNull() || responseBody.isMissingNode()) {
+            return false;
+        }
+
+        return isConnectedNode(responseBody)
+                || isConnectedNode(responseBody.path("instance"))
+                || isConnectedNode(responseBody.path("data"))
+                || isConnectedNode(responseBody.path("data").path("instance"))
+                || isConnectedNode(responseBody.path("response"))
+                || isConnectedNode(responseBody.path("response").path("instance"));
+    }
+
+    private boolean isConnectedNode(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return false;
+        }
+
+        for (String field : new String[] {"state", "connectionStatus", "connection_state", "status", "connection_status"}) {
+            JsonNode valueNode = node.get(field);
+            if (valueNode != null && valueNode.isTextual() && isConnectedValue(valueNode.asText())) {
+                return true;
+            }
+        }
+
+        JsonNode messageNode = node.get("message");
+        if (messageNode != null && messageNode.isTextual()) {
+            String msg = messageNode.asText().toLowerCase(java.util.Locale.ROOT);
+            if (msg.contains("already connected") || msg.contains("already_connected")) {
+                return true;
+            }
+        }
+
+        JsonNode connectedNode = node.get("connected");
+        return connectedNode != null && connectedNode.isBoolean() && connectedNode.asBoolean();
+    }
+
+    public boolean isInstanceConnected(String instanceName) {
+        Assert.hasText(instanceName, "Instance name must not be blank");
+        try {
+            JsonNode response = restClient.get()
+                    .uri("/instance/connectionState/{instanceName}", instanceName)
+                    .retrieve()
+                    .body(JsonNode.class);
+            return isConnectedInstance(response);
+        } catch (Exception exception) {
+            log.warn("Failed to check WhatsApp instance connection state via Evolution API. instance={} error={}",
+                    instanceName, exception.getMessage());
+            return false;
+        }
+    }
+
+    private boolean isConnectedValue(String value) {
+        return "open".equalsIgnoreCase(value) || "connected".equalsIgnoreCase(value);
     }
 
     private void sleepBeforeQrRetry(String instanceName) {

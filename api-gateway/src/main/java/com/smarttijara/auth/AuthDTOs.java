@@ -78,6 +78,7 @@ public interface AuthDTOs {
         READY,
         /** QR is available and waiting for a phone scan. */
         AWAITING_SCAN,
+        DISCONNECTED,
         FAILED
     }
 }

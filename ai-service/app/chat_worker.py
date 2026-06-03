@@ -97,7 +97,12 @@ ESCALATION_KEYWORDS = (
     "مول محال", "مول المحل", "صاحب المحل", "صاحب لمحل", "بغيت نهضر مع شي حد", "عطني الإدارة", "شي حد"
 )
 HOT_LEAD_KEYWORDS = (
-    "شحال", "الثمن", "التوصيل", "كيفاش ندفع", "واش كاين", "بغيت نشري",
+    "شحال", "الثمن", "التوصيل", "كيفاش ندفع", "واش كاين", "بغيت نشري", "صيفط", "صيفطو",
+    "كوموند", "طلب", "شري", "نخري", "متوفر", "سعر", "بشحال", "تمن", "المقاس", "طاي", "عندكم",
+    "bchhal", "bch7al", "taman", "thaman", "prix", "twa9it", "livraison", "livre", "sifto",
+    "sifth", "siftoha", "bghit", "bghite", "dispo", "disponible", "comond", "comande", "commande",
+    "commander", "nchri", "techri", "andkom", "3andkom", "taille", "achiri", "ashiri", "pantalon",
+    "veste", "chaussure", "nike", "tshirt", "size", "color", "lon"
 )
 
 
@@ -674,6 +679,31 @@ class ChatWorker:
             if conversation.get("status") == "HUMAN_TAKEN":
                 log.info(f"Conversation is HUMAN_TAKEN; aborting batch AI call for seller={seller_id}, user={sender_phone}")
                 return
+
+            current_db_status = conversation.get("status")
+            status_needs_update = False
+
+            if current_db_status == "REQUIRES_ATTENTION" and combined_status != "REQUIRES_ATTENTION":
+                combined_status = "REQUIRES_ATTENTION"
+                combined_delta = 50
+                status_needs_update = True
+            elif current_db_status == "HOT_LEAD" and combined_status not in ("HOT_LEAD", "REQUIRES_ATTENTION"):
+                combined_status = "HOT_LEAD"
+                combined_delta = 20
+                status_needs_update = True
+
+            if status_needs_update:
+                conversation = await self._upsert_conversation(
+                    seller_id=seller_id,
+                    sender_phone=sender_phone,
+                    customer_name=customer_name,
+                    last_message=preview_text,
+                    status=combined_status,
+                    delta=combined_delta,
+                    record_history=False,
+                    message_id=last_effective_msg_id,
+                    created_at=last_created_at,
+                )
 
             # 5. Fetch custom_prompt ONCE
             custom_prompt = await self._fetch_custom_prompt(seller_id)

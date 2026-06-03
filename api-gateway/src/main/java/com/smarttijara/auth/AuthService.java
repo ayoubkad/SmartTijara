@@ -2,6 +2,7 @@ package com.smarttijara.auth;
 
 import com.smarttijara.config.RateLimitProperties;
 import com.smarttijara.security.JwtUtils;
+import com.smarttijara.webhook.WhatsAppRedisStatePublisher;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -28,6 +29,8 @@ public class AuthService {
     private static final String INSTANCE_PREFIX = "smarttijara-";
     private static final String DEFAULT_ROLE = "SELLER";
     private static final String PROVISIONING_START_FAILED_MESSAGE = "Failed to start WhatsApp provisioning.";
+    private static final String QR_EXPIRED_MESSAGE = "Your WhatsApp QR code has expired. Please retry.";
+    private static final String WHATSAPP_DISCONNECTED_MESSAGE = "WhatsApp is disconnected. Please retry setup.";
     private static final String REGISTRATION_ACCEPTED_MESSAGE =
             "Registration completed successfully. The QR code will be generated later.";
     private final SellerRepository sellerRepository;
@@ -35,6 +38,7 @@ public class AuthService {
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final WhatsAppProvisioningService whatsAppProvisioningService;
+    private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties rateLimitProperties;
 
@@ -66,6 +70,7 @@ public class AuthService {
                     PLAN_KEY_PREFIX + sellerId, "FREE", rateLimitProperties.planCacheTtl());
             redisTemplate.opsForValue().set(SELLER_NAME_KEY_PREFIX + sellerId, name);
             redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.PENDING.name());
+            redisTemplate.opsForValue().set("smarttijara:wa:instance:" + sellerId, instanceName);
             redisTemplate.delete(List.of(qrKey, errorKey));
 
             token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
@@ -142,12 +147,20 @@ public class AuthService {
         AuthDTOs.WhatsAppProvisioningStatus status = parseWhatsAppStatus(statusValue);
 
         String qrCodeBase64 = redisTemplate.opsForValue().get(WHATSAPP_QR_KEY_PREFIX + sellerId);
-        if (status == AuthDTOs.WhatsAppProvisioningStatus.READY && !StringUtils.hasText(qrCodeBase64)) {
-            status = AuthDTOs.WhatsAppProvisioningStatus.PROVISIONING;
-        }
 
         String detail = null;
-        if (status == AuthDTOs.WhatsAppProvisioningStatus.FAILED) {
+        if (status == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+            qrCodeBase64 = null;
+        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
+                && !StringUtils.hasText(qrCodeBase64)) {
+            // Fallback: if status is awaiting scan but QR expired in Redis,
+            // we revert to PENDING to allow the next provisioning task or webhook to recover
+            // without showing a terminal error to the user.
+            status = AuthDTOs.WhatsAppProvisioningStatus.PENDING;
+            detail = "Refreshing WhatsApp QR code...";
+        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED) {
+            detail = WHATSAPP_DISCONNECTED_MESSAGE;
+        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.FAILED) {
             detail = redisTemplate.opsForValue().get(WHATSAPP_ERROR_KEY_PREFIX + sellerId);
         }
 
@@ -155,19 +168,15 @@ public class AuthService {
     }
 
     public AuthDTOs.WhatsAppOnboardingResponse retryWhatsAppProvisioning(UUID sellerId) {
-        String statusKey = WHATSAPP_STATUS_KEY_PREFIX + sellerId;
-        redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.PENDING.name());
-        redisTemplate.delete(List.of(
-                WHATSAPP_QR_KEY_PREFIX + sellerId,
-                WHATSAPP_ERROR_KEY_PREFIX + sellerId
-        ));
+        if (!whatsAppRedisStatePublisher.resetForRetryUnlessReady(sellerId)) {
+            return getWhatsAppOnboarding(sellerId);
+        }
 
         try {
             whatsAppProvisioningService.provisionSellerInstance(sellerId, INSTANCE_PREFIX + sellerId);
         } catch (RuntimeException provisioningStartError) {
             log.error("Could not start WhatsApp provisioning retry sellerId={}", sellerId, provisioningStartError);
-            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.FAILED.name());
-            redisTemplate.opsForValue().set(WHATSAPP_ERROR_KEY_PREFIX + sellerId, PROVISIONING_START_FAILED_MESSAGE);
+            whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, PROVISIONING_START_FAILED_MESSAGE);
         }
 
         return getWhatsAppOnboarding(sellerId);

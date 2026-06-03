@@ -2,6 +2,7 @@ package com.smarttijara.security;
 
 import com.smarttijara.config.GatewaySecurityProperties;
 import com.smarttijara.exception.ApiErrorCode;
+import jakarta.servlet.DispatcherType;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
@@ -58,6 +59,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
+        if (request.getDispatcherType() == DispatcherType.ERROR
+                || request.getDispatcherType() == DispatcherType.ASYNC
+                || "/error".equals(path)) {
+            return true;
+        }
         if (path != null && path.startsWith("/api/chat/webhook/")) {
             return true;
         }

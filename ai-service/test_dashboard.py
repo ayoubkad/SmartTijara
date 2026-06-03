@@ -28,7 +28,7 @@ async def test_read_whatsapp_qrcode_falls_back_to_legacy_webhook_key():
 async def test_dashboard_overview_cache_hit_merges_live_whatsapp_state(client: AsyncClient):
     mock_redis = AsyncMock()
     cached_payload = {
-        "cache_version": 2,
+        "cache_version": 3,
         "last_message_at": "2026-05-31T12:00:00Z",
         "metrics": {
             "requires_attention_count": 5,
@@ -124,15 +124,13 @@ async def test_dashboard_overview_legacy_cache_is_treated_as_miss(client: AsyncC
         "hot_leads_count": 0,
         "ai_handling_count": 0,
         "resolved_today_count": 0,
+        "weekly_conversations_count": 0,
+        "weekly_hot_leads_count": 0,
+        "weekly_resolved_count": 0,
         "last_message_at": None,
+        "urgent_conversations": "[]",
     }
-    performance_row = {
-        "conversations_count": 0,
-        "hot_leads_count": 0,
-        "resolved_count": 0,
-    }
-    mock_conn.fetchrow.side_effect = [metrics_row, performance_row]
-    mock_conn.fetch.return_value = []
+    mock_conn.fetchrow.return_value = metrics_row
     app.dependency_overrides[get_db] = lambda: mock_pool
 
     try:
@@ -140,7 +138,8 @@ async def test_dashboard_overview_legacy_cache_is_treated_as_miss(client: AsyncC
         assert response.status_code == 200
         mock_redis.setex.assert_called_once()
         cached_written = json.loads(mock_redis.setex.call_args[0][2])
-        assert cached_written["cache_version"] == 2
+        assert cached_written["cache_version"] == 3
+        assert mock_redis.setex.call_args[0][1] >= 1800
         assert "whatsapp_connected" not in cached_written
     finally:
         app.dependency_overrides.clear()
@@ -168,37 +167,32 @@ async def test_dashboard_overview_cache_miss_and_integration(client: AsyncClient
         "hot_leads_count": 1,
         "ai_handling_count": 0,
         "resolved_today_count": 1,
-        "last_message_at": datetime.now(timezone.utc)
+        "weekly_conversations_count": 5,
+        "weekly_hot_leads_count": 1,
+        "weekly_resolved_count": 2,
+        "last_message_at": datetime.now(timezone.utc),
+        "urgent_conversations": json.dumps([
+            {
+                "id": str(uuid.uuid4()),
+                "customer_name": "Fatima",
+                "phone": "212622222222",
+                "last_message_content": "URGENT!",
+                "classification": "REQUIRES_ATTENTION",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            {
+                "id": str(uuid.uuid4()),
+                "customer_name": "Ali",
+                "phone": "212611111111",
+                "last_message_content": "Help me please",
+                "classification": "REQUIRES_ATTENTION",
+                "updated_at": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
+            },
+        ]),
     }
     
-    urgent_rows = [
-        {
-            "id": str(uuid.uuid4()),
-            "customer_name": "Fatima",
-            "phone": "212622222222",
-            "last_message_content": "URGENT!",
-            "classification": "REQUIRES_ATTENTION",
-            "updated_at": datetime.now(timezone.utc)
-        },
-        {
-            "id": str(uuid.uuid4()),
-            "customer_name": "Ali",
-            "phone": "212611111111",
-            "last_message_content": "Help me please",
-            "classification": "REQUIRES_ATTENTION",
-            "updated_at": datetime.now(timezone.utc) - timedelta(minutes=5)
-        }
-    ]
-    
-    performance_row = {
-        "conversations_count": 5,
-        "hot_leads_count": 1,
-        "resolved_count": 2
-    }
-    
-    # Configure mock responses for fetchrow and fetch
-    mock_conn.fetchrow.side_effect = [metrics_row, performance_row]
-    mock_conn.fetch.return_value = urgent_rows
+    # Configure mock response for the single aggregate fetchrow
+    mock_conn.fetchrow.return_value = metrics_row
     
     # Mock postgres_db.pool in app.main via get_db dependency
     app.dependency_overrides[get_db] = lambda: mock_pool
@@ -237,9 +231,11 @@ async def test_dashboard_overview_cache_miss_and_integration(client: AsyncClient
         
         mock_redis.setex.assert_called_once()
         cached_written = json.loads(mock_redis.setex.call_args[0][2])
-        assert cached_written["cache_version"] == 2
+        assert cached_written["cache_version"] == 3
+        assert mock_redis.setex.call_args[0][1] >= 1800
         assert "whatsapp_connected" not in cached_written
         assert "whatsapp_qrcode" not in cached_written
+        assert mock_pool.acquire.call_count == 1
 
     finally:
         app.dependency_overrides.clear()
@@ -268,16 +264,14 @@ async def test_dashboard_overview_redis_failure_degradation(client: AsyncClient)
         "hot_leads_count": 0,
         "ai_handling_count": 0,
         "resolved_today_count": 0,
-        "last_message_at": None
-    }
-    performance_row = {
-        "conversations_count": 0,
-        "hot_leads_count": 0,
-        "resolved_count": 0
+        "weekly_conversations_count": 0,
+        "weekly_hot_leads_count": 0,
+        "weekly_resolved_count": 0,
+        "last_message_at": None,
+        "urgent_conversations": "[]",
     }
     
-    mock_conn.fetchrow.side_effect = [metrics_row, performance_row]
-    mock_conn.fetch.return_value = []
+    mock_conn.fetchrow.return_value = metrics_row
     
     app.dependency_overrides[get_db] = lambda: mock_pool
     

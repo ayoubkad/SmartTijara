@@ -38,7 +38,7 @@ public class MessageProcessingService {
     private static final Duration WEBHOOK_IDEMPOTENCE_TTL = Duration.ofHours(24);
     private static final Duration WEBHOOK_PROCESSING_TTL = Duration.ofMinutes(5);
     /** Covers several Evolution QR rotations (~20s each) before Redis expiry. */
-    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(120);
+    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(240);
     private static final Duration WHATSAPP_QRCODE_ALERT_TTL = Duration.ofMinutes(30);
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
     private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:";
@@ -274,22 +274,7 @@ public class MessageProcessingService {
 
     private void markWhatsappConnected(UUID sellerId) {
         try {
-            redisTemplate.execute(new org.springframework.data.redis.core.SessionCallback<java.util.List<Object>>() {
-                @Override
-                @SuppressWarnings("unchecked")
-                public java.util.List<Object> execute(org.springframework.data.redis.core.RedisOperations operations) throws org.springframework.dao.DataAccessException {
-                    operations.multi();
-                    operations.opsForValue().set(
-                            WHATSAPP_STATUS_KEY_PREFIX + sellerId,
-                            WhatsAppRedisStatePublisher.STATUS_READY);
-                    operations.delete(WHATSAPP_QRCODE_KEY_PREFIX + sellerId);
-                    operations.delete(WHATSAPP_LEGACY_QRCODE_KEY_PREFIX + sellerId);
-                    operations.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
-                    operations.delete(WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX + sellerId);
-                    return operations.exec();
-                }
-            });
-            whatsAppRedisStatePublisher.publishStateChange(sellerId, "connection.connected");
+            whatsAppRedisStatePublisher.markConnected(sellerId);
             log.info("WhatsApp connected successfully sellerId={}", sellerId);
         } catch (Exception exception) {
             log.warn("Failed to mark WhatsApp connected sellerId={} error={}",
@@ -313,32 +298,24 @@ public class MessageProcessingService {
             return false;
         }
 
-        JsonNode stateNode = node.get("state");
-        if (stateNode != null && stateNode.isTextual()) {
-            String state = stateNode.asText();
-            if ("open".equalsIgnoreCase(state) || "CONNECTED".equalsIgnoreCase(state)) {
-                return true;
+        // Check multiple fields for connection status, mirroring EvolutionOnboardingClient robustness
+        for (String field : new String[] {"state", "connectionStatus", "connection_state", "status", "connection_status"}) {
+            JsonNode valueNode = node.get(field);
+            if (valueNode != null && valueNode.isTextual()) {
+                String val = valueNode.asText().toLowerCase(java.util.Locale.ROOT);
+                if ("open".equals(val) || "connected".equals(val)) {
+                    return true;
+                }
             }
         }
-        return false;
+
+        JsonNode connectedNode = node.get("connected");
+        return connectedNode != null && connectedNode.isBoolean() && connectedNode.asBoolean();
     }
 
     private void markWhatsappDisconnected(UUID sellerId) {
         try {
-            redisTemplate.execute(new org.springframework.data.redis.core.SessionCallback<java.util.List<Object>>() {
-                @Override
-                @SuppressWarnings("unchecked")
-                public java.util.List<Object> execute(org.springframework.data.redis.core.RedisOperations operations) throws org.springframework.dao.DataAccessException {
-                    operations.multi();
-                    operations.opsForValue().set(
-                            WHATSAPP_STATUS_KEY_PREFIX + sellerId,
-                            WhatsAppRedisStatePublisher.STATUS_DISCONNECTED);
-                    operations.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
-                    operations.delete(WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX + sellerId);
-                    return operations.exec();
-                }
-            });
-            whatsAppRedisStatePublisher.publishStateChange(sellerId, "connection.disconnected");
+            whatsAppRedisStatePublisher.markDisconnected(sellerId);
             log.info("WhatsApp disconnected (manual or forced logout) sellerId={}", sellerId);
         } catch (Exception exception) {
             log.warn("Failed to mark WhatsApp disconnected sellerId={} error={}",
@@ -433,8 +410,10 @@ public class MessageProcessingService {
         }
 
         try {
-            storeQrCodeAtomically(sellerId, qrCodeBase64.trim());
-            whatsAppRedisStatePublisher.recordQrUpdated(sellerId);
+            if (!storeQrCodeUnlessConnected(sellerId, qrCodeBase64.trim())) {
+                log.info("Ignoring qrcode.updated because WhatsApp is already connected sellerId={}", sellerId);
+                return;
+            }
             log.info("WhatsApp QR code stored sellerId={} key={} ttlSeconds={}",
                     sellerId,
                     WHATSAPP_QRCODE_KEY_PREFIX + sellerId,
@@ -449,26 +428,8 @@ public class MessageProcessingService {
         triggerFallbackSmsIfNeeded(sellerId);
     }
 
-    private void storeQrCodeAtomically(UUID sellerId, String qrCodeBase64) {
-        redisTemplate.execute(new org.springframework.data.redis.core.SessionCallback<java.util.List<Object>>() {
-            @Override
-            @SuppressWarnings("unchecked")
-            public java.util.List<Object> execute(org.springframework.data.redis.core.RedisOperations operations)
-                    throws org.springframework.dao.DataAccessException {
-                operations.multi();
-                operations.opsForValue().set(
-                        WHATSAPP_STATUS_KEY_PREFIX + sellerId,
-                        WhatsAppRedisStatePublisher.STATUS_AWAITING_SCAN);
-                operations.opsForValue().set(
-                        WHATSAPP_QRCODE_KEY_PREFIX + sellerId,
-                        qrCodeBase64,
-                        WHATSAPP_QRCODE_TTL);
-                operations.delete(WHATSAPP_LEGACY_QRCODE_KEY_PREFIX + sellerId);
-                operations.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
-                operations.delete(WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX + sellerId);
-                return operations.exec();
-            }
-        });
+    private boolean storeQrCodeUnlessConnected(UUID sellerId, String qrCodeBase64) {
+        return whatsAppRedisStatePublisher.storeQrCodeUnlessReady(sellerId, qrCodeBase64, WHATSAPP_QRCODE_TTL);
     }
 
     private void triggerFallbackSmsIfNeeded(UUID sellerId) {

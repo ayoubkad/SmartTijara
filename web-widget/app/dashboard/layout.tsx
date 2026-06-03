@@ -71,10 +71,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }, []);
 
   const handleLogout = useCallback(() => {
-    import('@/lib/api').then(({ authStorage }) => {
-      authStorage.clearSession();
-      router.replace('/auth/login');
-    });
+    import('@/lib/api')
+      .then(({ authStorage }) => {
+        authStorage.clearSession();
+        router.replace('/auth/login');
+      })
+      .catch(() => {
+        // Fallback to clear local storage directly if module import fails
+        localStorage.removeItem('token');
+        localStorage.removeItem('sellerId');
+        localStorage.removeItem('seller_name');
+        router.replace('/auth/login');
+      });
   }, [router]);
 
   const navItems = [

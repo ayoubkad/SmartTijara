@@ -72,6 +72,8 @@ dashboard_redis = aioredis.Redis(connection_pool=dashboard_redis_pool)
 # Locks registry for atomic, single-flight DB fetch on cache misses
 dashboard_locks = {}
 dashboard_locks_lock = asyncio.Lock()
+dashboard_refresh_tasks = {}
+dashboard_refresh_tasks_lock = asyncio.Lock()
 
 # ─────────────────────────────────────────────
 # 1. CONFIG & CLIENT
@@ -255,6 +257,10 @@ submit_order_tool = types.Tool(
 SELLER_UUID_REGEX = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 WHATSAPP_REGEX = r"^\d{7,15}$"
 
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
 class MetricSummary(BaseModel):
     requires_attention_count: int
     hot_leads_count: int
@@ -277,7 +283,8 @@ class PerformanceWeeklySummary(BaseModel):
 class DashboardMetricsCachePayload(BaseModel):
     """Postgres-backed dashboard slice. WhatsApp/agent flags are never cached."""
 
-    cache_version: int = 2
+    cache_version: int = 3
+    cached_at: str = Field(default_factory=utc_now_iso)
     last_message_at: Optional[str] = None
     metrics: MetricSummary
     urgent_conversations: List[UrgentConversationOut]
@@ -371,7 +378,7 @@ def load_dashboard_metrics_cache(cached_data: str, merchant_id: str) -> Optional
     if not isinstance(payload, dict) or "performance_weekly" not in payload:
         log.info("Dashboard overview cache payload is stale for merchant %s; refreshing from Postgres.", merchant_id)
         return None
-    if payload.get("cache_version") != 2 or "whatsapp_connected" in payload or "whatsapp_qrcode" in payload:
+    if payload.get("cache_version") != 3 or "whatsapp_connected" in payload or "whatsapp_qrcode" in payload:
         log.info("Dashboard overview cache payload is legacy for merchant %s; refreshing from Postgres.", merchant_id)
         return None
     try:
@@ -379,6 +386,50 @@ def load_dashboard_metrics_cache(cached_data: str, merchant_id: str) -> Optional
     except Exception:
         log.info("Dashboard overview cache payload is invalid for merchant %s; refreshing from Postgres.", merchant_id)
         return None
+
+
+def parse_utc_datetime(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def datetime_to_utc_iso(value: Any) -> Optional[str]:
+    parsed = parse_utc_datetime(value)
+    if parsed is None:
+        return None
+    return parsed.isoformat().replace("+00:00", "Z")
+
+
+def dashboard_metrics_cache_age_seconds(metrics_cache: DashboardMetricsCachePayload) -> Optional[float]:
+    cached_at = parse_utc_datetime(metrics_cache.cached_at)
+    if cached_at is None:
+        return None
+    return (datetime.now(timezone.utc) - cached_at).total_seconds()
+
+
+def dashboard_metrics_cache_is_fresh(metrics_cache: DashboardMetricsCachePayload) -> bool:
+    age_seconds = dashboard_metrics_cache_age_seconds(metrics_cache)
+    return age_seconds is not None and age_seconds <= DASHBOARD_CACHE_FRESH_TTL_SEC
+
+
+async def get_dashboard_merchant_lock(merchant_id: str) -> asyncio.Lock:
+    async with dashboard_locks_lock:
+        if merchant_id not in dashboard_locks:
+            dashboard_locks[merchant_id] = asyncio.Lock()
+        return dashboard_locks[merchant_id]
 
 
 async def resolve_live_agent_online(redis, merchant_id: str) -> bool:
@@ -463,9 +514,13 @@ WA_STATUS_READY = "READY"
 WA_STATUS_DISCONNECTED = "DISCONNECTED"
 WA_STATUS_AWAITING_SCAN = "AWAITING_SCAN"
 DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:"
-DASHBOARD_CACHE_TTL_CONNECTED_SEC = 15
-# 30s: SSE + pub/sub invalidate overview on connectivity changes; avoids Postgres pool exhaustion on polling.
-DASHBOARD_CACHE_TTL_DISCONNECTED_SEC = 30
+DASHBOARD_CACHE_TTL_CONNECTED_SEC = 1800
+DASHBOARD_CACHE_TTL_DISCONNECTED_SEC = 1800
+DASHBOARD_CACHE_FRESH_TTL_SEC = max(
+    DASHBOARD_CACHE_TTL_CONNECTED_SEC,
+    DASHBOARD_CACHE_TTL_DISCONNECTED_SEC,
+)
+DASHBOARD_CACHE_STALE_RETENTION_SEC = DASHBOARD_CACHE_FRESH_TTL_SEC * 12
 HYBRID_SEARCH_CACHE_KEY_PREFIX = "smarttijara:search:cache:"
 HYBRID_SEARCH_CACHE_TTL_SEC = 60
 QR_STALE_AFTER_SECONDS = 130
@@ -531,15 +586,7 @@ def map_connectivity_state(wa_status_raw: Optional[str]) -> Literal["CONNECTED",
 
 
 async def dashboard_metrics_cache_ttl(redis, merchant_id: str) -> int:
-    if redis is None:
-        return DASHBOARD_CACHE_TTL_DISCONNECTED_SEC
-    try:
-        wa_status_raw = await redis.get(f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}")
-        if wa_status_raw == WA_STATUS_READY:
-            return DASHBOARD_CACHE_TTL_CONNECTED_SEC
-    except Exception as e:
-        log.warning(f"Failed to resolve dashboard cache TTL: {e}")
-    return DASHBOARD_CACHE_TTL_DISCONNECTED_SEC
+    return DASHBOARD_CACHE_FRESH_TTL_SEC
 
 
 async def read_redis_wa_status_raw(redis, merchant_id: str) -> Optional[str]:
@@ -715,7 +762,6 @@ async def finalize_whatsapp_refresh_redis(redis, merchant_id: str) -> None:
         await redis.delete(
             f"{WHATSAPP_QR_KEY_PREFIX}{merchant_id}",
             f"{WHATSAPP_LEGACY_QR_KEY_PREFIX}{merchant_id}",
-            f"{DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX}{merchant_id}",
         )
         await redis.incr(f"{WHATSAPP_REVISION_KEY_PREFIX}{merchant_id}")
         await redis.publish(f"{WHATSAPP_EVENTS_CHANNEL_PREFIX}{merchant_id}", "instance.refresh")
@@ -727,29 +773,244 @@ async def finalize_whatsapp_refresh_redis(redis, merchant_id: str) -> None:
         )
 
 
-async def fetch_weekly_performance(merchant_id: str, db) -> PerformanceWeeklySummary:
+DASHBOARD_OVERVIEW_POSTGRES_QUERY = """
+WITH aggregate_metrics AS (
+    SELECT
+        COUNT(*) FILTER (WHERE status = 'REQUIRES_ATTENTION') AS requires_attention_count,
+        COUNT(*) FILTER (WHERE status = 'HOT_LEAD') AS hot_leads_count,
+        COUNT(*) FILTER (WHERE status = 'AI_HANDLING') AS ai_handling_count,
+        COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $2) AS resolved_today_count,
+        COUNT(*) FILTER (WHERE updated_at >= $3) AS weekly_conversations_count,
+        COUNT(*) FILTER (WHERE status = 'HOT_LEAD' AND updated_at >= $3) AS weekly_hot_leads_count,
+        COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $3) AS weekly_resolved_count,
+        MAX(last_activity) AS last_message_at
+    FROM conversations
+    WHERE seller_id = $1::uuid
+),
+urgent_conversations AS (
+    SELECT COALESCE(
+        jsonb_agg(
+            jsonb_build_object(
+                'id', id,
+                'customer_name', customer_name,
+                'phone', customer_phone,
+                'last_message_content', last_message,
+                'classification', status,
+                'updated_at', updated_at
+            )
+            ORDER BY updated_at DESC
+        ),
+        '[]'::jsonb
+    ) AS rows
+    FROM (
+        SELECT
+            id,
+            customer_name,
+            customer_phone,
+            last_message,
+            status,
+            updated_at
+        FROM conversations
+        WHERE seller_id = $1::uuid
+          AND status = 'REQUIRES_ATTENTION'
+        ORDER BY updated_at DESC
+        LIMIT 5
+    ) urgent
+)
+SELECT
+    aggregate_metrics.requires_attention_count,
+    aggregate_metrics.hot_leads_count,
+    aggregate_metrics.ai_handling_count,
+    aggregate_metrics.resolved_today_count,
+    aggregate_metrics.weekly_conversations_count,
+    aggregate_metrics.weekly_hot_leads_count,
+    aggregate_metrics.weekly_resolved_count,
+    aggregate_metrics.last_message_at,
+    urgent_conversations.rows::text AS urgent_conversations
+FROM aggregate_metrics
+CROSS JOIN urgent_conversations;
+"""
+
+
+def decode_dashboard_urgent_conversations(raw_urgent_rows: Any) -> List[UrgentConversationOut]:
+    if raw_urgent_rows is None:
+        return []
+    if isinstance(raw_urgent_rows, str):
+        urgent_rows = json.loads(raw_urgent_rows)
+    else:
+        urgent_rows = raw_urgent_rows
+
+    conversations = []
+    for row in urgent_rows or []:
+        row_data = dict(row)
+        updated_at = parse_utc_datetime(row_data.get("updated_at"))
+        if updated_at is None:
+            raise ValueError("Dashboard urgent conversation row is missing updated_at")
+        conversations.append(
+            UrgentConversationOut(
+                id=row_data["id"],
+                customer_name=row_data.get("customer_name"),
+                phone=row_data["phone"],
+                last_message_content=row_data.get("last_message_content"),
+                classification=row_data["classification"],
+                updated_at=updated_at,
+            )
+        )
+    return conversations
+
+
+def build_dashboard_metrics_cache_payload(row: Any) -> DashboardMetricsCachePayload:
+    if row is None:
+        raise ValueError("Dashboard overview aggregate query returned no row")
+
+    metrics = MetricSummary(
+        requires_attention_count=row["requires_attention_count"] or 0,
+        hot_leads_count=row["hot_leads_count"] or 0,
+        ai_handling_count=row["ai_handling_count"] or 0,
+        resolved_today_count=row["resolved_today_count"] or 0,
+    )
+    performance_weekly = PerformanceWeeklySummary(
+        conversations_count=row["weekly_conversations_count"] or 0,
+        hot_leads_count=row["weekly_hot_leads_count"] or 0,
+        resolved_count=row["weekly_resolved_count"] or 0,
+    )
+    urgent_conversations = decode_dashboard_urgent_conversations(row["urgent_conversations"])
+
+    return DashboardMetricsCachePayload(
+        cached_at=utc_now_iso(),
+        last_message_at=datetime_to_utc_iso(row["last_message_at"]),
+        metrics=metrics,
+        urgent_conversations=urgent_conversations,
+        performance_weekly=performance_weekly,
+    )
+
+
+async def fetch_dashboard_metrics_cache_payload(merchant_id: str, db) -> DashboardMetricsCachePayload:
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     week_start = datetime.now(timezone.utc) - timedelta(days=7)
 
     async with db.acquire() as conn:
         row = await conn.fetchrow(
-            """
-            SELECT
-                COUNT(*) AS conversations_count,
-                COUNT(*) FILTER (WHERE status = 'HOT_LEAD') AS hot_leads_count,
-                COUNT(*) FILTER (WHERE status = 'RESOLVED') AS resolved_count
-            FROM conversations
-            WHERE seller_id = $1::uuid
-              AND updated_at >= $2;
-            """,
+            DASHBOARD_OVERVIEW_POSTGRES_QUERY,
             merchant_id,
+            today_start,
             week_start,
         )
 
-    return PerformanceWeeklySummary(
-        conversations_count=row["conversations_count"] or 0,
-        hot_leads_count=row["hot_leads_count"] or 0,
-        resolved_count=row["resolved_count"] or 0,
-    )
+    return build_dashboard_metrics_cache_payload(row)
+
+
+async def store_dashboard_metrics_cache(
+    redis,
+    cache_key: str,
+    merchant_id: str,
+    metrics_cache_payload: DashboardMetricsCachePayload,
+) -> None:
+    if redis is None:
+        return
+    try:
+        await redis.setex(
+            cache_key,
+            DASHBOARD_CACHE_STALE_RETENTION_SEC,
+            metrics_cache_payload.model_dump_json(),
+        )
+    except Exception as redis_err:
+        log.warning(
+            "Redis write failure for dashboard metrics cache merchant=%s: %s",
+            sanitize_log_value(merchant_id),
+            sanitize_log_value(redis_err),
+        )
+
+
+async def refresh_dashboard_metrics_cache(
+    merchant_id: str,
+    db,
+    redis,
+    cache_key: str,
+) -> None:
+    merchant_lock = await get_dashboard_merchant_lock(merchant_id)
+    async with merchant_lock:
+        if redis is not None:
+            try:
+                cached_data = await redis.get(cache_key)
+                if cached_data:
+                    metrics_cache = load_dashboard_metrics_cache(cached_data, merchant_id)
+                    if metrics_cache is not None and dashboard_metrics_cache_is_fresh(metrics_cache):
+                        return
+            except Exception as redis_err:
+                log.warning(
+                    "Redis read failure before dashboard background refresh merchant=%s: %s",
+                    sanitize_log_value(merchant_id),
+                    sanitize_log_value(redis_err),
+                )
+
+        log.info("Refreshing dashboard overview metrics cache in background for merchant %s", merchant_id)
+        metrics_cache_payload = await fetch_dashboard_metrics_cache_payload(merchant_id, db)
+        await store_dashboard_metrics_cache(redis, cache_key, merchant_id, metrics_cache_payload)
+
+
+async def schedule_dashboard_metrics_refresh(
+    merchant_id: str,
+    db,
+    redis,
+    cache_key: str,
+) -> None:
+    if redis is None:
+        return
+
+    async with dashboard_refresh_tasks_lock:
+        existing_task = dashboard_refresh_tasks.get(merchant_id)
+        if existing_task is not None and not existing_task.done():
+            return
+
+        task = asyncio.create_task(
+            refresh_dashboard_metrics_cache(merchant_id, db, redis, cache_key)
+        )
+        dashboard_refresh_tasks[merchant_id] = task
+
+    def _cleanup_refresh_task(done_task: asyncio.Task) -> None:
+        current_task = dashboard_refresh_tasks.get(merchant_id)
+        if current_task is done_task:
+            dashboard_refresh_tasks.pop(merchant_id, None)
+        try:
+            done_task.result()
+        except Exception as refresh_err:
+            log.warning(
+                "Dashboard overview background refresh failed merchant=%s: %s",
+                sanitize_log_value(merchant_id),
+                sanitize_log_value(refresh_err),
+            )
+
+    task.add_done_callback(_cleanup_refresh_task)
+
+
+async def cached_dashboard_metrics_payload_or_none(
+    *,
+    cached_data: Optional[str],
+    redis,
+    merchant_id: str,
+    db,
+    cache_key: str,
+    cache_source: str,
+) -> Optional[DashboardMetricsCachePayload]:
+    if not cached_data:
+        return None
+
+    metrics_cache = load_dashboard_metrics_cache(cached_data, merchant_id)
+    if metrics_cache is None:
+        return None
+
+    if dashboard_metrics_cache_is_fresh(metrics_cache):
+        log.info("Dashboard overview metrics cache hit (%s) for merchant %s", cache_source, merchant_id)
+    else:
+        log.info(
+            "Dashboard overview metrics cache stale hit (%s) for merchant %s; serving stale and refreshing asynchronously",
+            cache_source,
+            merchant_id,
+        )
+        await schedule_dashboard_metrics_refresh(merchant_id, db, redis, cache_key)
+
+    return metrics_cache
 
 
 def get_gateway_internal_base_url() -> str:
@@ -2023,156 +2284,56 @@ async def get_dashboard_overview(
     db = Depends(get_db),
     redis = Depends(get_redis)
 ):
-    cache_key = f"smarttijara:dashboard:overview:{merchant_id}"
-    
-    # 1. Quick initial cache lookup (metrics only — WhatsApp state always live from Redis)
+    cache_key = f"{DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX}{merchant_id}"
+
+    # 1. Fast path: cached Postgres-backed metrics; WhatsApp/agent state is merged live from Redis.
     if redis is not None:
         try:
             cached_data = await redis.get(cache_key)
-            if cached_data:
-                metrics_cache = load_dashboard_metrics_cache(cached_data, merchant_id)
-                if metrics_cache is not None:
-                    log.info(f"Dashboard overview metrics cache hit (Fast Path) for merchant {merchant_id}")
-                    return await merge_dashboard_with_live_connectivity(redis, merchant_id, metrics_cache)
+            metrics_cache_payload = await cached_dashboard_metrics_payload_or_none(
+                cached_data=cached_data,
+                redis=redis,
+                merchant_id=merchant_id,
+                db=db,
+                cache_key=cache_key,
+                cache_source="Fast Path",
+            )
+            if metrics_cache_payload is not None:
+                return await merge_dashboard_with_live_connectivity(redis, merchant_id, metrics_cache_payload)
         except Exception as redis_err:
             log.warning(f"Redis read failure (Fast Path, graceful degradation fallback to DB): {redis_err}")
 
-    # 2. Cache Miss: Acquire lock for this specific merchant to avoid concurrent DB queries (Single Flight)
-    async with dashboard_locks_lock:
-        if merchant_id not in dashboard_locks:
-            dashboard_locks[merchant_id] = asyncio.Lock()
-        merchant_lock = dashboard_locks[merchant_id]
+    metrics_cache_payload = None
+    merchant_lock = await get_dashboard_merchant_lock(merchant_id)
 
+    # 2. True miss / Redis failure: single-flight the Postgres refill per merchant.
     async with merchant_lock:
-        # Double-check cache inside the lock (in case a parallel request has just written it)
+        # Double-check cache inside the lock in case another request just refreshed it.
         if redis is not None:
             try:
                 cached_data = await redis.get(cache_key)
-                if cached_data:
-                    metrics_cache = load_dashboard_metrics_cache(cached_data, merchant_id)
-                    if metrics_cache is not None:
-                        log.info(f"Dashboard overview metrics cache hit (Double-Checked) for merchant {merchant_id}")
-                        return await merge_dashboard_with_live_connectivity(redis, merchant_id, metrics_cache)
+                metrics_cache_payload = await cached_dashboard_metrics_payload_or_none(
+                    cached_data=cached_data,
+                    redis=redis,
+                    merchant_id=merchant_id,
+                    db=db,
+                    cache_key=cache_key,
+                    cache_source="Double-Checked",
+                )
             except Exception as redis_err:
                 log.warning(f"Redis read failure (Double-Checked, fallback to DB): {redis_err}")
 
-        # 3. Database query (Cache Miss / Redis failure)
-        log.info(f"Dashboard overview cache miss/failure for merchant {merchant_id}. Querying Postgres.")
-        
-        # Prepare date boundary for resolved today metric (today's midnight in UTC)
-        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        
-        async def fetch_metrics():
-            async with db.acquire() as conn:
-                return await conn.fetchrow(
-                    """
-                    SELECT 
-                        COUNT(*) FILTER (WHERE status = 'REQUIRES_ATTENTION') AS requires_attention_count,
-                        COUNT(*) FILTER (WHERE status = 'HOT_LEAD') AS hot_leads_count,
-                        COUNT(*) FILTER (WHERE status = 'AI_HANDLING') AS ai_handling_count,
-                        COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $2) AS resolved_today_count,
-                        MAX(last_activity) AS last_message_at
-                    FROM conversations
-                    WHERE seller_id = $1::uuid;
-                    """,
-                    merchant_id,
-                    today_start
-                )
-
-        async def fetch_urgent_conversations():
-            async with db.acquire() as conn:
-                return await conn.fetch(
-                    """
-                    SELECT 
-                        id, 
-                        customer_name, 
-                        customer_phone AS phone, 
-                        last_message AS last_message_content, 
-                        status AS classification, 
-                        updated_at
-                    FROM conversations
-                    WHERE seller_id = $1::uuid AND status = 'REQUIRES_ATTENTION'
-                    ORDER BY updated_at DESC
-                    LIMIT 5;
-                    """,
-                    merchant_id
-                )
-
-        try:
-            metrics_row, urgent_rows, performance_weekly = await asyncio.gather(
-                fetch_metrics(),
-                fetch_urgent_conversations(),
-                fetch_weekly_performance(merchant_id, db)
-            )
-        except Exception as db_err:
-            log.exception(f"Failed to query database for dashboard overview: {db_err}")
-            raise HTTPException(status_code=500, detail="Database query failure")
-
-        # Format last_message_at as ISO UTC string
-        last_message_at_str = None
-        if metrics_row and metrics_row["last_message_at"]:
-            lm_at = metrics_row["last_message_at"]
-            if lm_at.tzinfo is None:
-                lm_at = lm_at.replace(tzinfo=timezone.utc)
-            last_message_at_str = lm_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-        agent_online = await resolve_live_agent_online(redis, merchant_id)
-        wa_status = await resolve_whatsapp_status(merchant_id, redis)
-
-        # Build MetricSummary
-        metrics = MetricSummary(
-            requires_attention_count=metrics_row["requires_attention_count"] or 0,
-            hot_leads_count=metrics_row["hot_leads_count"] or 0,
-            ai_handling_count=metrics_row["ai_handling_count"] or 0,
-            resolved_today_count=metrics_row["resolved_today_count"] or 0
-        )
-
-        # Build UrgentConversationOut list
-        urgent_conversations = []
-        if urgent_rows:
-            for row in urgent_rows:
-                up_at = row["updated_at"]
-                if up_at.tzinfo is None:
-                    up_at = up_at.replace(tzinfo=timezone.utc)
-                else:
-                    up_at = up_at.astimezone(timezone.utc)
-                
-                urgent_conversations.append(
-                    UrgentConversationOut(
-                        id=row["id"],
-                        customer_name=row["customer_name"],
-                        phone=row["phone"],
-                        last_message_content=row["last_message_content"],
-                        classification=row["classification"],
-                        updated_at=up_at
-                    )
-                )
-
-        response_payload = build_dashboard_overview_response(
-            agent_online=agent_online,
-            wa_status=wa_status,
-            last_message_at=last_message_at_str,
-            metrics=metrics,
-            urgent_conversations=urgent_conversations,
-            performance_weekly=performance_weekly,
-        )
-
-        metrics_cache_payload = DashboardMetricsCachePayload(
-            last_message_at=last_message_at_str,
-            metrics=metrics,
-            urgent_conversations=urgent_conversations,
-            performance_weekly=performance_weekly,
-        )
-
-        # 4. Cache Postgres-backed metrics only. Shorter TTL while disconnected (3s).
-        if redis is not None:
+        if metrics_cache_payload is None:
+            log.info(f"Dashboard overview cache miss/failure for merchant {merchant_id}. Querying Postgres.")
             try:
-                cache_ttl = await dashboard_metrics_cache_ttl(redis, merchant_id)
-                await redis.setex(cache_key, cache_ttl, metrics_cache_payload.model_dump_json())
-            except Exception as redis_err:
-                log.warning(f"Redis write failure: {redis_err}")
+                metrics_cache_payload = await fetch_dashboard_metrics_cache_payload(merchant_id, db)
+            except Exception as db_err:
+                log.exception(f"Failed to query database for dashboard overview: {db_err}")
+                raise HTTPException(status_code=500, detail="Database query failure")
 
-        return response_payload
+            await store_dashboard_metrics_cache(redis, cache_key, merchant_id, metrics_cache_payload)
+
+    return await merge_dashboard_with_live_connectivity(redis, merchant_id, metrics_cache_payload)
 
 
 async def resolve_whatsapp_status(merchant_id: str, redis) -> WhatsAppStatusResponse:

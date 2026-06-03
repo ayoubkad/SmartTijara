@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -112,6 +113,7 @@ class ConversationServiceCustomerTest {
         assertThat(summary.customerPhone()).isEqualTo(normalizedPhone);
         assertThat(summary.customerName()).isNull();
         verify(conversationRepository).save(any(Conversation.class));
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
     }
 
     @Test
@@ -197,7 +199,8 @@ class ConversationServiceCustomerTest {
         conversationService.deleteCustomer(sellerId, customerId);
 
         verify(conversationRepository).delete(existing);
-        verify(redisTemplate).delete(anyString()); // historyKey cleanup
+        verify(redisTemplate).delete(startsWith("session:")); // historyKey cleanup
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
     }
 
     @Test

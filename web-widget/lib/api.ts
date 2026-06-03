@@ -27,7 +27,8 @@ function isUnsafeMethod(method: string | undefined): boolean {
 function readCookie(name: string): string | null {
   if (!isBrowser()) return null;
 
-  const cookie = document.cookie
+  const cookies = document.cookie || '';
+  const cookie = cookies
       .split('; ')
       .find((row) => row.startsWith(`${name}=`));
 
@@ -83,6 +84,7 @@ export type WhatsAppProvisioningStatus =
     | 'PROVISIONING'
     | 'AWAITING_SCAN'
     | 'READY'
+    | 'DISCONNECTED'
     | 'FAILED';
 
 export interface RegisterRequest {

@@ -72,6 +72,14 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        // Skip rate limiting for error and async dispatches to avoid interfering with 
+        // Spring's error handling and response commitment logic.
+        return request.getDispatcherType() == jakarta.servlet.DispatcherType.ERROR
+                || request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC;
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {

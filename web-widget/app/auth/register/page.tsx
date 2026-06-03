@@ -27,16 +27,15 @@ import AuthShell from '../_components/auth-shell';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const QR_POLL_INTERVAL_MS = 3000;
-const QR_TTL_MS = 60_000;
+
+function isTerminalOnboardingStatus(status: RegisterResponse['whatsappProvisioningStatus'] | undefined) {
+  return status === 'READY' || status === 'FAILED' || status === 'DISCONNECTED';
+}
 
 export default function RegisterPage() {
   const router = useRouter();
 
   const pollingIntervalRef = useRef<number | null>(null);
-  const qrExpiryTimeoutRef = useRef<number | null>(null);
-  const qrFirstRenderedAtRef = useRef<number | null>(null);
-  const currentQrValueRef = useRef<string | null>(null);
-  const hasQrExpiredRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(false);
 
   const [formData, setFormData] = useState<RegisterRequest>({
@@ -57,32 +56,6 @@ export default function RegisterPage() {
     }
   }, []);
 
-  const clearQrTimers = useCallback(() => {
-    if (qrExpiryTimeoutRef.current !== null) {
-      window.clearTimeout(qrExpiryTimeoutRef.current);
-      qrExpiryTimeoutRef.current = null;
-    }
-  }, []);
-
-  const handleQrExpired = useCallback(() => {
-    if (hasQrExpiredRef.current) {
-      return;
-    }
-
-    hasQrExpiredRef.current = true;
-    clearPolling();
-    clearQrTimers();
-
-    setSuccessData((current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        whatsappProvisioningStatus: 'FAILED',
-        registrationMessage: 'Your WhatsApp QR code has expired. Please retry.',
-      };
-    });
-  }, [clearPolling, clearQrTimers]);
-
   const applyOnboardingState = useCallback((onboarding: WhatsAppOnboardingResponse) => {
     setSuccessData((current) => {
       if (!current) {
@@ -93,10 +66,7 @@ export default function RegisterPage() {
         ...current,
         qrCodeBase64: onboarding.qrCodeBase64,
         whatsappProvisioningStatus: onboarding.status,
-        registrationMessage:
-          onboarding.status === 'FAILED'
-            ? onboarding.detail ?? 'WhatsApp QR code generation failed.'
-            : current.registrationMessage,
+        registrationMessage: onboarding.detail ?? current.registrationMessage,
       };
     });
   }, []);
@@ -107,20 +77,17 @@ export default function RegisterPage() {
         const response = await api.get<WhatsAppOnboardingResponse>(`/api/whatsapp/onboarding/${sellerId}`);
         const onboarding = response.data;
 
-        if (!isMountedRef.current || hasQrExpiredRef.current) {
+        if (!isMountedRef.current) {
           return;
         }
 
         applyOnboardingState(onboarding);
 
-        if (onboarding.status === 'READY' || onboarding.status === 'FAILED') {
+        if (isTerminalOnboardingStatus(onboarding.status)) {
           clearPolling();
         }
-        if (onboarding.status === 'READY') {
-          clearQrTimers();
-        }
       } catch (err) {
-        if (!isMountedRef.current || hasQrExpiredRef.current) {
+        if (!isMountedRef.current) {
           return;
         }
         const axiosError = err as AxiosError<ProblemDetail>;
@@ -141,7 +108,7 @@ export default function RegisterPage() {
         throw err;
       }
     },
-    [applyOnboardingState, clearPolling, clearQrTimers]
+    [applyOnboardingState, clearPolling]
   );
 
   const normalizedFormData = useMemo(
@@ -180,10 +147,6 @@ export default function RegisterPage() {
 
       setIsLoading(true);
       setError(null);
-      hasQrExpiredRef.current = false;
-      currentQrValueRef.current = null;
-      qrFirstRenderedAtRef.current = null;
-      clearQrTimers();
 
       try {
         const response = await api.post<RegisterResponse>('/api/auth/register', normalizedFormData);
@@ -202,7 +165,7 @@ export default function RegisterPage() {
         setIsLoading(false);
       }
     },
-    [clearQrTimers, isFormValid, normalizedFormData, router]
+    [isFormValid, normalizedFormData, router]
   );
 
   const handleContinueToDashboard = useCallback(() => {
@@ -218,8 +181,6 @@ export default function RegisterPage() {
       return;
     }
 
-    hasQrExpiredRef.current = false;
-    currentQrValueRef.current = null;
     setIsRetrying(true);
     setError(null);
     setSuccessData((current) => {
@@ -241,7 +202,7 @@ export default function RegisterPage() {
 
       applyOnboardingState(response.data);
 
-      if (response.data.status !== 'READY' && response.data.status !== 'FAILED') {
+      if (!isTerminalOnboardingStatus(response.data.status)) {
         void fetchOnboardingStatus(sellerId);
       }
     } catch (err) {
@@ -267,9 +228,8 @@ export default function RegisterPage() {
     return () => {
       isMountedRef.current = false;
       clearPolling();
-      clearQrTimers();
     };
-  }, [clearPolling, clearQrTimers]);
+  }, [clearPolling]);
 
   useEffect(() => {
     const reason = new URLSearchParams(window.location.search).get('reason');
@@ -283,11 +243,11 @@ export default function RegisterPage() {
     const token = authStorage.getToken();
     const status = successData?.whatsappProvisioningStatus;
 
-    if (!sellerId || !token || hasQrExpiredRef.current) {
+    if (!sellerId || !token) {
       clearPolling();
       return;
     }
-    if (status === 'READY' || status === 'FAILED') {
+    if (isTerminalOnboardingStatus(status)) {
       clearPolling();
       return;
     }
@@ -317,27 +277,19 @@ export default function RegisterPage() {
   ]);
 
   useEffect(() => {
-    const qrCodeBase64 = successData?.qrCodeBase64;
-    if (!qrCodeBase64 || hasQrExpiredRef.current) {
+    if (successData?.whatsappProvisioningStatus !== 'READY') {
       return;
     }
 
-    if (currentQrValueRef.current === qrCodeBase64) {
-      return;
-    }
-
-    currentQrValueRef.current = qrCodeBase64;
-    qrFirstRenderedAtRef.current = Date.now();
-    clearQrTimers();
-
-    qrExpiryTimeoutRef.current = window.setTimeout(() => {
-      handleQrExpired();
-    }, QR_TTL_MS);
-  }, [clearQrTimers, handleQrExpired, successData?.qrCodeBase64]);
+    clearPolling();
+    router.push('/dashboard/products');
+  }, [clearPolling, router, successData?.whatsappProvisioningStatus]);
 
   if (successData) {
     const canContinue = successData.whatsappProvisioningStatus === 'READY';
-    const hasFailed = successData.whatsappProvisioningStatus === 'FAILED';
+    const hasFailed =
+      successData.whatsappProvisioningStatus === 'FAILED' ||
+      successData.whatsappProvisioningStatus === 'DISCONNECTED';
 
     return (
       <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-slate-100 p-6 lg:p-12">
@@ -361,15 +313,22 @@ export default function RegisterPage() {
             </p>
           </div>
 
-          <p className="mx-auto mt-4 max-w-md leading-relaxed text-slate-600">
-            {successData.qrCodeBase64
-              ? 'Scan this QR code with your WhatsApp to activate your SmartTijara&apos;s AI assistant and start selling.'
-              : ` ${successData.registrationMessage}`}
+          <p className="mx-auto mt-4 max-w-md leading-relaxed text-slate-600 min-h-[3rem]">
+            {canContinue
+              ? 'WhatsApp is connected. Taking you to the dashboard...'
+              : successData.qrCodeBase64
+              ? "Scan this QR code with your WhatsApp to activate SmartTijara's AI assistant and start selling."
+              : successData.registrationMessage}
           </p>
 
           <div className="flex justify-center py-6">
             <div className="relative rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-              {successData.qrCodeBase64 ? (
+              {canContinue ? (
+                <div className="relative flex h-64 w-64 flex-col items-center justify-center gap-4 rounded-lg bg-emerald-50 text-emerald-700">
+                  <CheckCircle2 className="h-12 w-12" />
+                  <p className="text-sm font-bold uppercase">Connected</p>
+                </div>
+              ) : successData.qrCodeBase64 ? (
                 <div className="relative">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img

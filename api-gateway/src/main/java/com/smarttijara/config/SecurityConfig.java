@@ -11,6 +11,7 @@ import com.smarttijara.security.RequestLoggingFilter;
 import com.smarttijara.security.SpaCsrfTokenRequestHandler;
 import com.smarttijara.security.TenantContextEnrichmentFilter;
 import com.smarttijara.security.TenantCorsConfigurationSource;
+import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
@@ -49,6 +50,7 @@ public class SecurityConfig {
                         .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
                         .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
                         .ignoringRequestMatchers(
+                                "/error",
                                 "/api/chat/webhook/**",
                                 "/api/internal/**",
                                 "/api/webhook/notify-seller"
@@ -82,7 +84,8 @@ public class SecurityConfig {
                 })
                 .cors(cors -> cors.configurationSource(tenantCorsConfigurationSource))
                 .authorizeHttpRequests(authz -> authz
-                        .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ERROR).permitAll()
+                        .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
+                        .requestMatchers("/error").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/chat/webhook/**").permitAll()
                         .requestMatchers("/api/internal/**", "/api/webhook/notify-seller").permitAll()

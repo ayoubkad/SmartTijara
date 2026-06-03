@@ -24,6 +24,12 @@ public class GatewayAuthenticationEntryPoint implements AuthenticationEntryPoint
     public void commence(HttpServletRequest request,
                          HttpServletResponse response,
                          AuthenticationException authException) throws IOException, ServletException {
+        if (response.isCommitted()) {
+            log.debug("Skipping authentication challenge because the response is already committed path={}",
+                    LogSanitizer.sanitize(request.getRequestURI()));
+            return;
+        }
+
         log.warn("Authentication required: path={} remoteAddr={} requestId={}",
                 LogSanitizer.sanitize(request.getRequestURI()),
                 LogSanitizer.sanitize(request.getRemoteAddr()),

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useReducer, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import api, {
+  authStorage,
   ProblemDetail,
   WhatsAppOnboardingResponse,
   WhatsAppProvisioningStatus,
@@ -15,6 +16,10 @@ const QR_POLL_INTERVAL_MS = 3000;
 const POLL_BACKOFF_MULTIPLIER = 1.5;
 const MAX_POLL_INTERVAL_MS = 30000;
 const REDIRECT_DELAY_MS = 1500;
+
+function isTerminalOnboardingStatus(status: WhatsAppProvisioningStatus) {
+  return status === 'READY' || status === 'FAILED' || status === 'DISCONNECTED';
+}
 
 // ─────────────────────────────────────────────
 // Types & State Machine
@@ -55,10 +60,10 @@ function reducer(state: State, action: Action): State {
         ...state,
         status: action.payload.status,
         qrCode: action.payload.qrCodeBase64,
-        detail: action.payload.detail,
+        detail: action.payload.detail ?? state.detail,
         isLoading: false,
         pollInterval:
-            action.payload.status === 'READY' || action.payload.status === 'FAILED'
+            isTerminalOnboardingStatus(action.payload.status)
                 ? state.pollInterval
                 : Math.min(state.pollInterval * POLL_BACKOFF_MULTIPLIER, MAX_POLL_INTERVAL_MS),
       };
@@ -108,8 +113,19 @@ export default function WhatsAppOnboardingPage() {
   const isMountedRef = useRef(true);
   const isRetryingRef = useRef(false);
 
+  const pollIntervalRef = useRef(pollInterval);
+  useEffect(() => {
+    pollIntervalRef.current = pollInterval;
+  }, [pollInterval]);
+
+  const statusRef = useRef(status);
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+
   const isReady = status === 'READY';
-  const isFailed = status === 'FAILED';
+  const isFailed = status === 'FAILED' || status === 'DISCONNECTED';
+  const isExpired = status === 'AWAITING_SCAN' && !qrCode;
 
   // ── Cleanup ─────────────────────────────────
   const clearPolling = useCallback(() => {
@@ -132,6 +148,15 @@ export default function WhatsAppOnboardingPage() {
 
   // ── Fetch Logic ─────────────────────────────
   const fetchOnboardingStatus = useCallback(async () => {
+    const sellerId = authStorage.getSellerId();
+    if (!sellerId) {
+      dispatch({
+        type: 'SET_ERROR',
+        payload: 'Your session is missing. Please sign in again.',
+      });
+      return;
+    }
+
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -140,7 +165,7 @@ export default function WhatsAppOnboardingPage() {
 
     try {
       const response = await api.get<WhatsAppOnboardingResponse>(
-          '/api/auth/whatsapp/onboarding',
+          `/api/whatsapp/onboarding/${sellerId}`,
           { signal: controller.signal }
       );
 
@@ -148,13 +173,10 @@ export default function WhatsAppOnboardingPage() {
 
       dispatch({ type: 'SET_ONBOARDING', payload: response.data });
 
-      if (
-          response.data.status !== 'READY' &&
-          response.data.status !== 'FAILED'
-      ) {
+      if (!isTerminalOnboardingStatus(response.data.status)) {
         pollingTimeoutRef.current = setTimeout(
             fetchOnboardingStatus,
-            pollInterval
+            pollIntervalRef.current
         );
       }
     } catch (err) {
@@ -175,20 +197,30 @@ export default function WhatsAppOnboardingPage() {
         });
       }
     }
-  }, [pollInterval]);
+  }, []);
 
   // ── Retry Logic ─────────────────────────────
   const handleRetry = useCallback(async () => {
     if (isRetryingRef.current) return;
+    const sellerId = authStorage.getSellerId();
+    if (!sellerId) {
+      dispatch({
+        type: 'RETRY_ERROR',
+        payload: 'Your session is missing. Please sign in again.',
+      });
+      return;
+    }
+
     isRetryingRef.current = true;
     dispatch({ type: 'START_RETRY' });
 
     try {
-      await api.post('/api/auth/whatsapp/onboarding/retry');
+      await api.post(`/api/whatsapp/onboarding/${sellerId}/retry`);
 
       if (!isMountedRef.current) return;
 
       dispatch({ type: 'RETRY_SUCCESS' });
+      clearPolling();
       void fetchOnboardingStatus();
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -210,7 +242,7 @@ export default function WhatsAppOnboardingPage() {
     } finally {
       isRetryingRef.current = false;
     }
-  }, [fetchOnboardingStatus]);
+  }, [fetchOnboardingStatus, clearPolling]);
 
   // ── Auto-redirect when READY ────────────────
   useEffect(() => {
@@ -233,13 +265,22 @@ export default function WhatsAppOnboardingPage() {
 
     const handleVisibilityChange = () => {
       clearPolling();
-      if (document.visibilityState === 'visible' && !isReady && !isFailed) {
+      const currentStatus = statusRef.current;
+      const currentIsReady = currentStatus === 'READY';
+      const currentIsFailed = currentStatus === 'FAILED' || currentStatus === 'DISCONNECTED';
+      if (document.visibilityState === 'visible' && !currentIsReady && !currentIsFailed) {
         void fetchOnboardingStatus();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    void fetchOnboardingStatus();
+    
+    const currentStatus = statusRef.current;
+    const currentIsReady = currentStatus === 'READY';
+    const currentIsFailed = currentStatus === 'FAILED' || currentStatus === 'DISCONNECTED';
+    if (!currentIsReady && !currentIsFailed) {
+      void fetchOnboardingStatus();
+    }
 
     return () => {
       isMountedRef.current = false;
@@ -247,7 +288,7 @@ export default function WhatsAppOnboardingPage() {
       clearRedirectTimer();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [clearPolling, clearRedirectTimer, fetchOnboardingStatus, isReady, isFailed]);
+  }, [clearPolling, clearRedirectTimer, fetchOnboardingStatus]);
 
   // ── Render ──────────────────────────────────
   return (
@@ -291,7 +332,7 @@ export default function WhatsAppOnboardingPage() {
         )}
 
         {/* QR Section */}
-        {!isFailed && !isReady && (
+        {!isFailed && !isReady && !isExpired && (
           <div className="grid grid-cols-1 items-center gap-8 rounded-lg border border-slate-200 bg-slate-50 p-6 lg:grid-cols-2 lg:p-8">
             <div className="text-left space-y-6">
               <div className="space-y-4">
@@ -336,7 +377,7 @@ export default function WhatsAppOnboardingPage() {
         )}
 
         {/* Success / Failure Feedback */}
-        {(isReady || isFailed) && (
+        {(isReady || isFailed || isExpired) && (
           <div className="space-y-6 animate-scale-in">
              <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-lg border border-slate-200 bg-slate-50">
               {isReady ? (
@@ -346,22 +387,24 @@ export default function WhatsAppOnboardingPage() {
               )}
             </div>
             
-            {isFailed && (
+            {(isFailed || isExpired) && (
               <div className="space-y-4">
                 <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-                  {detail || 'The QR code has expired. Please generate a new one.'}
+                  {isExpired 
+                    ? 'Your WhatsApp QR code has expired. Please generate a new one to continue.' 
+                    : (detail || 'WhatsApp setup failed. Please try again.')}
                 </div>
                 <button
                   type="button"
                   onClick={handleRetry}
                   disabled={isRetrying}
-                  className="btn-brand w-full py-4"
+                  className="btn-brand w-full py-4 shadow-premium transition-all hover:scale-[1.02] active:scale-[0.98]"
                 >
                   {isRetrying ? (
                     <Loader2 className="h-5 w-5 animate-spin mx-auto" />
                   ) : (
                     <span className="flex items-center justify-center gap-2">
-                      <RotateCcw className="h-5 w-5" /> Generate New Code
+                      <RotateCcw className="h-5 w-5" /> Regenerate New Code
                     </span>
                   )}
                 </button>

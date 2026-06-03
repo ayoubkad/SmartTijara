@@ -54,6 +54,7 @@ public class ConversationService {
     private static final int MAX_HISTORY_LIMIT = 50;
     private static final String TERMINAL_FAILURE_LAST_MESSAGE = "⚠️ فشل الرد الآلي - يتطلب تدخل بشري";
     private static final String PREVIOUS_STATUS_KEY_PREFIX = "smarttijara:conversation:previous-status:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:";
     private static final RedisScript<Long> APPEND_HISTORY_SCRIPT = new DefaultRedisScript<>(
             """
             if redis.call('SET', KEYS[1], '1', 'PX', ARGV[1], 'NX') then
@@ -684,6 +685,8 @@ public class ConversationService {
     }
 
     private void doPublish(Conversation conversation) {
+        invalidateDashboardOverviewCache(conversation.getSellerId());
+
         String streamKey = STREAM_KEY_PREFIX + conversation.getSellerId();
         RecordId recordId;
         try {
@@ -722,6 +725,15 @@ public class ConversationService {
         } catch (Exception exception) {
             log.error("Could not publish inbox stream event conversationId={} error={}",
                     conversation.getId(), exception.getMessage(), exception);
+        }
+    }
+
+    private void invalidateDashboardOverviewCache(UUID sellerId) {
+        try {
+            redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+        } catch (Exception exception) {
+            log.warn("Could not invalidate dashboard overview cache sellerId={} error={}",
+                    sellerId, exception.getMessage());
         }
     }
 
@@ -930,6 +942,7 @@ public class ConversationService {
 
         String key = historyKey(sellerId, conversation.getCustomerPhone());
         redisTemplate.delete(key);
+        runAfterCommit(() -> invalidateDashboardOverviewCache(sellerId));
     }
 
     private static String truncate(String value, int maxLength) {

@@ -36,6 +36,10 @@ public class EvolutionWebhookSecurityFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
+        if (request.getDispatcherType() == jakarta.servlet.DispatcherType.ERROR
+                || request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC) {
+            return true;
+        }
         PathContainer path = PathContainer.parsePath(request.getRequestURI());
         return !WEBHOOK_WILDCARD_PATTERN.matches(path);
     }

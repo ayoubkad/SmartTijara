@@ -1,10 +1,15 @@
 package com.smarttijara.webhook;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 /**
  * Single writer for WhatsApp connectivity metadata in Redis (status, revision, pub/sub).
@@ -13,16 +18,222 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class WhatsAppRedisStatePublisher {
 
+    public static final String STATUS_PENDING = "PENDING";
+    public static final String STATUS_PROVISIONING = "PROVISIONING";
     public static final String STATUS_READY = "READY";
     public static final String STATUS_DISCONNECTED = "DISCONNECTED";
     public static final String STATUS_AWAITING_SCAN = "AWAITING_SCAN";
+    public static final String STATUS_FAILED = "FAILED";
 
     private static final String STATUS_KEY_PREFIX = "smarttijara:wa:status:";
+    private static final String QR_KEY_PREFIX = "smarttijara:wa:qr:";
+    private static final String ERROR_KEY_PREFIX = "smarttijara:wa:error:";
+    private static final String LEGACY_QR_KEY_PREFIX = "smarttijara:whatsapp:qrcode:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:";
+    private static final String WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX = "smarttijara:whatsapp:status:";
     private static final String REVISION_KEY_PREFIX = "smarttijara:wa:revision:";
     private static final String QR_UPDATED_AT_KEY_PREFIX = "smarttijara:wa:qr:updated_at:";
     private static final String EVENTS_CHANNEL_PREFIX = "smarttijara:wa:events:";
 
+    private static final RedisScript<Long> SET_STATUS_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
+            """
+            local current = redis.call('GET', KEYS[1])
+            if current == ARGV[1] then
+                return 0
+            end
+            redis.call('SET', KEYS[1], ARGV[2])
+            redis.call('DEL', KEYS[2])
+            return 1
+            """,
+            Long.class
+    );
+
+    private static final RedisScript<Long> RESET_FOR_RETRY_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
+            """
+            local current = redis.call('GET', KEYS[1])
+            if current == ARGV[1] then
+                return 0
+            end
+            redis.call('SET', KEYS[1], ARGV[2])
+            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6])
+            return 1
+            """,
+            Long.class
+    );
+
+    private static final RedisScript<Long> STORE_QR_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
+            """
+            local current = redis.call('GET', KEYS[1])
+            if current == ARGV[1] then
+                return 0
+            end
+            redis.call('SET', KEYS[1], ARGV[2])
+            redis.call('SET', KEYS[2], ARGV[3], 'EX', tonumber(ARGV[4]))
+            redis.call('SET', KEYS[7], ARGV[5])
+            redis.call('DEL', KEYS[3], KEYS[4], KEYS[5], KEYS[6])
+            return 1
+            """,
+            Long.class
+    );
+
+    private static final RedisScript<Long> MARK_FAILED_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
+            """
+            local current = redis.call('GET', KEYS[1])
+            if current == ARGV[1] then
+                return 0
+            end
+            redis.call('SET', KEYS[1], ARGV[2])
+            redis.call('SET', KEYS[2], ARGV[3])
+            redis.call('DEL', KEYS[3], KEYS[4], KEYS[5])
+            return 1
+            """,
+            Long.class
+    );
+
+    private static final RedisScript<Long> MARK_CONNECTED_SCRIPT = new DefaultRedisScript<>(
+            """
+            redis.call('SET', KEYS[1], ARGV[1])
+            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6])
+            return 1
+            """,
+            Long.class
+    );
+
+    private static final RedisScript<Long> MARK_DISCONNECTED_SCRIPT = new DefaultRedisScript<>(
+            """
+            redis.call('SET', KEYS[1], ARGV[1])
+            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5])
+            return 1
+            """,
+            Long.class
+    );
+
     private final StringRedisTemplate redisTemplate;
+
+    public String getStatus(UUID sellerId) {
+        return redisTemplate.opsForValue().get(statusKey(sellerId));
+    }
+
+    public boolean isReady(UUID sellerId) {
+        return STATUS_READY.equalsIgnoreCase(getStatus(sellerId));
+    }
+
+    public boolean beginProvisioningUnlessReady(UUID sellerId) {
+        Long updated = redisTemplate.execute(
+                SET_STATUS_UNLESS_READY_SCRIPT,
+                List.of(statusKey(sellerId), errorKey(sellerId)),
+                STATUS_READY,
+                STATUS_PROVISIONING
+        );
+        boolean changed = changed(updated);
+        if (changed) {
+            publishStateChange(sellerId, "onboarding.provisioning");
+        }
+        return changed;
+    }
+
+    public boolean resetForRetryUnlessReady(UUID sellerId) {
+        Long updated = redisTemplate.execute(
+                RESET_FOR_RETRY_UNLESS_READY_SCRIPT,
+                List.of(
+                        statusKey(sellerId),
+                        qrKey(sellerId),
+                        errorKey(sellerId),
+                        legacyQrKey(sellerId),
+                        dashboardOverviewCacheKey(sellerId),
+                        whatsappSettingsStatusCacheKey(sellerId)
+                ),
+                STATUS_READY,
+                STATUS_PENDING
+        );
+        boolean changed = changed(updated);
+        if (changed) {
+            publishStateChange(sellerId, "onboarding.retry");
+        }
+        return changed;
+    }
+
+    public boolean storeQrCodeUnlessReady(UUID sellerId, String qrCodeBase64, Duration ttl) {
+        if (!StringUtils.hasText(qrCodeBase64)) {
+            return false;
+        }
+
+        Long updated = redisTemplate.execute(
+                STORE_QR_UNLESS_READY_SCRIPT,
+                List.of(
+                        statusKey(sellerId),
+                        qrKey(sellerId),
+                        errorKey(sellerId),
+                        legacyQrKey(sellerId),
+                        dashboardOverviewCacheKey(sellerId),
+                        whatsappSettingsStatusCacheKey(sellerId),
+                        qrUpdatedAtKey(sellerId)
+                ),
+                STATUS_READY,
+                STATUS_AWAITING_SCAN,
+                qrCodeBase64,
+                String.valueOf(Math.max(ttl.toSeconds(), 1)),
+                Instant.now().toString()
+        );
+        boolean changed = changed(updated);
+        if (changed) {
+            publishStateChange(sellerId, "qrcode.updated");
+        }
+        return changed;
+    }
+
+    public boolean markFailedUnlessReady(UUID sellerId, String detail) {
+        String safeDetail = StringUtils.hasText(detail) ? detail : "WhatsApp provisioning failed.";
+        Long updated = redisTemplate.execute(
+                MARK_FAILED_UNLESS_READY_SCRIPT,
+                List.of(
+                        statusKey(sellerId),
+                        errorKey(sellerId),
+                        qrKey(sellerId),
+                        dashboardOverviewCacheKey(sellerId),
+                        whatsappSettingsStatusCacheKey(sellerId)
+                ),
+                STATUS_READY,
+                STATUS_FAILED,
+                safeDetail
+        );
+        boolean changed = changed(updated);
+        if (changed) {
+            publishStateChange(sellerId, "onboarding.failed");
+        }
+        return changed;
+    }
+
+    public void markConnected(UUID sellerId) {
+        redisTemplate.execute(
+                MARK_CONNECTED_SCRIPT,
+                List.of(
+                        statusKey(sellerId),
+                        qrKey(sellerId),
+                        legacyQrKey(sellerId),
+                        errorKey(sellerId),
+                        dashboardOverviewCacheKey(sellerId),
+                        whatsappSettingsStatusCacheKey(sellerId)
+                ),
+                STATUS_READY
+        );
+        publishStateChange(sellerId, "connection.connected");
+    }
+
+    public void markDisconnected(UUID sellerId) {
+        redisTemplate.execute(
+                MARK_DISCONNECTED_SCRIPT,
+                List.of(
+                        statusKey(sellerId),
+                        qrKey(sellerId),
+                        legacyQrKey(sellerId),
+                        dashboardOverviewCacheKey(sellerId),
+                        whatsappSettingsStatusCacheKey(sellerId)
+                ),
+                STATUS_DISCONNECTED
+        );
+        publishStateChange(sellerId, "connection.disconnected");
+    }
 
     public void publishStateChange(UUID sellerId, String eventType) {
         redisTemplate.opsForValue().increment(REVISION_KEY_PREFIX + sellerId);
@@ -36,5 +247,33 @@ public class WhatsAppRedisStatePublisher {
 
     public static String statusKey(UUID sellerId) {
         return STATUS_KEY_PREFIX + sellerId;
+    }
+
+    public static String qrKey(UUID sellerId) {
+        return QR_KEY_PREFIX + sellerId;
+    }
+
+    public static String errorKey(UUID sellerId) {
+        return ERROR_KEY_PREFIX + sellerId;
+    }
+
+    private static String legacyQrKey(UUID sellerId) {
+        return LEGACY_QR_KEY_PREFIX + sellerId;
+    }
+
+    private static String dashboardOverviewCacheKey(UUID sellerId) {
+        return DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId;
+    }
+
+    private static String whatsappSettingsStatusCacheKey(UUID sellerId) {
+        return WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX + sellerId;
+    }
+
+    private static String qrUpdatedAtKey(UUID sellerId) {
+        return QR_UPDATED_AT_KEY_PREFIX + sellerId;
+    }
+
+    private static boolean changed(Long value) {
+        return value != null && value == 1L;
     }
 }
