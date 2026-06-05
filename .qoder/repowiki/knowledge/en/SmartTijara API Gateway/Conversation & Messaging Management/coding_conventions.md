@@ -1,0 +1,3 @@
+- Services use `runAfterCommit` to defer Redis publishing until the surrounding database transaction successfully commits, ensuring data consistency.
+- Phone numbers are normalized using a shared `PhoneNormalizer` utility before any storage or lookup operations to ensure canonical formatting.
+- Internal and public controllers enforce seller ownership by extracting `sellerId` from the `AuthenticatedSeller` principal and passing it as a mandatory argument to service methods.

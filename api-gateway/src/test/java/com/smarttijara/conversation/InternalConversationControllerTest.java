@@ -1,7 +1,9 @@
 package com.smarttijara.conversation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.smarttijara.auth.Seller;
@@ -11,14 +13,17 @@ import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
 
 class InternalConversationControllerTest {
 
     @Test
-    void escalateMarksConversationAndAlertsSeller() {
+    void escalateMarksConversationAndAlertsSeller() throws Exception {
         UUID sellerId = UUID.randomUUID();
         String userId = "212600000000";
         String correlationId = "ERR-ABC12345";
@@ -27,16 +32,17 @@ class InternalConversationControllerTest {
         CapturingConversationService conversationService = new CapturingConversationService();
         CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        InternalConversationController controller = new InternalConversationController(
-                conversationService,
-                sellerRepositoryReturning(Optional.of(seller)),
-                evolutionApiService,
-                redisTemplate
-        );
+        InternalConversationController controller = controller(
+                conversationService, sellerRepositoryReturning(Optional.of(seller)), evolutionApiService, redisTemplate);
 
-        ResponseEntity<Void> response = controller.escalate(request);
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+        // Await async notification completion
+        controller.notifyFuture.get();
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().outcome()).isEqualTo(ConversationDTOs.EscalationResponse.OUTCOME_APPLIED);
+        assertThat(response.getBody().conversationId()).isNotNull();
         assertThat(conversationService.sellerId).isEqualTo(sellerId);
         assertThat(conversationService.customerPhone).isEqualTo(userId);
         assertThat(conversationService.reason).isEqualTo(request.reason());
@@ -50,7 +56,7 @@ class InternalConversationControllerTest {
     }
 
     @Test
-    void escalateStillReturnsOkWhenSellerNotificationFails() {
+    void escalateStillReturnsOkWhenSellerNotificationFails() throws Exception {
         UUID sellerId = UUID.randomUUID();
         String userId = "212600000000";
         InternalConversationController.EscalationRequest request = request(sellerId, userId, "ERR-FAIL1234");
@@ -58,16 +64,18 @@ class InternalConversationControllerTest {
         CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
         evolutionApiService.failure = new RuntimeException("Evolution down");
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        InternalConversationController controller = new InternalConversationController(
+        InternalConversationController controller = controller(
                 conversationService,
                 sellerRepositoryReturning(Optional.of(seller(sellerId, "212611111111"))),
                 evolutionApiService,
-                redisTemplate
-        );
+                redisTemplate);
 
-        ResponseEntity<Void> response = controller.escalate(request);
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+        // Await async notification completion
+        controller.notifyFuture.get();
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(response.getBody().outcome()).isEqualTo(ConversationDTOs.EscalationResponse.OUTCOME_APPLIED);
         assertThat(conversationService.sellerId).isEqualTo(sellerId);
         assertThat(conversationService.customerPhone).isEqualTo(userId);
         assertThat(evolutionApiService.calls).isEqualTo(1);
@@ -75,25 +83,97 @@ class InternalConversationControllerTest {
     }
 
     @Test
-    void escalateSkipsNotificationWhenSellerPhoneIsMissing() {
+    void escalateSkipsNotificationWhenSellerPhoneIsMissing() throws Exception {
         UUID sellerId = UUID.randomUUID();
         String userId = "212600000000";
         InternalConversationController.EscalationRequest request = request(sellerId, userId, "ERR-NOPHONE");
         CapturingConversationService conversationService = new CapturingConversationService();
         CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        InternalConversationController controller = new InternalConversationController(
+        InternalConversationController controller = controller(
                 conversationService,
                 sellerRepositoryReturning(Optional.of(seller(sellerId, " "))),
                 evolutionApiService,
-                redisTemplate
-        );
+                redisTemplate);
 
-        ResponseEntity<Void> response = controller.escalate(request);
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+        // Await async notification completion
+        controller.notifyFuture.get();
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         assertThat(evolutionApiService.calls).isZero();
         verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+    }
+
+    @Test
+    void escalateReturnsOkWhenSellerWasDeleted() {
+        UUID sellerId = UUID.randomUUID();
+        String userId = "212600000000";
+        InternalConversationController.EscalationRequest request = request(sellerId, userId, "ERR-DELETED1");
+        CapturingConversationService conversationService = new CapturingConversationService();
+        conversationService.throwSellerDeleted = true;
+        CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        InternalConversationController controller = controller(
+                conversationService,
+                sellerRepositoryReturning(Optional.of(seller(sellerId, "212611111111"))),
+                evolutionApiService,
+                redisTemplate);
+
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().outcome()).isEqualTo(ConversationDTOs.EscalationResponse.OUTCOME_IGNORED);
+        assertThat(response.getBody().reason()).isEqualTo(ConversationDTOs.EscalationResponse.REASON_SELLER_DELETED);
+        assertThat(conversationService.calls).isEqualTo(1);
+        assertThat(evolutionApiService.calls).isZero();
+        assertThat(controller.notifyFuture).isNull();
+        verify(redisTemplate, never()).delete(anyString());
+    }
+
+    @Test
+    void escalateBlocksUnsupportedStatusWithoutCreatingConversation() {
+        UUID sellerId = UUID.randomUUID();
+        String userId = "212600000000";
+        // An unsupported status — escalation MUST be blocked
+        InternalConversationController.EscalationRequest request = new InternalConversationController.EscalationRequest(
+                sellerId, userId, "AI_HANDLING", "ERR-BADSTAT", "test reason");
+        CapturingConversationService conversationService = new CapturingConversationService();
+        CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        InternalConversationController controller = controller(
+                conversationService,
+                sellerRepositoryReturning(Optional.of(seller(sellerId, "212611111111"))),
+                evolutionApiService,
+                redisTemplate);
+
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(response.getBody().outcome()).isEqualTo(ConversationDTOs.EscalationResponse.OUTCOME_IGNORED);
+        assertThat(response.getBody().reason()).isEqualTo(ConversationDTOs.EscalationResponse.REASON_UNSUPPORTED_STATUS);
+        assertThat(conversationService.calls).isZero();
+        assertThat(evolutionApiService.calls).isZero();
+    }
+
+    private static InternalConversationController controller(
+            CapturingConversationService conversationService,
+            SellerRepository sellerRepository,
+            CapturingEvolutionApiService evolutionApiService,
+            StringRedisTemplate redisTemplate
+    ) {
+        return new InternalConversationController(
+                conversationService,
+                sellerRepository,
+                evolutionApiService,
+                redisTemplate,
+                directExecutor()
+        );
+    }
+
+    /** Runs notification tasks inline so tests can await {@code notifyFuture} deterministically. */
+    private static Executor directExecutor() {
+        return Runnable::run;
     }
 
     private static InternalConversationController.EscalationRequest request(
@@ -148,12 +228,14 @@ class InternalConversationControllerTest {
 
     private static class CapturingConversationService extends ConversationService {
 
+        int calls;
+        boolean throwSellerDeleted;
         private UUID sellerId;
         private String customerPhone;
         private String reason;
 
         CapturingConversationService() {
-            super(null, null, null, null);
+            super(null, null, null, null, null);
         }
 
         @Override
@@ -162,6 +244,10 @@ class InternalConversationControllerTest {
                 String customerPhone,
                 String reason
         ) {
+            calls++;
+            if (throwSellerDeleted) {
+                throw new SellerDeletedException(sellerId);
+            }
             this.sellerId = sellerId;
             this.customerPhone = customerPhone;
             this.reason = reason;

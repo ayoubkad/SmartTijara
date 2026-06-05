@@ -35,6 +35,10 @@ GUARDIAN_INTERVAL = MESSAGE_DEBOUNCE_SECONDS * 2
 GUARDIAN_SET = "smarttijara:active_buffers"
 PENDING_SYNC_SET = os.getenv("PENDING_SYNC_KEY", "smarttijara:pending_state_syncs")
 
+# Gateway returns 204 No Content when the seller row was deleted (abandoned onboarding cleanup).
+UPSERT_SKIP_REASON_SELLER_DELETED = "SELLER_DELETED"
+MAX_PENDING_SYNC_RETRIES = int(os.getenv("PENDING_SYNC_MAX_RETRIES", "5"))
+
 LUA_EXTEND_LOCK = """
 -- KEYS[1] = lock_key
 -- ARGV[1] = lock_token
@@ -392,26 +396,10 @@ class ChatWorker:
                             # Execute force-flush via locked pipeline
                             await self._run_locked_pipeline(seller_id, user_id, "")
 
-                # 2. Terminal State Sync Replay
+                # 2. Terminal State Sync Replay (finite retries — correctif F)
                 pending_syncs = await self.redis.smembers(PENDING_SYNC_SET)
                 for sync_json in pending_syncs:
-                    try:
-                        sync_data = json.loads(sync_json)
-                        await self._upsert_conversation(
-                            seller_id=sync_data["seller_id"],
-                            sender_phone=sync_data["sender_phone"],
-                            customer_name=None,
-                            last_message=sync_data["last_message"],
-                            status=sync_data["status"],
-                            delta=sync_data["delta"],
-                            record_history=False
-                        )
-                        # Success! Remove from pending
-                        await self.redis.srem(PENDING_SYNC_SET, sync_json)
-                        log.info(f"Guardian: Successfully replayed state sync for {sync_data['seller_id']}/{sync_data['sender_phone']}")
-                    except Exception as e:
-                        # Log error but don't re-add (it's still in the set)
-                        log.error(f"Guardian: Failed to replay state sync: {e}")
+                    await self._replay_pending_sync(sync_json)
 
             except asyncio.CancelledError:
                 break
@@ -675,6 +663,12 @@ class ChatWorker:
                 message_id=last_effective_msg_id,
                 created_at=last_created_at,
             )
+
+            if self._is_upsert_skipped(conversation):
+                log.info(
+                    f"Seller was deleted; skipping AI batch seller={seller_id} user={sender_phone}"
+                )
+                return
 
             if conversation.get("status") == "HUMAN_TAKEN":
                 log.info(f"Conversation is HUMAN_TAKEN; aborting batch AI call for seller={seller_id}, user={sender_phone}")
@@ -968,6 +962,95 @@ class ChatWorker:
         except Exception as e:
             log.error(f"Failed to send fallback reply: {e}")
 
+    @staticmethod
+    def _is_upsert_skipped(result: Dict[str, object]) -> bool:
+        return result.get("skipped") is True
+
+    @staticmethod
+    def _is_permanent_upsert_failure(exc: BaseException) -> bool:
+        """Failures that must not be retried by the guardian (seller gone, definitive client errors)."""
+        if isinstance(exc, httpx.HTTPStatusError):
+            response = exc.response
+            if response is None:
+                return False
+            if response.status_code in (204, 404):
+                return True
+            body = (response.text or "")[:300].lower()
+            if "seller" in body and "not found" in body:
+                return True
+        return False
+
+    async def _replay_pending_sync(self, sync_json: str) -> None:
+        try:
+            sync_data = json.loads(sync_json)
+        except json.JSONDecodeError as decode_err:
+            log.error(f"Guardian: invalid pending sync payload, dropping: {decode_err}")
+            await self.redis.srem(PENDING_SYNC_SET, sync_json)
+            return
+
+        try:
+            result = await self._upsert_conversation(
+                seller_id=sync_data["seller_id"],
+                sender_phone=sync_data["sender_phone"],
+                customer_name=None,
+                last_message=sync_data["last_message"],
+                status=sync_data["status"],
+                delta=sync_data["delta"],
+                record_history=False,
+            )
+            await self.redis.srem(PENDING_SYNC_SET, sync_json)
+            if self._is_upsert_skipped(result):
+                log.info(
+                    "Guardian: dropped terminal state sync (seller deleted) "
+                    f"seller={sync_data['seller_id']} phone={sync_data['sender_phone']}"
+                )
+            else:
+                log.info(
+                    "Guardian: Successfully replayed state sync for "
+                    f"{sync_data['seller_id']}/{sync_data['sender_phone']}"
+                )
+        except Exception as exc:
+            if self._is_permanent_upsert_failure(exc):
+                await self.redis.srem(PENDING_SYNC_SET, sync_json)
+                log.info(
+                    "Guardian: dropped terminal state sync (permanent failure) "
+                    f"seller={sync_data.get('seller_id')} phone={sync_data.get('sender_phone')}: {exc}"
+                )
+                return
+            await self._schedule_pending_sync_retry(sync_json, sync_data, exc)
+
+    async def _schedule_pending_sync_retry(
+            self,
+            sync_json: str,
+            sync_data: Dict[str, object],
+            error: Exception,
+    ) -> None:
+        retries = int(sync_data.get("retry_count", 0))
+        await self.redis.srem(PENDING_SYNC_SET, sync_json)
+
+        if retries >= MAX_PENDING_SYNC_RETRIES:
+            log.error(
+                "Guardian: giving up on pending state sync after %s retries "
+                "seller=%s phone=%s error=%s",
+                MAX_PENDING_SYNC_RETRIES,
+                sync_data.get("seller_id"),
+                sync_data.get("sender_phone"),
+                error,
+            )
+            return
+
+        sync_data["retry_count"] = retries + 1
+        new_json = json.dumps(sync_data)
+        await self.redis.sadd(PENDING_SYNC_SET, new_json)
+        log.warning(
+            "Guardian: pending state sync retry %s/%s seller=%s phone=%s error=%s",
+            retries + 1,
+            MAX_PENDING_SYNC_RETRIES,
+            sync_data.get("seller_id"),
+            sync_data.get("sender_phone"),
+            error,
+        )
+
     async def _upsert_conversation(
             self,
             seller_id: str,
@@ -979,7 +1062,7 @@ class ChatWorker:
             record_history: bool = True,
             message_id: Optional[str] = None,
             created_at: Optional[str] = None,
-    ) -> Dict[str, str]:
+    ) -> Dict[str, object]:
         upsert_url = f"{self._gateway_base_url()}/api/internal/conversations/upsert"
         payload = {
             "sellerId": seller_id,
@@ -996,6 +1079,11 @@ class ChatWorker:
         async with httpx.AsyncClient() as client:
             response = await client.put(upsert_url, json=payload, timeout=30.0)
             response.raise_for_status()
+            if response.status_code == 204 or not response.content:
+                log.info(
+                    f"Upsert skipped (seller deleted) seller={seller_id} user={sender_phone}"
+                )
+                return {"skipped": True, "reason": UPSERT_SKIP_REASON_SELLER_DELETED}
             return response.json()
 
     async def _sync_terminal_failure(self, seller_id: str, sender_phone: str):
@@ -1004,10 +1092,11 @@ class ChatWorker:
             "sender_phone": sender_phone,
             "last_message": "⚠️ فشل الرد الآلي - يتطلب تدخل بشري",
             "status": "REQUIRES_ATTENTION",
-            "delta": 10
+            "delta": 10,
+            "retry_count": 0,
         }
         try:
-            await self._upsert_conversation(
+            result = await self._upsert_conversation(
                 seller_id=seller_id,
                 sender_phone=sender_phone,
                 customer_name=None,
@@ -1016,6 +1105,11 @@ class ChatWorker:
                 delta=sync_payload["delta"],
                 record_history=False
             )
+            if self._is_upsert_skipped(result):
+                log.info(
+                    f"Terminal state sync skipped (seller deleted) seller={seller_id} user={sender_phone}"
+                )
+                return
         except Exception as state_err:
             log.error(f"Failed to sync conversation state to REQUIRES_ATTENTION: {state_err}. Writing to fallback set.")
             try:

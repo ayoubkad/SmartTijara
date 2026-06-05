@@ -1,0 +1,3 @@
+- Configuration properties are grouped under `smarttijara` prefix in `application.yml` and bound to `@ConfigurationProperties` classes in the `config` package.
+- Global exception handling is centralized in `GlobalExceptionHandler` using Spring Problem Details, ensuring consistent error responses across all child modules.
+- Asynchronous operations use named thread pools (e.g., `webhookExecutor`, `aiCallExecutor`) configured in `AsyncConfig` to isolate resource usage between domains.

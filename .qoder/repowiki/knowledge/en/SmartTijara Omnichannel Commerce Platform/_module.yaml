@@ -1,0 +1,47 @@
+schema_version: 1
+module_path: ""
+title: SmartTijara Omnichannel Commerce Platform
+scope:
+    - README.md
+    - SECURITY.md
+    - GEMINI.md
+    - .gitignore
+    - docker-compose.yml
+    - docker-compose.prod.yml
+    - package.json
+    - package-lock.json
+    - qodana.yaml
+    - ci_full_test.sh
+    - run_fastapi_tests.sh
+    - test_plan.md
+    - .env
+    - .env.example
+    - diff.patch
+    - ecommerce_agent_optimized_architecture.svg
+    - fix_active_status.py
+    - fix_frontend.py
+    - patch_connection.py
+    - patch_controller_test.py
+    - patch_fastapi.py
+    - patch_fastapi_refresh.py
+    - patch_lenient.py
+    - patch_main.py
+    - patch_main_final.py
+    - patch_main_restore.py
+    - patch_mocks.py
+    - patch_qrcode_test.py
+    - patch_service.py
+    - patch_service2.py
+    - patch_test.py
+    - patch_test_safe.py
+    - patch_tests.py
+    - reproduce_crash.py
+    - test_db.py
+    - test_post.py
+    - test_redis_set.py
+    - test_request.py
+    - test_serialize.java
+    - update_evolution_webhook.py
+source_files: []
+depends_on: []
+related_to: []

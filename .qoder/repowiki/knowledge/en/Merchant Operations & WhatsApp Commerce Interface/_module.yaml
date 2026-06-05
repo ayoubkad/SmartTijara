@@ -1,0 +1,8 @@
+schema_version: 1
+module_path: web_widget
+title: Merchant Operations & WhatsApp Commerce Interface
+scope:
+    - web-widget/
+source_files: []
+depends_on: []
+related_to: []

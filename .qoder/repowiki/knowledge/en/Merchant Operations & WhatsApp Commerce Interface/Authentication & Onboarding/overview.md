@@ -1,0 +1,1 @@
+Manages user authentication, registration, and WhatsApp business account onboarding through a polished, animated interface.

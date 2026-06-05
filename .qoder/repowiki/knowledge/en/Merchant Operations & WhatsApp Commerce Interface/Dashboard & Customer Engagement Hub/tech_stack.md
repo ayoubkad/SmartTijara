@@ -1,0 +1,4 @@
+- **Next.js App Router**: Client-side rendering (`'use client'`) for interactive dashboard components.
+- **TanStack Query**: Used for complex data synchronization in `page.tsx` files (e.g., `useDashboardOverview`).
+- **Server-Sent Events (SSE)**: Implemented via native `EventSource` in `useConversationStream.ts` for low-latency chat updates.
+- **Lucide React**: Primary iconography library used across all layout and page components.

@@ -1,0 +1,1 @@
+Orchestrates seller onboarding, real-time WhatsApp messaging, and AI-driven product ingestion through a unified, tenant-aware Spring Boot entry point.

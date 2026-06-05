@@ -1,0 +1,1 @@
+Spring Boot with JPA/Hibernate, Redis Streams (StringRedisTemplate) for decoupled AI ingestion events, Apache Commons CSV for bulk import parsing, Micrometer counters (smarttijara.ai.ingest.success/failure) for observability.

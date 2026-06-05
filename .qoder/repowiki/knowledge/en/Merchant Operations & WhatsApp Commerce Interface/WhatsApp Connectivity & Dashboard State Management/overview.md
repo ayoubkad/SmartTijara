@@ -1,0 +1,1 @@
+Manages WhatsApp session lifecycle, real-time event streaming, and dashboard data aggregation for merchant-facing widgets.

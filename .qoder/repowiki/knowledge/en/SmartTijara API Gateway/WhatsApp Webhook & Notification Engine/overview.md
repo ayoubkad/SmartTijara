@@ -1,0 +1,1 @@
+Processes incoming WhatsApp events, manages seller notifications, and orchestrates AI-driven live chat responses with robust idempotency.

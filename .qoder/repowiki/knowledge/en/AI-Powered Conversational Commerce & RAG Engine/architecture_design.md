@@ -1,0 +1,5 @@
+- **Entry Point**: `app/main.py` exposes a FastAPI application with a lifespan-managed startup/shutdown cycle that initializes database pools and starts background workers.
+- **Core Logic**: Implements a Retrieval-Augmented Generation (RAG) pipeline where `chat_with_agent` orchestrates interactions between the Google Gemini API, a Redis-backed session store (`app/db.py:RedisStore`), and a PostgreSQL/pgvector hybrid search engine (`app/db.py:PgVectorStore`).
+- **Background Processing**: Uses two dedicated Redis Stream consumers (`app/worker.py:IngestionWorker` for product embeddings and `app/chat_worker.py:ChatWorker` for debounced message processing) to handle high-throughput asynchronous tasks.
+- **Observability**: Integrates Langfuse tracing via `app/langfuse_tracing.py` to monitor LLM calls and user sessions with PII masking.
+- **External Integration**: Communicates with a Spring Boot gateway for WhatsApp media delivery, conversation state synchronization, and human-handoff escalations.

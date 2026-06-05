@@ -1,0 +1,5 @@
+- **Layering**: Follows a standard Controller-Service-Repository pattern. `ConversationController` handles public seller API, while `ConversationInternalController` and `InternalConversationController` manage internal/AI-triggered state changes.
+- **Real-time Engine**: `ConversationSseBroker` implements a multi-tenant SSE distribution system using Redis Pub/Sub for event fan-out and Redis Streams for message replay/missed-event recovery.
+- **Data Persistence**: Uses JPA (`ConversationRepository`) for durable conversation metadata (status, priority) and Redis Lists (`ConversationService.appendHistory`) for high-performance, TTL-managed chat history.
+- **Classification Logic**: `MessageClassifier` provides keyword-based intent detection (e.g., escalation to 'REQUIRES_ATTENTION' or 'HOT_LEAD') which drives the conversation priority scoring system.
+- **Resilience**: Includes a Dead Letter Queue mechanism (`FailedAgentReplyService`) with distributed locking to retry failed AI-to-customer messages.

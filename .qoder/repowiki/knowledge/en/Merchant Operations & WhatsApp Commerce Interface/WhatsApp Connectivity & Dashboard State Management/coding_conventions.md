@@ -1,0 +1,4 @@
+- Custom hooks return enriched objects containing both the primary data entity (e.g., `whatsappStatus`) and derived UI flags (e.g., `isLoading`, `isFetching`, `isError`) to simplify component logic.
+- API response interfaces use snake_case (matching backend JSON) while internal TypeScript types use camelCase, with transformation logic encapsulated within hook query functions.
+- Polling intervals are dynamically adjusted based on connection state (frequent polling when disconnected/waiting for scan, infrequent when stable) to balance responsiveness and server load.
+- QR code display logic implements a 'stale-while-revalidate' pattern using `useRef` to retain the last known valid QR code during brief polling gaps or fetch errors.

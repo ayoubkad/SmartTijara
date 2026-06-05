@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.boot.actuate.health.Status;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
 import java.util.concurrent.Executor;
@@ -20,24 +21,30 @@ public class AsyncExecutorHealthIndicator implements HealthIndicator {
     @Qualifier("aiCallExecutor")
     private final Executor aiCallExecutor;
 
+    @Qualifier("escalationNotificationExecutor")
+    private final Executor escalationNotificationExecutor;
+
     @Override
     public Health health() {
-        Health.Builder webhookHealth = checkExecutor("webhook", webhookExecutor);
-        Health.Builder aiCallHealth = checkExecutor("ai-call", aiCallExecutor);
+        Health webhook = checkExecutor("webhook", webhookExecutor).build();
+        Health aiCall = checkExecutor("ai-call", aiCallExecutor).build();
+        Health escalation = checkExecutor("escalation-notification", escalationNotificationExecutor).build();
 
-        Health webhook = webhookHealth.build();
-        Health aiCall = aiCallHealth.build();
-
-        Status overallStatus = determineOverallStatus(webhook.getStatus(), aiCall.getStatus());
+        Status overallStatus = determineOverallStatus(
+                webhook.getStatus(),
+                determineOverallStatus(aiCall.getStatus(), escalation.getStatus())
+        );
 
         return Health.status(overallStatus)
                 .withDetail("webhookExecutor", webhook.getDetails())
                 .withDetail("aiCallExecutor", aiCall.getDetails())
+                .withDetail("escalationNotificationExecutor", escalation.getDetails())
                 .build();
     }
 
     private Health.Builder checkExecutor(String name, Executor executor) {
-        if (!(executor instanceof ThreadPoolExecutor threadPoolExecutor)) {
+        ThreadPoolExecutor threadPoolExecutor = resolveThreadPool(executor);
+        if (threadPoolExecutor == null) {
             return Health.unknown().withDetail(name, "Not a ThreadPoolExecutor");
         }
 
@@ -47,7 +54,7 @@ public class AsyncExecutorHealthIndicator implements HealthIndicator {
 
         int queueSize = threadPoolExecutor.getQueue().size();
         int queueCapacity = queueSize + threadPoolExecutor.getQueue().remainingCapacity();
-        double usage = (double) queueSize / queueCapacity;
+        double usage = queueCapacity > 0 ? (double) queueSize / queueCapacity : 0.0;
 
         Health.Builder builder;
         if (usage > 0.95) {
@@ -64,6 +71,16 @@ public class AsyncExecutorHealthIndicator implements HealthIndicator {
                 .withDetail("usage", String.format("%.2f%%", usage * 100))
                 .withDetail("activeThreads", threadPoolExecutor.getActiveCount())
                 .withDetail("poolSize", threadPoolExecutor.getPoolSize());
+    }
+
+    private static ThreadPoolExecutor resolveThreadPool(Executor executor) {
+        if (executor instanceof ThreadPoolExecutor threadPoolExecutor) {
+            return threadPoolExecutor;
+        }
+        if (executor instanceof ThreadPoolTaskExecutor taskExecutor) {
+            return taskExecutor.getThreadPoolExecutor();
+        }
+        return null;
     }
 
     private Status determineOverallStatus(Status s1, Status s2) {

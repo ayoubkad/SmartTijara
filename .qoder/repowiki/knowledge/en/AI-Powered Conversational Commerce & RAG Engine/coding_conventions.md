@@ -1,0 +1,4 @@
+- All asynchronous database and cache operations are wrapped in try-except blocks with structured logging using `sanitize_log_value` to prevent log injection and ensure clean output.
+- Distributed locks in Redis (e.g., for dashboard refreshes or chat debouncing) are implemented using Lua scripts or atomic SET NX commands with UUID tokens to ensure safe acquisition and release.
+- LLM interactions use a resilient retry mechanism (`call_gemini_with_retry`) that implements exponential backoff, time-budgeting, and automatic failover to a backup LLM provider on 429/503 errors.
+- PII protection is enforced in observability tools via a custom Langfuse masking function that hashes phone numbers and redacts email addresses before telemetry data is exported.

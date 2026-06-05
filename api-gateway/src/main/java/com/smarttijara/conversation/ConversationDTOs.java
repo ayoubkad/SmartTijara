@@ -102,4 +102,27 @@ public final class ConversationDTOs {
             long resolved
     ) {
     }
+
+    /**
+     * Internal escalation API result. HTTP 2xx is always returned so the AI service does not retry;
+     * {@code outcome} distinguishes a real escalation from an intentional no-op.
+     */
+    public record EscalationResponse(
+            String outcome,
+            String reason,
+            UUID conversationId
+    ) {
+        public static final String OUTCOME_APPLIED = "APPLIED";
+        public static final String OUTCOME_IGNORED = "IGNORED";
+        public static final String REASON_UNSUPPORTED_STATUS = "UNSUPPORTED_STATUS";
+        public static final String REASON_SELLER_DELETED = "SELLER_DELETED";
+
+        public static EscalationResponse applied(UUID conversationId) {
+            return new EscalationResponse(OUTCOME_APPLIED, null, conversationId);
+        }
+
+        public static EscalationResponse ignored(String reason) {
+            return new EscalationResponse(OUTCOME_IGNORED, reason, null);
+        }
+    }
 }

@@ -1,0 +1,1 @@
+Provides a comprehensive admin interface for monitoring AI-driven customer interactions, managing product inventories, and configuring agent behavior.

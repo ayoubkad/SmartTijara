@@ -1,0 +1,3 @@
+- **Redis Lua Scripting**: Used in `LiveChatDebouncer` for atomic sliding-window debounce logic (`PUSH_AND_TOUCH_DEADLINE_LUA`, `FLUSH_IF_DUE_LUA`).
+- **ZXing Library**: Integrated in `MessageProcessingService` to render raw QR code strings into Base64 PNG images for seller onboarding.
+- **Spring Retry**: Applied in `EvolutionApiService` with `@Retryable` and `@Recover` for resilient WhatsApp API communication.

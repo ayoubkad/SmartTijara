@@ -1,0 +1,4 @@
+- Use `conversationIdKey` utility for consistent conversation ID comparison across state updates and lookups.
+- Normalize phone numbers using `normalizePhone` from `@/lib/phone` before performing deduplication or matching logic.
+- Implement optimistic UI updates for outgoing messages, removing the temporary message once the server confirms the official one.
+- Enforce memory limits on message history by evicting the oldest messages when exceeding `MAX_MESSAGES_IN_MEMORY`.

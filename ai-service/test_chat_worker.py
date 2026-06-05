@@ -349,3 +349,195 @@ async def test_guardian_loop_replays_pending_syncs():
 
         mock_upsert.assert_called_once()
         mock_redis.srem.assert_called_once_with(PENDING_SYNC_SET, sync_json)
+
+
+@pytest.mark.asyncio
+async def test_upsert_conversation_handles_204_seller_deleted():
+    from app.chat_worker import UPSERT_SKIP_REASON_SELLER_DELETED
+
+    mock_response = MagicMock()
+    mock_response.status_code = 204
+    mock_response.content = b""
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.put = AsyncMock(return_value=mock_response)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        result = await chat_worker._upsert_conversation(
+            seller_id="s1",
+            sender_phone="212600000000",
+            customer_name=None,
+            last_message="hi",
+            status="AI_HANDLING",
+            delta=0,
+        )
+
+    assert result == {"skipped": True, "reason": UPSERT_SKIP_REASON_SELLER_DELETED}
+    assert chat_worker._is_upsert_skipped(result)
+
+
+@pytest.mark.asyncio
+async def test_sync_terminal_failure_skips_pending_when_seller_deleted():
+    with patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis:
+        mock_upsert.return_value = {"skipped": True, "reason": "SELLER_DELETED"}
+        mock_redis.sadd = AsyncMock()
+
+        await chat_worker._sync_terminal_failure("s1", "212658957078")
+
+        mock_redis.sadd.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_guardian_drops_pending_sync_when_seller_deleted():
+    from app.chat_worker import PENDING_SYNC_SET
+
+    sync_data = {
+        "seller_id": "s1",
+        "sender_phone": "p1",
+        "last_message": "msg",
+        "status": "REQUIRES_ATTENTION",
+        "delta": 10,
+    }
+    sync_json = json.dumps(sync_data)
+
+    with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert:
+
+        async def smembers_mock(key):
+            if key == GUARDIAN_SET:
+                return set()
+            if key == PENDING_SYNC_SET:
+                return {sync_json}
+            return set()
+
+        mock_redis.smembers = AsyncMock(side_effect=smembers_mock)
+        mock_redis.srem = AsyncMock()
+        mock_upsert.return_value = {"skipped": True, "reason": "SELLER_DELETED"}
+
+        chat_worker._running = True
+        sleep_count = 0
+
+        async def mock_sleep(_d):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count > 1:
+                raise asyncio.CancelledError()
+
+        with patch("asyncio.sleep", new=mock_sleep):
+            try:
+                await chat_worker._guardian_loop()
+            except asyncio.CancelledError:
+                pass
+            finally:
+                chat_worker._running = False
+
+        mock_upsert.assert_called_once()
+        mock_redis.srem.assert_called_once_with(PENDING_SYNC_SET, sync_json)
+
+
+def test_is_permanent_upsert_failure_detects_404():
+    import httpx
+    from app.chat_worker import ChatWorker
+
+    request = httpx.Request("PUT", "http://gateway/upsert")
+    response = httpx.Response(404, text="Seller not found", request=request)
+    err = httpx.HTTPStatusError("not found", request=request, response=response)
+    assert ChatWorker._is_permanent_upsert_failure(err) is True
+
+
+def test_is_permanent_upsert_failure_transient_503():
+    import httpx
+    from app.chat_worker import ChatWorker
+
+    request = httpx.Request("PUT", "http://gateway/upsert")
+    response = httpx.Response(503, text="unavailable", request=request)
+    err = httpx.HTTPStatusError("unavailable", request=request, response=response)
+    assert ChatWorker._is_permanent_upsert_failure(err) is False
+
+
+@pytest.mark.asyncio
+async def test_guardian_drops_pending_sync_on_http_404():
+    from app.chat_worker import PENDING_SYNC_SET
+    import httpx
+
+    sync_data = {
+        "seller_id": "s1",
+        "sender_phone": "p1",
+        "last_message": "msg",
+        "status": "REQUIRES_ATTENTION",
+        "delta": 10,
+        "retry_count": 0,
+    }
+    sync_json = json.dumps(sync_data)
+    request = httpx.Request("PUT", "http://gateway/upsert")
+    response = httpx.Response(404, text="Seller gone", request=request)
+    http_err = httpx.HTTPStatusError("not found", request=request, response=response)
+
+    with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert:
+        mock_redis.srem = AsyncMock()
+        mock_redis.sadd = AsyncMock()
+        mock_upsert.side_effect = http_err
+
+        await chat_worker._replay_pending_sync(sync_json)
+
+        mock_redis.srem.assert_called_once_with(PENDING_SYNC_SET, sync_json)
+        mock_redis.sadd.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_guardian_schedules_retry_on_transient_failure():
+    from app.chat_worker import PENDING_SYNC_SET
+
+    sync_data = {
+        "seller_id": "s1",
+        "sender_phone": "p1",
+        "last_message": "msg",
+        "status": "REQUIRES_ATTENTION",
+        "delta": 10,
+        "retry_count": 0,
+    }
+    sync_json = json.dumps(sync_data)
+
+    with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert:
+        mock_redis.srem = AsyncMock()
+        mock_redis.sadd = AsyncMock()
+        mock_upsert.side_effect = RuntimeError("gateway timeout")
+
+        await chat_worker._replay_pending_sync(sync_json)
+
+        mock_redis.srem.assert_called_once_with(PENDING_SYNC_SET, sync_json)
+        mock_redis.sadd.assert_called_once()
+        new_payload = json.loads(mock_redis.sadd.call_args.args[1])
+        assert new_payload["retry_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_guardian_gives_up_after_max_retries():
+    from app.chat_worker import PENDING_SYNC_SET, MAX_PENDING_SYNC_RETRIES
+
+    sync_data = {
+        "seller_id": "s1",
+        "sender_phone": "p1",
+        "last_message": "msg",
+        "status": "REQUIRES_ATTENTION",
+        "delta": 10,
+        "retry_count": MAX_PENDING_SYNC_RETRIES,
+    }
+    sync_json = json.dumps(sync_data)
+
+    with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert:
+        mock_redis.srem = AsyncMock()
+        mock_redis.sadd = AsyncMock()
+        mock_upsert.side_effect = RuntimeError("still down")
+
+        await chat_worker._replay_pending_sync(sync_json)
+
+        mock_redis.srem.assert_called_once_with(PENDING_SYNC_SET, sync_json)
+        mock_redis.sadd.assert_not_called()

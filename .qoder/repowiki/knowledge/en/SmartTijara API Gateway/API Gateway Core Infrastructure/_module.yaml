@@ -1,0 +1,17 @@
+schema_version: 1
+module_path: api_gateway/core_infra
+title: API Gateway Core Infrastructure
+scope:
+    - api-gateway/src/main/java/com/smarttijara/ai/
+    - api-gateway/src/main/java/com/smarttijara/common/
+    - api-gateway/src/main/java/com/smarttijara/config/
+    - api-gateway/src/main/java/com/smarttijara/event/
+    - api-gateway/src/main/java/com/smarttijara/exception/
+    - api-gateway/src/main/java/com/smarttijara/notification/
+    - api-gateway/src/main/java/com/smarttijara/security/
+    - api-gateway/src/main/java/com/smarttijara/storage/
+    - api-gateway/src/main/java/com/smarttijara/web/
+source_files: []
+depends_on: []
+related_to:
+    - path: api_gateway/auth

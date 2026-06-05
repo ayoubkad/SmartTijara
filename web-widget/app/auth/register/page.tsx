@@ -204,7 +204,7 @@ export default function RegisterPage() {
       if (!current) return current;
       return {
         ...current,
-        whatsappProvisioningStatus: 'PENDING',
+        whatsappProvisioningStatus: 'PENDING_ONBOARDING',
         qrCodeBase64: null,
       };
     });

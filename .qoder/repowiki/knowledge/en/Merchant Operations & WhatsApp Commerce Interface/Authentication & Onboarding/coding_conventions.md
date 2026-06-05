@@ -1,0 +1,4 @@
+- Use of 'use client' directive at the top of all interactive components to enable client-side rendering hooks.
+- Implementation of accessibility-friendly motion using `useReducedMotion` to disable animations for users who prefer reduced motion.
+- Centralized API interaction via a shared `api` client and `authStorage` utility from `@/lib/api` for session management.
+- Consistent form validation patterns using regex for emails and length checks for passwords before submission.

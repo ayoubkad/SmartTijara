@@ -1,13 +1,21 @@
 'use client';
 
-import React, { useCallback, useEffect, useReducer, useRef } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import api, {
   authStorage,
+  ONBOARDING_REASON_PARAM,
   ProblemDetail,
+  resolveOnboardingBannerMessage,
   WhatsAppOnboardingResponse,
   WhatsAppProvisioningStatus,
 } from '@/lib/api';
+import { toastSuccess } from '@/lib/appToast';
+import {
+  fetchSellerProfile,
+  isWhatsAppReady,
+  refreshUserProfile,
+} from '@/lib/sellerProfile';
 import axios, { AxiosError } from 'axios';
 import { AlertCircle, CheckCircle2, Loader2, RotateCcw, Store, ArrowRight, Smartphone, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
@@ -15,8 +23,6 @@ import Link from 'next/link';
 const QR_POLL_INTERVAL_MS = 3000;
 const POLL_BACKOFF_MULTIPLIER = 1.5;
 const MAX_POLL_INTERVAL_MS = 30000;
-const REDIRECT_DELAY_MS = 1500;
-
 function isTerminalOnboardingStatus(status: WhatsAppProvisioningStatus) {
   return status === 'READY' || status === 'FAILED' || status === 'DISCONNECTED';
 }
@@ -45,7 +51,7 @@ type Action =
     | { type: 'RESET_LOADING' };
 
 const initialState: State = {
-  status: 'PENDING',
+  status: 'PENDING_ONBOARDING',
   qrCode: null,
   detail: null,
   isLoading: true,
@@ -74,7 +80,7 @@ function reducer(state: State, action: Action): State {
     case 'RETRY_SUCCESS':
       return {
         ...state,
-        status: 'PENDING',
+        status: 'PENDING_ONBOARDING',
         qrCode: null,
         isLoading: true,
         isRetrying: false,
@@ -104,14 +110,18 @@ function reducer(state: State, action: Action): State {
 
 export default function WhatsAppOnboardingPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(reducer, initialState);
   const { status, qrCode, detail, isRetrying, pollInterval } = state;
+  const gateMessage = resolveOnboardingBannerMessage(
+      searchParams.get(ONBOARDING_REASON_PARAM)
+  );
 
   const pollingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
   const isRetryingRef = useRef(false);
+  const readyTransitionStartedRef = useRef(false);
 
   const pollIntervalRef = useRef(pollInterval);
   useEffect(() => {
@@ -139,12 +149,25 @@ export default function WhatsAppOnboardingPage() {
     }
   }, []);
 
-  const clearRedirectTimer = useCallback(() => {
-    if (redirectTimerRef.current !== null) {
-      clearTimeout(redirectTimerRef.current);
-      redirectTimerRef.current = null;
+  const completeOnboardingAndNavigate = useCallback(async () => {
+    if (readyTransitionStartedRef.current) return;
+    readyTransitionStartedRef.current = true;
+
+    clearPolling();
+    dispatch({
+      type: 'SET_ONBOARDING',
+      payload: { status: 'READY', qrCodeBase64: null, detail: null },
+    });
+
+    try {
+      await refreshUserProfile();
+    } catch {
+      // Non-blocking: dashboard guard will re-fetch profile on mount.
     }
-  }, []);
+
+    toastSuccess('WhatsApp connecté avec succès !');
+    router.replace('/dashboard');
+  }, [clearPolling, router]);
 
   // ── Fetch Logic ─────────────────────────────
   const fetchOnboardingStatus = useCallback(async () => {
@@ -171,9 +194,37 @@ export default function WhatsAppOnboardingPage() {
 
       if (!isMountedRef.current || controller.signal.aborted) return;
 
-      dispatch({ type: 'SET_ONBOARDING', payload: response.data });
+      const onboarding = response.data;
+      if (!onboarding?.status) {
+        dispatch({
+          type: 'SET_ERROR',
+          payload: 'Invalid onboarding status response from server.',
+        });
+        return;
+      }
 
-      if (!isTerminalOnboardingStatus(response.data.status)) {
+      let effectiveStatus: WhatsAppProvisioningStatus = onboarding.status;
+
+      if (isWhatsAppReady(effectiveStatus)) {
+        await completeOnboardingAndNavigate();
+        return;
+      }
+
+      if (!isTerminalOnboardingStatus(effectiveStatus)) {
+        try {
+          const profile = await fetchSellerProfile();
+          if (isWhatsAppReady(profile?.whatsappStatus)) {
+            await completeOnboardingAndNavigate();
+            return;
+          }
+        } catch {
+          // Continue polling when profile check is temporarily unavailable.
+        }
+      }
+
+      dispatch({ type: 'SET_ONBOARDING', payload: onboarding });
+
+      if (!isTerminalOnboardingStatus(effectiveStatus)) {
         pollingTimeoutRef.current = setTimeout(
             fetchOnboardingStatus,
             pollIntervalRef.current
@@ -197,7 +248,7 @@ export default function WhatsAppOnboardingPage() {
         });
       }
     }
-  }, []);
+  }, [completeOnboardingAndNavigate]);
 
   // ── Retry Logic ─────────────────────────────
   const handleRetry = useCallback(async () => {
@@ -244,24 +295,6 @@ export default function WhatsAppOnboardingPage() {
     }
   }, [fetchOnboardingStatus, clearPolling]);
 
-  // ── Auto-redirect when READY ────────────────
-  useEffect(() => {
-    if (status === 'READY') {
-      router.prefetch('/dashboard/products'); // Prefetch in background for Zero-Lag UX
-      clearPolling();
-      clearRedirectTimer(); // Clear any existing timer to avoid duplicate triggers
-      redirectTimerRef.current = setTimeout(() => {
-        if (isMountedRef.current) {
-          router.push('/dashboard/products');
-        }
-      }, REDIRECT_DELAY_MS);
-    }
-
-    return () => {
-      clearRedirectTimer();
-    };
-  }, [status, router, clearRedirectTimer, clearPolling]);
-
   // ── Visibility-Aware Polling ────────────────
   useEffect(() => {
     isMountedRef.current = true;
@@ -288,16 +321,25 @@ export default function WhatsAppOnboardingPage() {
     return () => {
       isMountedRef.current = false;
       clearPolling();
-      clearRedirectTimer(); // 👈 صمام أمان مبليند 
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [clearPolling, clearRedirectTimer, fetchOnboardingStatus]);
+  }, [clearPolling, fetchOnboardingStatus]);
 
   // ── Render ──────────────────────────────────
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-slate-100 p-6 lg:p-12">
       <div className="animate-fade-in-up relative z-10 w-full max-w-2xl space-y-10 overflow-hidden rounded-lg border border-slate-200 bg-white p-8 text-center shadow-premium lg:p-12">
         <div className="absolute left-0 top-0 h-1 w-full bg-slate-950" />
+
+        {gateMessage && (
+          <div
+            className="flex items-start rounded-lg border border-brand-200 bg-brand-50 p-4 text-left"
+            role="status"
+          >
+            <AlertCircle className="mr-3 mt-0.5 h-5 w-5 flex-shrink-0 text-brand-700" />
+            <p className="text-sm font-medium text-brand-900">{gateMessage}</p>
+          </div>
+        )}
 
         {/* Header */}
         <div className="space-y-4">

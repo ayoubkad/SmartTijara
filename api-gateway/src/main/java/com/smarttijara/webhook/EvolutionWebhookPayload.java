@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import java.util.HashMap;
 import java.util.List;
@@ -24,7 +25,8 @@ public record EvolutionWebhookPayload(
     public record Data(
             List<WebhookMessage> messages,
             MessageKey key,
-            MessageContent message,
+            /** Polymorphic: structured {@link MessageContent} object or plain-text Evolution alert. */
+            JsonNode message,
             String status
     ) {
     }

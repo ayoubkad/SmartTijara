@@ -1,0 +1,10 @@
+schema_version: 1
+module_path: api_gateway/product
+title: Product Management & AI Ingestion
+scope:
+    - api-gateway/src/main/java/com/smarttijara/product/
+source_files: []
+depends_on: []
+related_to:
+    - path: ai_service
+    - path: web_widget/dashboard_core

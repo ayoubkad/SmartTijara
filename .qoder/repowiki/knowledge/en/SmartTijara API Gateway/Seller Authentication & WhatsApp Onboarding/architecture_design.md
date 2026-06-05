@@ -1,0 +1,4 @@
+- Layered architecture with REST controllers (`AuthController`, `WhatsAppOnboardingController`) delegating to domain services (`AuthService`, `SellerService`, `WhatsAppProvisioningService`).
+- Persistence is handled by `SellerRepository` (JPA) and `SellerPersistenceService`, while session/state data (QR codes, provisioning status) is managed in Redis via `StringRedisTemplate` and `WhatsAppRedisStatePublisher`.
+- External integration with the Evolution WhatsApp API is encapsulated in `EvolutionOnboardingClient` (REST client) and `EvolutionInstanceWebhookConfigurer`.
+- Security relies on JWT generation (`JwtUtils`) and cookie-based token delivery.

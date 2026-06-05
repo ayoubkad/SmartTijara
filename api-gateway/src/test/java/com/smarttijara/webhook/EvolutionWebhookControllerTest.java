@@ -58,6 +58,9 @@ class EvolutionWebhookControllerTest {
     private java.time.Clock clock;
 
     @MockBean
+    private com.smarttijara.auth.SellerRepository sellerRepository;
+
+    @MockBean
     private org.springframework.data.jpa.mapping.JpaMetamodelMappingContext jpaMappingContext;
 
     @MockBean

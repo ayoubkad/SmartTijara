@@ -9,6 +9,7 @@ import com.smarttijara.security.RequestLoggingFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -17,6 +18,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestControllerAdvice
 @RequiredArgsConstructor
@@ -30,6 +32,37 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ProblemDetail> handleValidationException(MethodArgumentNotValidException exception,
                                                                    HttpServletRequest request) {
         return ResponseEntity.badRequest().body(apiProblemFactory.validation(exception, request));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<?> handleDataIntegrityViolation(DataIntegrityViolationException exception,
+                                                          HttpServletRequest request) {
+        if (DuplicateEmailConstraintDetector.isDuplicateEmailViolation(exception)) {
+            log.warn(
+                    "Database unique constraint triggered for existing email during concurrent registration race condition requestId={}",
+                    RequestLoggingFilter.getRequestId(request));
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(EmailAlreadyExistsResponse.duplicateEmail());
+        }
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(apiProblemFactory.create(
+                        HttpStatus.INTERNAL_SERVER_ERROR,
+                        ApiErrorCode.INTERNAL_ERROR,
+                        "Internal server error.",
+                        request));
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<?> handleResponseStatusException(ResponseStatusException exception) {
+        if (HttpStatus.CONFLICT.equals(exception.getStatusCode())
+                && EmailAlreadyExistsResponse.ERROR_CODE.equals(exception.getReason())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(EmailAlreadyExistsResponse.duplicateEmail());
+        }
+        return ResponseEntity.status(exception.getStatusCode()).build();
+    }
+
+    @ExceptionHandler(SellerAlreadyExistsException.class)
+    public ResponseEntity<EmailAlreadyExistsResponse> handleSellerAlreadyExists() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(EmailAlreadyExistsResponse.duplicateEmail());
     }
 
     @ExceptionHandler(Exception.class)
@@ -73,13 +106,6 @@ public class GlobalExceptionHandler {
                     HttpStatus.UNAUTHORIZED,
                     ApiErrorCode.AUTH_BAD_CREDENTIALS,
                     "Invalid email or password.",
-                    LogLevel.WARN
-            );
-        } else if (exception instanceof SellerAlreadyExistsException existsException) {
-            return new ErrorMapping(
-                    HttpStatus.CONFLICT,
-                    ApiErrorCode.AUTH_SELLER_EXISTS,
-                    existsException.getMessage(),
                     LogLevel.WARN
             );
         } else if (exception instanceof RegistrationFailedException registrationFailedException) {

@@ -121,6 +121,37 @@ public class AsyncConfig implements AsyncConfigurer {
     }
 
     /**
+     * Best-effort WhatsApp alerts after AI safety-net escalation. Isolated from webhook/AI pools
+     * so a burst of escalations cannot starve live message processing.
+     */
+    @Bean(name = "escalationNotificationExecutor")
+    public ThreadPoolTaskExecutor escalationNotificationExecutor() {
+        AsyncProperties.EscalationNotificationProps props = properties.escalationNotification();
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(props.corePoolSize());
+        executor.setMaxPoolSize(props.maxPoolSize());
+        executor.setQueueCapacity(props.queueCapacity());
+        executor.setThreadNamePrefix("escalation-notify-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(props.awaitTerminationSeconds());
+        executor.initialize();
+
+        ExecutorServiceMetrics.monitor(
+                meterRegistry,
+                executor.getThreadPoolExecutor(),
+                "escalation_notification_executor"
+        );
+
+        log.info("escalationNotificationExecutor initialized: core={} max={} queue={} awaitTermination={}s",
+                props.corePoolSize(),
+                props.maxPoolSize(),
+                props.queueCapacity(),
+                props.awaitTerminationSeconds());
+        return executor;
+    }
+
+    /**
      * Dedicated pool for @Async methods without a qualifier.
      * Uses AbortPolicy to avoid strangling Tomcat threads (Bomb 1 fix).
      * This overrides the default AsyncConfigurer executor.

@@ -1,0 +1,1 @@
+Manages seller product CRUD operations with CSV bulk import and asynchronous AI vector ingestion via event-driven architecture.

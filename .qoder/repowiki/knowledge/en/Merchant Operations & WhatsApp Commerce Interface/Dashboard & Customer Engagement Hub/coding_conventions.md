@@ -1,0 +1,4 @@
+- Components follow a 'Card-solid' or 'Glassmorphic' design pattern using Tailwind utility classes like `bg-white shadow-premium` and `backdrop-blur` for visual depth.
+- Form submissions consistently use optimistic UI patterns or `useTransition` to provide immediate feedback during API calls (e.g., `isSubmitting` states in modals).
+- Utility functions for data normalization (e.g., `normalizePhone`, `conversationIdKey`) are extracted into dedicated `utils/` directories to ensure consistent data handling across components.
+- Status-driven UI is implemented using centralized metadata maps (e.g., `STATUS_META` in `types.ts`) to map backend enums to specific Tailwind color palettes and labels.

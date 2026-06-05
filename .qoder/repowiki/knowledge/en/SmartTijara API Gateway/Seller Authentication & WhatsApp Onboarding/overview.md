@@ -1,0 +1,1 @@
+Manages seller registration, login, profile management, and asynchronous WhatsApp Business API instance provisioning via the Evolution API.

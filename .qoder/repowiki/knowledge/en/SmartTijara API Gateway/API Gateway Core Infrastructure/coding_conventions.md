@@ -1,0 +1,4 @@
+- Filters extend `OncePerRequestFilter` and use `shouldNotFilter` to explicitly skip ERROR and ASYNC dispatcher types to avoid interfering with Spring's internal error handling.
+- All user-supplied input (headers, URIs, request IDs) is sanitized using `LogSanitizer` before being written to logs to prevent log injection attacks.
+- Security filters write standardized error responses using `ApiProblemResponseWriter` instead of calling `response.sendError` directly, ensuring consistent Problem Detail JSON formatting.
+- Configuration properties are defined as `@Validated` records with nested validation groups (e.g., `GatewaySecurityProperties`, `RateLimitProperties`) to enforce strict startup checks.

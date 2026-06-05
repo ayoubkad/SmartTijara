@@ -126,6 +126,27 @@ public class EvolutionOnboardingClient {
         scheduleDeleteAttempt(instanceName, 1, DELETE_GRACE_PERIOD);
     }
 
+    /**
+     * Synchronously deletes an Evolution instance (no grace period).
+     * Used during orphaned instance cleanup before creating a new instance,
+     * to ensure the old instance is fully removed from the Evolution container's memory.
+     */
+    public void deleteInstanceSynchronous(String instanceName) {
+        Assert.hasText(instanceName, "Instance name must not be blank");
+        try {
+            executeDeleteInstance(instanceName);
+            log.info("Evolution instance deleted synchronously. instance={}", instanceName);
+        } catch (EvolutionApiException ex) {
+            if (ex.status().value() == HttpStatus.NOT_FOUND.value()) {
+                log.debug("Evolution instance already gone. instance={}", instanceName);
+            } else {
+                log.warn("Synchronous instance deletion failed. instance={} error={}", instanceName, ex.getMessage());
+            }
+        } catch (Exception ex) {
+            log.warn("Synchronous instance deletion error. instance={} error={}", instanceName, ex.getMessage());
+        }
+    }
+
     private void scheduleDeleteAttempt(String instanceName, int attempt, Duration delay) {
         deleteScheduler.schedule(
                 () -> deleteInstanceAttempt(instanceName, attempt),

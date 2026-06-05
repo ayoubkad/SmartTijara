@@ -80,6 +80,7 @@ export const authStorage = {
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export type WhatsAppProvisioningStatus =
+    | 'PENDING_ONBOARDING'
     | 'PENDING'
     | 'PROVISIONING'
     | 'AWAITING_SCAN'
@@ -112,6 +113,13 @@ export interface LoginResponse {
   token: string;
   sellerId: string;
   name: string;
+  whatsappProvisioningStatus?: WhatsAppProvisioningStatus;
+  redirectTo: string;
+}
+
+export interface OnboardingRequiredError {
+  error: 'ONBOARDING_REQUIRED';
+  redirect: string;
 }
 
 export interface WhatsAppOnboardingResponse {
@@ -126,6 +134,35 @@ export interface ProfileResponse {
   email: string;
   personalPhone: string;
   plan: 'FREE' | 'STARTER' | 'PRO';
+  whatsappStatus: WhatsAppProvisioningStatus | null;
+}
+
+export const ONBOARDING_REASON_PARAM = 'reason';
+export const ONBOARDING_REASON_REQUIRED = 'onboarding_required';
+
+export const ONBOARDING_REASON_MESSAGES: Record<string, string> = {
+  [ONBOARDING_REASON_REQUIRED]:
+      'Please complete WhatsApp setup before accessing your dashboard.',
+};
+
+/** Builds a tab-safe onboarding URL (query params work across concurrent browser tabs). */
+export function buildOnboardingRedirectUrl(
+    reason: string = ONBOARDING_REASON_REQUIRED
+): string {
+  const params = new URLSearchParams({ [ONBOARDING_REASON_PARAM]: reason });
+  return `/auth/onboarding?${params.toString()}`;
+}
+
+export function resolveOnboardingBannerMessage(reason: string | null): string | null {
+  if (!reason) return null;
+  return ONBOARDING_REASON_MESSAGES[reason] ?? null;
+}
+
+export function normalizePostLoginRedirect(redirectTo: string): string {
+  if (redirectTo === '/auth/onboarding' || redirectTo.startsWith('/auth/onboarding?')) {
+    return buildOnboardingRedirectUrl(ONBOARDING_REASON_REQUIRED);
+  }
+  return redirectTo;
 }
 
 export interface UpdateProfileRequest {
@@ -263,9 +300,25 @@ function isCredentialAuthRequest(url: string | undefined): boolean {
   return url.includes('/api/auth/login') || url.includes('/api/auth/register');
 }
 
+function isOnboardingRequiredError(data: unknown): data is OnboardingRequiredError {
+  if (!data || typeof data !== 'object') return false;
+  const payload = data as OnboardingRequiredError;
+  return payload.error === 'ONBOARDING_REQUIRED' && typeof payload.redirect === 'string';
+}
+
+function redirectToOnboarding(reason: string = ONBOARDING_REASON_REQUIRED): void {
+  if (typeof window === 'undefined') return;
+  window.location.replace(buildOnboardingRedirectUrl(reason));
+}
+
 api.interceptors.response.use(
     (response: AxiosResponse) => response,
-    (error: AxiosError<ProblemDetail>) => {
+    (error: AxiosError<ProblemDetail | OnboardingRequiredError>) => {
+      if (error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
+        redirectToOnboarding(ONBOARDING_REASON_REQUIRED);
+        return Promise.reject(error);
+      }
+
       if (error.response?.status === 401) {
         const requestUrl = error.config?.url;
         if (!isCredentialAuthRequest(requestUrl)) {

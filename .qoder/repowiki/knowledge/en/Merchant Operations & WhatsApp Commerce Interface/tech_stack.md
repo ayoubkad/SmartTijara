@@ -1,0 +1,1 @@
+Next.js 15 (App Router), React 18, TypeScript, Tailwind CSS, Framer Motion, TanStack Query, Axios, Lucide React

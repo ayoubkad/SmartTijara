@@ -1,0 +1,5 @@
+- Entry point: `page.tsx` orchestrates the two-column layout (conversation list vs. chat detail) using React state and reducers.
+- Real-time layer: `useConversationStream.ts` establishes an SSE connection to receive live conversation and message updates, merging them into local state.
+- State management: Uses `useReducer` for message history to handle optimistic updates, upserts, and memory capping (`MAX_MESSAGES_IN_MEMORY`).
+- Data normalization: Utility functions like `mergeConversation.ts` and `isConversationSummary.ts` ensure consistent data shapes and deduplication based on ID and phone number.
+- Component structure: Modular UI components (`ConversationRow`, `ChatBubble`, `ChatHeader`) handle specific presentation concerns, while `types.ts` defines shared status metadata and tab configurations.

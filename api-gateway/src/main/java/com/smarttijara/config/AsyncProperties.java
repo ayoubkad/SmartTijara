@@ -18,7 +18,10 @@ public record AsyncProperties(
         AiCallProps aiCall,
 
         // Pool dédié pour l'ingestion AI post-commit (séparé des webhooks).
-        IngestionProps ingestion
+        IngestionProps ingestion,
+
+        // Best-effort WhatsApp alerts after AI safety-net escalation.
+        EscalationNotificationProps escalationNotification
 ) {
     public record WebhookProps(
             int corePoolSize,
@@ -36,5 +39,12 @@ public record AsyncProperties(
             int corePoolSize,
             int maxPoolSize,
             int queueCapacity
+    ) {}
+
+    public record EscalationNotificationProps(
+            int corePoolSize,
+            int maxPoolSize,
+            int queueCapacity,
+            int awaitTerminationSeconds
     ) {}
 }

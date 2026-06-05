@@ -1021,6 +1021,16 @@ def get_gateway_internal_base_url() -> str:
     return gateway_url
 
 
+def _parse_escalation_response(resp: httpx.Response) -> dict:
+    if not resp.content:
+        return {}
+    try:
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 async def alert_human_intervention(
     seller_id: str,
     user_id: str,
@@ -1042,12 +1052,25 @@ async def alert_human_intervention(
         async with httpx.AsyncClient() as client:
             resp = await client.post(api_url, json=payload, timeout=30.0)
             resp.raise_for_status()
-        log.info(
-            "Human intervention escalation sent [Correlation ID: %s] seller=%s user=%s",
-            sanitize_log_value(correlation_id),
-            sanitize_log_value(seller_id),
-            sanitize_log_value(user_id),
-        )
+        body = _parse_escalation_response(resp)
+        outcome = body.get("outcome", "APPLIED")
+        if outcome == "IGNORED":
+            log.info(
+                "Human intervention escalation acknowledged but not applied "
+                "[Correlation ID: %s] seller=%s user=%s reason=%s",
+                sanitize_log_value(correlation_id),
+                sanitize_log_value(seller_id),
+                sanitize_log_value(user_id),
+                sanitize_log_value(body.get("reason", "unknown")),
+            )
+        else:
+            log.info(
+                "Human intervention escalation applied [Correlation ID: %s] seller=%s user=%s conversationId=%s",
+                sanitize_log_value(correlation_id),
+                sanitize_log_value(seller_id),
+                sanitize_log_value(user_id),
+                sanitize_log_value(body.get("conversationId", "")),
+            )
     except httpx.HTTPStatusError as e:
         response_body = sanitize_log_value(e.response.text)[:300] if e.response else ""
         log.error(

@@ -1,0 +1,1 @@
+Manages seller-customer conversation lifecycle, real-time messaging via SSE, and AI-driven message classification with Redis-backed history.

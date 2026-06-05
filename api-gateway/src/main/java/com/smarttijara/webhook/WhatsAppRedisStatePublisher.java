@@ -18,7 +18,7 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class WhatsAppRedisStatePublisher {
 
-    public static final String STATUS_PENDING = "PENDING";
+    public static final String STATUS_PENDING = "PENDING_ONBOARDING";
     public static final String STATUS_PROVISIONING = "PROVISIONING";
     public static final String STATUS_READY = "READY";
     public static final String STATUS_DISCONNECTED = "DISCONNECTED";
@@ -114,6 +114,15 @@ public class WhatsAppRedisStatePublisher {
         return redisTemplate.opsForValue().get(statusKey(sellerId));
     }
 
+    /**
+     * Returns the cached QR code for a seller, or null if not present.
+     * Used as a double-check lock guard: if QR is already cached, another thread
+     * has already completed provisioning — skip createInstance() to prevent duplicates.
+     */
+    public String getQrCode(UUID sellerId) {
+        return redisTemplate.opsForValue().get(qrKey(sellerId));
+    }
+
     public boolean isReady(UUID sellerId) {
         return STATUS_READY.equalsIgnoreCase(getStatus(sellerId));
     }
@@ -204,6 +213,33 @@ public class WhatsAppRedisStatePublisher {
         return changed;
     }
 
+    /**
+     * Clears onboarding QR/error artifacts after PostgreSQL commits {@code READY}.
+     * Does not write the status key — use {@link #evictStatusCache(UUID)} post-commit
+     * so gateway cache-miss paths always read the authoritative DB state.
+     */
+    public void clearOnboardingArtifacts(UUID sellerId) {
+        redisTemplate.delete(List.of(
+                qrKey(sellerId),
+                legacyQrKey(sellerId),
+                errorKey(sellerId),
+                dashboardOverviewCacheKey(sellerId),
+                whatsappSettingsStatusCacheKey(sellerId),
+                qrUpdatedAtKey(sellerId)
+        ));
+        publishStateChange(sellerId, "connection.connected");
+    }
+
+    /**
+     * Purges the cached WhatsApp status after a successful READY commit in PostgreSQL.
+     * Prevents stale Redis backfill from racing with concurrent webhook activation threads.
+     */
+    public void evictStatusCache(UUID sellerId) {
+        redisTemplate.delete(statusKey(sellerId));
+    }
+
+    /** @deprecated Prefer {@link #clearOnboardingArtifacts(UUID)} + {@link #evictStatusCache(UUID)} after DB commit. */
+    @Deprecated
     public void markConnected(UUID sellerId) {
         redisTemplate.execute(
                 MARK_CONNECTED_SCRIPT,

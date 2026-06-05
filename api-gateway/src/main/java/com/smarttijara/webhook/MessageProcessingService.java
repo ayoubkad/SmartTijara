@@ -1,17 +1,20 @@
 package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.WriterException;
 import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.qrcode.QRCodeWriter;
 import com.smarttijara.auth.Seller;
+import com.smarttijara.auth.SellerPersistenceService;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.MessageClassifier;
 import com.smarttijara.notification.SmsNotificationService;
+import jakarta.annotation.PreDestroy;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -19,8 +22,14 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.imageio.ImageIO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -56,12 +65,38 @@ public class MessageProcessingService {
             "Alerte SmartTijara : Votre assistant IA est en pause suite à une déconnexion WhatsApp. "
                     + "Rendez-vous sur votre tableau de bord pour scanner le nouveau QR code.";
 
+    /**
+     * Async non-blocking retry scheduler for webhook activation.
+     * Uses daemon threads to avoid blocking JVM shutdown.
+     * Max 3 retries with exponential backoff: 200ms, 500ms, 1500ms.
+     */
+    private static final int ACTIVATION_MAX_RETRIES = 3;
+    private static final long[] ACTIVATION_RETRY_DELAYS_MS = {200, 500, 1500};
+    private static final AtomicInteger ACTIVATION_RETRY_COUNTER = new AtomicInteger();
+
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
     private final ConversationService conversationService;
     private final SellerRepository sellerRepository;
+    private final SellerPersistenceService sellerPersistenceService;
     private final SmsNotificationService smsNotificationService;
     private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
+    private final ObjectMapper objectMapper;
+
+    private final ScheduledExecutorService activationRetryExecutor = Executors.newScheduledThreadPool(
+            2,
+            runnable -> {
+                Thread thread = new Thread(runnable,
+                        "activation-retry-" + ACTIVATION_RETRY_COUNTER.incrementAndGet());
+                thread.setDaemon(true);
+                return thread;
+            }
+    );
+
+    @PreDestroy
+    void shutdownActivationRetryExecutor() {
+        activationRetryExecutor.shutdown();
+    }
 
     @Async("webhookExecutor")
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload) {
@@ -83,7 +118,7 @@ public class MessageProcessingService {
                 return;
             }
             if ("connection.update".equalsIgnoreCase(payload.event())) {
-                handleConnectionUpdate(sellerId, rawWebhookNode);
+                handleConnectionUpdate(sellerId, rawWebhookNode, payload.instance());
                 return;
             }
             if (!"messages.upsert".equalsIgnoreCase(payload.event())) {
@@ -95,15 +130,22 @@ public class MessageProcessingService {
             // Si c'est messages.upsert, on logge plus de détails mais sans l'apiKey (déjà géré par toString de payload)
             log.info("🔍 DEBUG WEBHOOK: Processing messages.upsert for sellerId={}", sellerId);
 
+            if (payload.data() != null && payload.data().message() != null) {
+                if (handlePolymorphicMessageNode(sellerId, payload.data().message())) {
+                    return;
+                }
+            }
+
             List<EvolutionWebhookPayload.WebhookMessage> messages;
             if (payload.data() != null && payload.data().messages() != null) {
                 messages = payload.data().messages();
             } else if (payload.data() != null && payload.data().key() != null) {
-                // Fallback for versions where 'data' is the message itself
+                EvolutionWebhookPayload.MessageContent messageContent =
+                        resolveMessageContent(payload.data().message());
                 messages = List.of(new EvolutionWebhookPayload.WebhookMessage(
                         payload.data().key(),
                         null,
-                        payload.data().message(),
+                        messageContent,
                         payload.data().status()
                 ));
             } else {
@@ -258,9 +300,20 @@ public class MessageProcessingService {
         }
     }
 
-    private void handleConnectionUpdate(UUID sellerId, JsonNode rawWebhookNode) {
+    private void evictStatusCacheAfterReadyCommit(UUID sellerId) {
+        try {
+            whatsAppRedisStatePublisher.evictStatusCache(sellerId);
+            log.debug("Evicted WhatsApp status cache after READY commit sellerId={}", sellerId);
+        } catch (Exception exception) {
+            log.warn("Failed to evict WhatsApp status cache after READY commit sellerId={} error={}",
+                    sellerId,
+                    logSafe(exception.getMessage()));
+        }
+    }
+
+    private void handleConnectionUpdate(UUID sellerId, JsonNode rawWebhookNode, String instanceName) {
         if (isWhatsappConnection(rawWebhookNode)) {
-            markWhatsappConnected(sellerId);
+            markWhatsappConnected(sellerId, instanceName);
             return;
         }
 
@@ -272,15 +325,58 @@ public class MessageProcessingService {
         markWhatsappDisconnected(sellerId);
     }
 
-    private void markWhatsappConnected(UUID sellerId) {
+    private void markWhatsappConnected(UUID sellerId, String instanceName) {
         try {
-            whatsAppRedisStatePublisher.markConnected(sellerId);
-            log.info("WhatsApp connected successfully sellerId={}", sellerId);
+            boolean activated = sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
+
+            if (activated) {
+                evictStatusCacheAfterReadyCommit(sellerId);
+                whatsAppRedisStatePublisher.clearOnboardingArtifacts(sellerId);
+                log.info("WhatsApp connected successfully sellerId={}", sellerId);
+            } else {
+                // Seller row not yet committed (transaction race).
+                // Schedule async non-blocking retry — does NOT hold any thread.
+                log.info("Webhook arrived before DB commit; scheduling async activation retry sellerId={}", sellerId);
+                scheduleActivationRetry(sellerId, instanceName, 0);
+            }
         } catch (Exception exception) {
             log.warn("Failed to mark WhatsApp connected sellerId={} error={}",
                     sellerId,
                     logSafe(exception.getMessage()));
         }
+    }
+
+    /**
+     * Schedules a non-blocking retry for seller activation using exponential backoff.
+     * Delays: 200ms → 500ms → 1500ms. The webhook HTTP socket is already released.
+     * Each retry opens a new short-lived @Transactional scope (no thread held between retries).
+     */
+    private void scheduleActivationRetry(UUID sellerId, String instanceName, int attemptIndex) {
+        if (attemptIndex >= ACTIVATION_MAX_RETRIES) {
+            log.warn("Exhausted all activation retries ({}) for sellerId={} — manual investigation required",
+                    ACTIVATION_MAX_RETRIES, sellerId);
+            return;
+        }
+
+        long delayMs = ACTIVATION_RETRY_DELAYS_MS[attemptIndex];
+        activationRetryExecutor.schedule(() -> {
+            try {
+                boolean activated = sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
+                if (activated) {
+                    evictStatusCacheAfterReadyCommit(sellerId);
+                    whatsAppRedisStatePublisher.clearOnboardingArtifacts(sellerId);
+                    log.info("Async activation retry succeeded sellerId={} attempt={}", sellerId, attemptIndex + 1);
+                } else {
+                    log.info("Async activation retry: seller still not visible sellerId={} attempt={}",
+                            sellerId, attemptIndex + 1);
+                    scheduleActivationRetry(sellerId, instanceName, attemptIndex + 1);
+                }
+            } catch (Exception ex) {
+                log.warn("Async activation retry error sellerId={} attempt={} error={}",
+                        sellerId, attemptIndex + 1, logSafe(ex.getMessage()));
+                scheduleActivationRetry(sellerId, instanceName, attemptIndex + 1);
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     private static boolean isWhatsappConnection(JsonNode rawWebhookNode) {
@@ -311,6 +407,57 @@ public class MessageProcessingService {
 
         JsonNode connectedNode = node.get("connected");
         return connectedNode != null && connectedNode.isBoolean() && connectedNode.asBoolean();
+    }
+
+    /**
+     * Handles Evolution payloads where {@code data.message} is a plain string alert instead of a JSON object.
+     *
+     * @return {@code true} when the node was a textual alert and downstream processing must stop
+     */
+    private boolean handlePolymorphicMessageNode(UUID sellerId, JsonNode messageNode) {
+        if (messageNode == null || messageNode.isNull() || messageNode.isMissingNode()) {
+            return false;
+        }
+        if (!messageNode.isTextual()) {
+            return false;
+        }
+
+        String alertText = messageNode.asText();
+        log.warn("Evolution API instance alert payload received sellerId={} message={}",
+                sellerId, logSafe(alertText));
+
+        if (isTerminalSessionAlert(alertText)) {
+            markWhatsappDisconnected(sellerId);
+        }
+        return true;
+    }
+
+    private EvolutionWebhookPayload.MessageContent resolveMessageContent(JsonNode messageNode) {
+        if (messageNode == null || messageNode.isNull() || messageNode.isMissingNode()) {
+            return null;
+        }
+        if (messageNode.isTextual()) {
+            return null;
+        }
+        if (!messageNode.isObject()) {
+            log.warn("Unsupported Evolution message node type sellerId context type={}", messageNode.getNodeType());
+            return null;
+        }
+        try {
+            return objectMapper.treeToValue(messageNode, EvolutionWebhookPayload.MessageContent.class);
+        } catch (Exception exception) {
+            log.warn("Failed to map Evolution message object to MessageContent error={}",
+                    logSafe(exception.getMessage()));
+            return null;
+        }
+    }
+
+    private static boolean isTerminalSessionAlert(String text) {
+        if (!StringUtils.hasText(text)) {
+            return false;
+        }
+        String normalized = text.toLowerCase(Locale.ROOT);
+        return normalized.contains("limit reached") || normalized.contains("please login again");
     }
 
     private void markWhatsappDisconnected(UUID sellerId) {
@@ -394,6 +541,13 @@ public class MessageProcessingService {
         }
 
         JsonNode dataNode = rawWebhookNode.path("data");
+
+        JsonNode messageNode = dataNode.path("message");
+        if (!messageNode.isMissingNode() && !messageNode.isNull()) {
+            if (handlePolymorphicMessageNode(sellerId, messageNode)) {
+                return;
+            }
+        }
 
         if (dataNode.has("statusCode") && dataNode.get("statusCode").asInt() >= 400) {
             log.warn("Evolution API returned error payload for qrcode.updated event sellerId={} statusCode={} message={}",

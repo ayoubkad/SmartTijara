@@ -2,6 +2,7 @@ package com.smarttijara.webhook;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -86,9 +87,10 @@ class EvolutionWebhookPayloadTest {
 
         EvolutionWebhookPayload payload = objectMapper.readValue(json, EvolutionWebhookPayload.class);
 
-        assertThat(payload.data().message().audioMessage().mediaKey()).isEqualTo("wrapped-media-key");
-        assertThat(payload.data().message().audioMessage().mimetype()).isEqualTo("audio/ogg; codecs=opus");
-        assertThat(payload.data().message().audioMessage().seconds()).isEqualTo(3);
+        EvolutionWebhookPayload.MessageContent message = toMessageContent(payload.data().message());
+        assertThat(message.audioMessage().mediaKey()).isEqualTo("wrapped-media-key");
+        assertThat(message.audioMessage().mimetype()).isEqualTo("audio/ogg; codecs=opus");
+        assertThat(message.audioMessage().seconds()).isEqualTo(3);
     }
 
     @Test
@@ -118,7 +120,34 @@ class EvolutionWebhookPayloadTest {
 
         EvolutionWebhookPayload payload = objectMapper.readValue(json, EvolutionWebhookPayload.class);
 
-        assertThat(payload.data().message().imageMessage().mediaKey()).isEqualTo("wrapped-image-media-key");
-        assertThat(payload.data().message().imageMessage().mimetype()).isEqualTo("image/jpeg");
+        EvolutionWebhookPayload.MessageContent message = toMessageContent(payload.data().message());
+        assertThat(message.imageMessage().mediaKey()).isEqualTo("wrapped-image-media-key");
+        assertThat(message.imageMessage().mimetype()).isEqualTo("image/jpeg");
+    }
+
+    @Test
+    void deserializesStringMessageAlertOnDataNode() throws Exception {
+        String json = """
+                {
+                  "event": "qrcode.updated",
+                  "instance": "smarttijara-test",
+                  "apikey": "test-api-key",
+                  "data": {
+                    "message": "QR code limit reached, please login again",
+                    "statusCode": 500
+                  }
+                }
+                """;
+
+        EvolutionWebhookPayload payload = objectMapper.readValue(json, EvolutionWebhookPayload.class);
+
+        assertThat(payload.data().message()).isNotNull();
+        assertThat(payload.data().message().isTextual()).isTrue();
+        assertThat(payload.data().message().asText()).contains("limit reached");
+    }
+
+    private static EvolutionWebhookPayload.MessageContent toMessageContent(JsonNode messageNode) throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        return mapper.treeToValue(messageNode, EvolutionWebhookPayload.MessageContent.class);
     }
 }

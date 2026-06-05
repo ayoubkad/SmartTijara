@@ -1,0 +1,1 @@
+Manages customer conversations with real-time updates, status filtering, and manual takeover capabilities.

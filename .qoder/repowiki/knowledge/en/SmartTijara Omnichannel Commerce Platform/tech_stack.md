@@ -1,0 +1,1 @@
+All children share a unified Docker Compose network (`smarttijara_network`) and rely on a central PostgreSQL/pgvector instance for persistent storage and vector search.

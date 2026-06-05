@@ -1,0 +1,11 @@
+schema_version: 1
+module_path: web_widget/shared
+title: WhatsApp Connectivity & Dashboard State Management
+scope:
+    - web-widget/components/
+    - web-widget/hooks/
+    - web-widget/lib/
+source_files: []
+depends_on: []
+related_to:
+    - path: web_widget/dashboard_core

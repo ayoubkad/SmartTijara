@@ -10,8 +10,11 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
@@ -33,31 +36,47 @@ public class InternalConversationController {
     private final EvolutionApiService evolutionApiService;
     private final StringRedisTemplate redisTemplate;
 
+    @Qualifier("escalationNotificationExecutor")
+    private final Executor escalationNotificationExecutor;
+
+    /** Exposed for tests to await async notification completion. */
+    CompletableFuture<Void> notifyFuture;
+
     @PostMapping("/escalate")
-    public ResponseEntity<Void> escalate(@Valid @RequestBody EscalationRequest request) {
+    public ResponseEntity<ConversationDTOs.EscalationResponse> escalate(
+            @Valid @RequestBody EscalationRequest request
+    ) {
         String requestedStatus = request.status().trim().toUpperCase(Locale.ROOT);
         if (!MessageClassifier.REQUIRES_ATTENTION.equals(requestedStatus)) {
-            log.warn("Ignoring unsupported escalation status sellerId={} userId={} requestedStatus={} correlationId={}",
+            log.warn("Ignoring unsupported escalation status — escalation blocked sellerId={} userId={} requestedStatus={} correlationId={}",
                     request.sellerId(),
                     LogSanitizer.sanitize(request.userId()),
                     LogSanitizer.sanitize(request.status()),
                     LogSanitizer.sanitize(request.correlationId()));
+            return ResponseEntity.ok(ConversationDTOs.EscalationResponse.ignored(
+                    ConversationDTOs.EscalationResponse.REASON_UNSUPPORTED_STATUS));
         }
 
-        ConversationDTOs.ConversationSummary summary = conversationService.escalateToRequiresAttention(
-                request.sellerId(),
-                request.userId(),
-                request.reason()
-        );
-        invalidateDashboardOverviewCache(request.sellerId());
-        log.info("Conversation escalated by AI safety net sellerId={} userId={} conversationId={} correlationId={}",
-                request.sellerId(),
-                LogSanitizer.sanitize(request.userId()),
-                summary.id(),
-                LogSanitizer.sanitize(request.correlationId()));
-
-        notifySellerBestEffort(request);
-        return ResponseEntity.ok().build();
+        try {
+            ConversationDTOs.ConversationSummary summary = conversationService.escalateToRequiresAttention(
+                    request.sellerId(),
+                    request.userId(),
+                    request.reason()
+            );
+            invalidateDashboardOverviewCache(request.sellerId());
+            log.info("Conversation escalated by AI safety net sellerId={} userId={} conversationId={} correlationId={}",
+                    request.sellerId(),
+                    LogSanitizer.sanitize(request.userId()),
+                    summary.id(),
+                    LogSanitizer.sanitize(request.correlationId()));
+            notifyFuture = notifySellerBestEffort(request);
+            return ResponseEntity.ok(ConversationDTOs.EscalationResponse.applied(summary.id()));
+        } catch (SellerDeletedException ex) {
+            log.info("Escalation skipped: seller was deleted sellerId={} correlationId={}",
+                    ex.getSellerId(), LogSanitizer.sanitize(request.correlationId()));
+            return ResponseEntity.ok(ConversationDTOs.EscalationResponse.ignored(
+                    ConversationDTOs.EscalationResponse.REASON_SELLER_DELETED));
+        }
     }
 
     private void invalidateDashboardOverviewCache(UUID sellerId) {
@@ -70,7 +89,23 @@ public class InternalConversationController {
         }
     }
 
-    private void notifySellerBestEffort(EscalationRequest request) {
+    /**
+     * Sends the WhatsApp alert to the seller asynchronously on a dedicated pool.
+     * Returns the CompletableFuture so tests can await completion.
+     */
+    CompletableFuture<Void> notifySellerBestEffort(EscalationRequest request) {
+        return CompletableFuture.runAsync(() -> doNotifySellerBestEffort(request), escalationNotificationExecutor)
+                .exceptionally(throwable -> {
+                    log.error("Async seller notification task failed sellerId={} correlationId={} error={}",
+                            request.sellerId(),
+                            LogSanitizer.sanitize(request.correlationId()),
+                            LogSanitizer.sanitize(throwable.getMessage()),
+                            throwable);
+                    return null;
+                });
+    }
+
+    private void doNotifySellerBestEffort(EscalationRequest request) {
         try {
             Seller seller = sellerRepository.findById(request.sellerId()).orElse(null);
             if (seller == null) {
@@ -102,6 +137,21 @@ public class InternalConversationController {
         }
     }
 
+    /**
+     * Strips WhatsApp Markdown formatting characters (*, _, ~, `) from template values.
+     */
+    private static String sanitizeWhatsAppTemplate(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.replace('*', ' ')
+                .replace('_', ' ')
+                .replace('~', ' ')
+                .replace('`', ' ')
+                .replace('\r', ' ')
+                .replace('\n', ' ');
+    }
+
     private static String buildUrgentAlertMessage(EscalationRequest request) {
         return """
                 ⚠️ *تنبيه عاجل من SmartTijara*
@@ -112,8 +162,8 @@ public class InternalConversationController {
                 📥 *المحادثة تحولت الآن إلى الوضع اليدوي.* يرجى الدخول إلى لوحة التحكم فوراً ومتابعة الكلام مع الزبون لحماية البيعة.
                 💡 *ملاحظة*: عند إنهاء الحوار اليدوي، اضغط على 'Release AI' من لوحة التحكم لإعادة تفعيل المجيب الآلي.
                 """.formatted(
-                LogSanitizer.sanitize(request.userId()),
-                LogSanitizer.sanitize(request.correlationId())
+                sanitizeWhatsAppTemplate(request.userId()),
+                sanitizeWhatsAppTemplate(request.correlationId())
         );
     }
 

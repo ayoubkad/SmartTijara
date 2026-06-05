@@ -53,6 +53,16 @@ public class Seller implements Persistable<UUID> {
     @Enumerated(EnumType.STRING)
     private SellerPlan plan = SellerPlan.FREE;
 
+    @Column(name = "whatsapp_status", length = 30)
+    @Enumerated(EnumType.STRING)
+    private AuthDTOs.WhatsAppProvisioningStatus whatsappStatus;
+
+    @Column(name = "whatsapp_instance_name")
+    private String whatsappInstanceName;
+
+    @Column(name = "whatsapp_setup_at")
+    private Instant whatsappSetupAt;
+
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -105,6 +115,15 @@ public class Seller implements Persistable<UUID> {
 
     public SellerPlan getPlan() { return plan; }
     public void setPlan(SellerPlan plan) { this.plan = plan; }
+
+    public AuthDTOs.WhatsAppProvisioningStatus getWhatsAppStatus() { return whatsappStatus; }
+    public void setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus whatsappStatus) { this.whatsappStatus = whatsappStatus; }
+
+    public String getWhatsAppInstanceName() { return whatsappInstanceName; }
+    public void setWhatsAppInstanceName(String whatsappInstanceName) { this.whatsappInstanceName = whatsappInstanceName; }
+
+    public Instant getWhatsAppSetupAt() { return whatsappSetupAt; }
+    public void setWhatsAppSetupAt(Instant whatsappSetupAt) { this.whatsappSetupAt = whatsappSetupAt; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

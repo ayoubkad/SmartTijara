@@ -3,14 +3,20 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import Link from 'next/link';
-import { 
-  LayoutDashboard, 
-  Package, 
-  Settings, 
+import { authStorage, buildOnboardingRedirectUrl } from '@/lib/api';
+import {
+  fetchSellerProfile,
+  isWhatsAppReady,
+  PROFILE_REFRESH_EVENT,
+} from '@/lib/sellerProfile';
+import {
+  LayoutDashboard,
+  Package,
+  Settings,
   Bot,
-  LogOut, 
-  ChevronLeft, 
-  ChevronRight, 
+  LogOut,
+  ChevronLeft,
+  ChevronRight,
   Store,
   Menu,
   X,
@@ -27,7 +33,7 @@ interface SidebarItemProps {
 }
 
 const SidebarItem = ({ icon: Icon, label, href, isActive, isCollapsed }: SidebarItemProps) => (
-  <Link 
+  <Link
     href={href}
     className={`sidebar-item group ${isActive ? 'sidebar-item--active' : ''} ${isCollapsed ? 'justify-center px-2' : ''}`}
   >
@@ -46,24 +52,69 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [sellerName, setSellerName] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+  const [onboardingChecked, setOnboardingChecked] = useState(false);
+
+  const validateLiveProfile = useCallback(async () => {
+    if (!authStorage.getToken()) {
+      router.replace('/auth/login');
+      return;
+    }
+
+    try {
+      const profile = await fetchSellerProfile();
+
+      if (!profile) {
+        router.replace('/auth/login');
+        return;
+      }
+
+      if (!isWhatsAppReady(profile.whatsappStatus)) {
+        router.replace(buildOnboardingRedirectUrl());
+        return;
+      }
+
+      if (profile.name) {
+        setSellerName(profile.name);
+      }
+
+      setOnboardingChecked(true);
+    } catch {
+      // Fail-open only on transient errors so merchants are not locked out offline.
+      setOnboardingChecked(true);
+    }
+  }, [router]);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
   useEffect(() => {
-    // Try to get seller info if available
+    if (!mounted) return;
+    void validateLiveProfile();
+  }, [mounted, validateLiveProfile]);
+
+  useEffect(() => {
+    if (!mounted) return;
+
+    const onProfileRefresh = () => {
+      void validateLiveProfile();
+    };
+
+    window.addEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
+    return () => window.removeEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
+  }, [mounted, validateLiveProfile]);
+
+  useEffect(() => {
     const updateName = () => {
       const name = localStorage.getItem('seller_name') || 'Admin';
       setSellerName(name);
     };
-    
+
     updateName();
-    
+
     window.addEventListener('storage', updateName);
-    // Also listen to a custom event for local updates
     window.addEventListener('profileUpdate', updateName);
-    
+
     return () => {
       window.removeEventListener('storage', updateName);
       window.removeEventListener('profileUpdate', updateName);
@@ -77,7 +128,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         router.replace('/auth/login');
       })
       .catch(() => {
-        // Fallback to clear local storage directly if module import fails
         localStorage.removeItem('token');
         localStorage.removeItem('sellerId');
         localStorage.removeItem('seller_name');
@@ -93,10 +143,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { icon: Settings, label: 'Settings', href: '/dashboard/settings' },
   ];
 
+  if (!onboardingChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
+        <p className="text-sm font-medium">Loading your workspace…</p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen overflow-hidden bg-background text-foreground">
       {/* Sidebar - Desktop */}
-      <aside 
+      <aside
         className={`relative z-40 hidden flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-sm transition-all duration-300 ease-in-out lg:flex ${
           isCollapsed ? 'w-20' : 'w-64'
         }`}
@@ -116,7 +174,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               ? null
               : item.href.replace('/dashboard/', '');
             const isActive = mounted && (itemSegment === null ? segment === null : segment === itemSegment);
-            
+
             return (
               <SidebarItem
                 key={item.href}
@@ -131,14 +189,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </nav>
 
         <div className="space-y-2 border-t border-sidebar-border p-4">
-          <button 
+          <button
             onClick={handleLogout}
             className={`sidebar-item w-full hover:bg-destructive/15 hover:text-red-100 ${isCollapsed ? 'justify-center' : ''}`}
           >
             <LogOut className="h-5 w-5 shrink-0" />
             {!isCollapsed && <span>Logout</span>}
           </button>
-          
+
           <div className={`flex items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/70 p-2 ${isCollapsed ? 'justify-center' : ''}`}>
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white/10 text-sidebar-foreground shadow-sm">
               <User className="h-4 w-4" />
@@ -156,8 +214,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
         </div>
 
-        {/* Collapse Toggle */}
-        <button 
+        <button
           onClick={() => setIsCollapsed(!isCollapsed)}
           className="absolute -right-3 top-1/2 z-50 flex h-6 w-6 items-center justify-center rounded-full border border-sidebar-border bg-sidebar text-sidebar-foreground shadow-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
         >
@@ -165,16 +222,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </button>
       </aside>
 
-      {/* Mobile Menu Overlay */}
       {isMobileMenuOpen && (
-        <div 
+        <div
           className="fixed inset-0 z-[60] bg-slate-950/40 backdrop-blur-sm lg:hidden"
           onClick={() => setIsMobileMenuOpen(false)}
         />
       )}
 
-      {/* Sidebar - Mobile */}
-      <aside 
+      <aside
         className={`fixed inset-y-0 left-0 z-[70] w-72 transform border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl transition-transform duration-300 lg:hidden ${
           isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -210,7 +265,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           })}
         </nav>
         <div className="absolute bottom-0 w-full border-t border-sidebar-border p-4">
-           <button 
+          <button
             onClick={handleLogout}
             className="sidebar-item mb-4 w-full hover:bg-destructive/15 hover:text-red-100"
           >
@@ -233,22 +288,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
       </aside>
 
-      {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Topbar */}
         <header className="z-30 flex h-16 shrink-0 items-center justify-between border-b border-border bg-card/85 px-4 backdrop-blur-md lg:px-8">
           <div className="flex items-center gap-4">
-            <button 
+            <button
               onClick={() => setIsMobileMenuOpen(true)}
               className="text-slate-500 hover:text-slate-950 lg:hidden"
             >
               <Menu className="h-6 w-6" />
             </button>
-            {/* Search bar removed pending real implementation. */}
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
-            {/* Notifications button removed pending real implementation. */}
             <div className="flex items-center gap-3 pl-2 group cursor-pointer">
               <div className="hidden sm:block text-right">
                 {sellerName ? (
@@ -265,7 +316,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
         </header>
 
-        {/* Page Content */}
         <main className="custom-scrollbar relative flex-1 overflow-y-auto bg-background">
           {children}
         </main>

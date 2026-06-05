@@ -1,0 +1,5 @@
+- **Entry Points**: `NotificationController` handles external order alerts, while `InternalChatController` manages internal AI chat interactions and media retrieval.
+- **Core Processing**: `MessageProcessingService` acts as the central hub for Evolution API webhooks, filtering events (QR updates, connection states, messages) and publishing structured data to Redis streams.
+- **Integration Layer**: `EvolutionApiService` encapsulates all communication with the Evolution WhatsApp API, featuring retry logic and custom error handling for instance resolution.
+- **AI Orchestration**: `LiveChatDebouncer` implements a sliding-window debounce mechanism using Redis Lua scripts to batch rapid customer messages before triggering AI inference via `AiServiceClient`.
+- **State Management**: Relies heavily on Redis for idempotency keys, QR code storage, connection state tracking, and debouncing buffers.

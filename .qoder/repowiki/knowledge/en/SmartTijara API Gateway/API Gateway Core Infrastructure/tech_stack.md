@@ -1,0 +1,4 @@
+- **JWT**: HS256 signing/verification via Spring Security OAuth2 Resource Server (`NimbusJwtDecoder`).
+- **Rate Limiting**: Atomic counter increments using Redis Lua scripts (`StringRedisTemplate`).
+- **Caching**: Local Caffeine caches for CORS configurations and seller billing plans to reduce Redis round-trips.
+- **Async Processing**: Dedicated `ThreadPoolTaskExecutor` instances for webhooks, AI calls, and product ingestion, monitored via Micrometer.

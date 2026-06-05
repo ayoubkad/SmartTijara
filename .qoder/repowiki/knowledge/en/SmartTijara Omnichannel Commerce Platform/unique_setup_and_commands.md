@@ -1,0 +1,2 @@
+- **Unified Stack Boot**: `docker-compose up -d` initializes the entire microservices ecosystem, including the API gateway, AI service, web widget, and all supporting infrastructure (Redis, Postgres, Evolution API).
+- **Cross-Module CI**: `ci_full_test.sh` executes an end-to-end integration suite that validates inter-service communication, multi-tenant isolation, and async ingestion across the Java, Python, and Node.js components.

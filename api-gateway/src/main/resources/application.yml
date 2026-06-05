@@ -188,6 +188,12 @@ smarttijara:
         max-pool-size: 4              # pic modeste — bulk imports passent par /ingest/batch
         queue-capacity: 1000          # gros queue pour absorber un fan-out CSV en cas de fallback
 
+      escalation-notification:
+        core-pool-size: 2             # alertes WhatsApp post-escalade IA (best effort)
+        max-pool-size: 4
+        queue-capacity: 100
+        await-termination-seconds: 5  # graceful shutdown (pool D)
+
     # Redis Stream Outbox Configuration
     stream:
       key: "ingestion:events"

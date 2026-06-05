@@ -1,0 +1,1 @@
+Next.js App Router, Framer Motion for layout transitions and micro-interactions, Lucide React for iconography.

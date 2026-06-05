@@ -1,0 +1,2 @@
+- All child modules utilize a shared `.env` file at the repository root for centralized configuration of database credentials, API keys, and service URLs.
+- Each child module implements its own health-check and readiness probes, which are coordinated by the root `docker-compose.yml` to enforce a strict startup dependency chain.

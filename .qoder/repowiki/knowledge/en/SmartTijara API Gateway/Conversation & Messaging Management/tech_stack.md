@@ -1,0 +1,3 @@
+- **Redis Streams & Pub/Sub**: Used for real-time event distribution and chat history persistence with custom Lua scripts for idempotency and monotonic timestamp generation.
+- **Spring Data JPA**: For relational persistence of conversation state and seller-specific indexing.
+- **Server-Sent Events (SSE)**: Implemented via Spring's `SseEmitter` for push-based UI updates.

@@ -1,0 +1,4 @@
+- **Layout Shell**: `layout.tsx` implements a responsive, collapsible sidebar with role-based navigation and session management via `authStorage`.
+- **Route Segmentation**: Uses Next.js App Router file-system routing (`page.tsx`) to isolate core domains: Overview (metrics), Customers (real-time chat), Products (inventory CRUD), Personalization (agent prompts), and Settings (profile/WhatsApp).
+- **Real-time Engine**: The Customers module utilizes a custom `useConversationStream` hook wrapping `EventSource` for live SSE updates, synchronized with a `useReducer` state machine for optimistic UI and message deduplication.
+- **Data Fetching**: Leverages `@tanstack/react-query` for server-state management in the Overview and Products modules, ensuring stale-while-revalidate caching and background refetching.

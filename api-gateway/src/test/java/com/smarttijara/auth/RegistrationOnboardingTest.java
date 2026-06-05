@@ -142,7 +142,7 @@ class RegistrationOnboardingTest {
         assertThat(sellerId).isNotBlank();
         assertThat(UUID.fromString(sellerId)).isNotNull();
         assertThat(qrCodeBase64).isNull();
-        assertThat(provisioningStatus).isEqualTo("PENDING");
+        assertThat(provisioningStatus).isEqualTo("PENDING_ONBOARDING");
         assertThat(registrationMessage)
                 .isEqualTo("Registration completed successfully. The QR code will be generated later.");
 

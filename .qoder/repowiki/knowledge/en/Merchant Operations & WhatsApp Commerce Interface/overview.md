@@ -1,0 +1,1 @@
+Orchestrates a Next.js-based merchant dashboard for managing AI-driven customer conversations, product inventories, and WhatsApp connectivity.

@@ -1,0 +1,165 @@
+package com.smarttijara.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.smarttijara.webhook.WhatsAppRedisStatePublisher;
+import java.time.Duration;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+
+/**
+ * Tests for {@link WhatsAppProvisioningService}, focusing on:
+ * - Double-check lock pattern (multi-tab race condition prevention)
+ * - Lock TTL configuration
+ * - QR code cache reuse to prevent duplicate createInstance() calls
+ */
+@ExtendWith(MockitoExtension.class)
+class WhatsAppProvisioningServiceTest {
+
+    @Mock
+    private EvolutionOnboardingClient evolutionOnboardingClient;
+    @Mock
+    private EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer;
+    @Mock
+    private SellerRepository sellerRepository;
+    @Mock
+    private StringRedisTemplate redisTemplate;
+    @Mock
+    private WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
+    @Mock
+    private ValueOperations<String, String> valueOperations;
+
+    private WhatsAppProvisioningService service;
+    private UUID sellerId;
+    private String instanceName;
+
+    @BeforeEach
+    void setUp() {
+        sellerId = UUID.randomUUID();
+        instanceName = "smarttijara-" + sellerId;
+        lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        service = new WhatsAppProvisioningService(
+                evolutionOnboardingClient,
+                evolutionInstanceWebhookConfigurer,
+                sellerRepository,
+                redisTemplate,
+                whatsAppRedisStatePublisher
+        );
+    }
+
+    // ── Double-Check Lock Tests ─────────────────────────────────────────
+
+    @Test
+    void provisioningSkipsCreateInstanceWhenQrAlreadyInRedis() {
+        // SCENARIO: Lock TTL expired, second thread enters provisionAndFetchQr() while
+        // first thread already created the instance and stored the QR in Redis.
+        // EXPECTED: Skip createInstance() and return the cached QR code.
+
+        // Simulate: lock acquired (setIfAbsent returns true)
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+
+        // Simulate: seller is not READY yet
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)).thenReturn(true);
+
+        // Simulate: instance name resolution returns default
+        when(valueOperations.get("smarttijara:wa:instance:" + sellerId)).thenReturn(null);
+        when(sellerRepository.findById(sellerId)).thenReturn(java.util.Optional.empty());
+
+        // Simulate: no orphaned instance to clean up
+        // (sellerRepository.findById returns empty, so no dbInstanceName)
+
+        // Simulate: isExistingInstanceAlive returns false (seller not found in DB → short-circuits)
+
+        // KEY: QR code is already in Redis from concurrent provisioning
+        when(whatsAppRedisStatePublisher.getQrCode(sellerId)).thenReturn("base64-qr-from-first-thread");
+
+        // Simulate: storeQrCodeUnlessReady succeeds
+        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(eq(sellerId), anyString(), any(Duration.class)))
+                .thenReturn(true);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        // createInstance MUST NOT be called — QR was already cached
+        verify(evolutionOnboardingClient, never()).createInstance(anyString());
+        // The cached QR should be stored (or re-stored, idempotent)
+        verify(whatsAppRedisStatePublisher).storeQrCodeUnlessReady(eq(sellerId), eq("base64-qr-from-first-thread"), any(Duration.class));
+    }
+
+    @Test
+    void provisioningCallsCreateInstanceWhenQrNotInRedis() {
+        // SCENARIO: Normal flow — no QR in Redis, no alive instance.
+        // EXPECTED: createInstance() IS called.
+
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)).thenReturn(true);
+
+        when(valueOperations.get("smarttijara:wa:instance:" + sellerId)).thenReturn(null);
+        when(sellerRepository.findById(sellerId)).thenReturn(java.util.Optional.empty());
+
+        // QR NOT in Redis
+        when(whatsAppRedisStatePublisher.getQrCode(sellerId)).thenReturn(null);
+
+        // createInstance returns a QR code
+        when(evolutionOnboardingClient.createInstance(instanceName)).thenReturn("fresh-qr-base64");
+        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(eq(sellerId), eq("fresh-qr-base64"), any(Duration.class)))
+                .thenReturn(true);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        // createInstance MUST be called — no cached QR
+        verify(evolutionOnboardingClient).createInstance(instanceName);
+    }
+
+    @Test
+    void provisioningSkipsWhenSellerAlreadyReady() {
+        // Fast path: seller already connected, skip everything
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(true);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        // Lock MUST NOT be acquired
+        verify(valueOperations, never()).setIfAbsent(anyString(), anyString(), any(Duration.class));
+        // createInstance MUST NOT be called
+        verify(evolutionOnboardingClient, never()).createInstance(anyString());
+    }
+
+    @Test
+    void provisioningSkipsWhenLockNotAcquired() {
+        // Another thread holds the lock
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(false);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        // createInstance MUST NOT be called — lock not acquired
+        verify(evolutionOnboardingClient, never()).createInstance(anyString());
+    }
+
+    @Test
+    void provisioningSkipsWhenBeginProvisioningFailsAfterLock() {
+        // Lock acquired but seller became READY between isReady check and lock acquisition
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)).thenReturn(false);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        // createInstance MUST NOT be called — seller became READY
+        verify(evolutionOnboardingClient, never()).createInstance(anyString());
+    }
+}

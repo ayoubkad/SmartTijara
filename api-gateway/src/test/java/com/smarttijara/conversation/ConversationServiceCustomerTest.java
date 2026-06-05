@@ -9,6 +9,7 @@ import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.time.Instant;
@@ -41,6 +42,8 @@ class ConversationServiceCustomerTest {
     @Mock
     private ConversationRepository conversationRepository;
     @Mock
+    private SellerRepository sellerRepository;
+    @Mock
     private StringRedisTemplate redisTemplate;
     @Mock
     private EvolutionApiService evolutionApiService;
@@ -60,6 +63,7 @@ class ConversationServiceCustomerTest {
         objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
         conversationService = new ConversationService(
                 conversationRepository,
+                sellerRepository,
                 redisTemplate,
                 evolutionApiService,
                 objectMapper
@@ -94,6 +98,7 @@ class ConversationServiceCustomerTest {
 
         when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, normalizedPhone))
                 .thenReturn(Optional.empty());
+        when(sellerRepository.existsById(sellerId)).thenReturn(true);
 
         Conversation savedEntity = new Conversation();
         savedEntity.setSellerId(sellerId);
@@ -114,6 +119,23 @@ class ConversationServiceCustomerTest {
         assertThat(summary.customerName()).isNull();
         verify(conversationRepository).save(any(Conversation.class));
         verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+    }
+
+    @Test
+    void createCustomerThrows404WhenSellerWasDeleted() {
+        // Simulates the FK violation scenario: seller was deleted by abandoned account cleanup,
+        // but the AI service still tries to create a conversation for this seller.
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.empty());
+        when(sellerRepository.existsById(sellerId)).thenReturn(false);
+
+        assertThatThrownBy(() -> conversationService.createCustomer(sellerId, null, "0658957078"))
+                .isInstanceOf(SellerDeletedException.class)
+                .hasMessageContaining("Seller")
+                .hasMessageContaining("not found");
+
+        // No save should be attempted
+        verify(conversationRepository, never()).save(any(Conversation.class));
     }
 
     @Test

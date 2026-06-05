@@ -1,0 +1,3 @@
+- All API clients and hooks utilize a centralized `authStorage` utility in `lib/api.ts` for consistent JWT token and seller ID retrieval from localStorage.
+- Dashboard navigation items are defined as a static configuration array within the layout component, mapping routes to icons and labels for consistent sidebar rendering.
+- Authentication pages share a common `AuthShell` wrapper that provides animated transitions and a unified marketing preview pane.

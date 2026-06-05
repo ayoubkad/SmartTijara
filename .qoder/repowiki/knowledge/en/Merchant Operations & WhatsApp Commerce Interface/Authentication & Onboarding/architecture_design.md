@@ -1,0 +1,4 @@
+- Entry point: `layout.tsx` wraps all auth routes in `AuthRouteTransition` for consistent page-level animations.
+- Shared UI: `auth-shell.tsx` provides a split-screen layout (marketing hero vs. form card) used by login and register pages.
+- Route logic: `page.tsx` redirects to `/auth/login`; specific flows are handled in `login/page.tsx`, `register/page.tsx`, and `onboarding/page.tsx`.
+- State management: Login uses local state; Register and Onboarding use complex polling logic with `useRef` and `useEffect` to track WhatsApp QR status.

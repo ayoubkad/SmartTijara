@@ -1,0 +1,11 @@
+schema_version: 1
+module_path: ai_service
+title: AI-Powered Conversational Commerce & RAG Engine
+scope:
+    - ai-service/
+source_files: []
+depends_on: []
+related_to:
+    - path: api_gateway/product
+    - path: api_gateway/webhook
+    - path: web_widget/dashboard_core

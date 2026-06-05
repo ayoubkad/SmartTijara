@@ -1,0 +1,5 @@
+- **Layered Structure**: Separates concerns into `lib/` (API clients, domain utilities like `whatsappConnectivity.ts`), `hooks/` (React Query state management, SSE subscriptions), and `components/` (UI presentation).
+- **State Management**: Uses `@tanstack/react-query` for server-state synchronization with adaptive polling intervals (5s when disconnected, 60s when connected) defined in `useWhatsAppStatus.ts` and `useDashboardOverview.ts`.
+- **Real-time Updates**: Implements an `EventSource` bridge in `useWhatsAppEventStream.ts` to listen for backend SSE events (`state-change`, `ready`) and invalidate React Query caches immediately.
+- **Domain Logic**: Centralizes WhatsApp connectivity states (`CONNECTED`, `AWAITING_SCAN`, `DISCONNECTED`) and QR code staleness logic in `lib/whatsappConnectivity.ts`, consumed by both hooks and the `WhatsAppConnexionCard` component.
+- **API Abstraction**: `lib/api.ts` provides a configured Axios instance with CSRF protection, JWT injection, and typed endpoints for dashboard and conversation resources.

@@ -1,0 +1,1 @@
+Provides a Moroccan Darija-speaking AI agent for product discovery, order intake, and dashboard analytics using Gemini LLMs and hybrid vector search.

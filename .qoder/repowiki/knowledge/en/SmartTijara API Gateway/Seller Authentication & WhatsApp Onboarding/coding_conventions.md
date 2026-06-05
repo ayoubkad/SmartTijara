@@ -1,0 +1,4 @@
+- Use of record types for immutable DTOs and request/response payloads (e.g., `AuthDTOs.RegisterRequest`, `AuthDTOs.AuthResponse`).
+- Custom unchecked exceptions for domain-specific error handling (e.g., `SellerAlreadyExistsException`, `InvalidLoginPasswordException`, `EvolutionInstanceAlreadyConnectedException`).
+- Asynchronous execution of long-running external provisioning tasks using Spring's `@Async` annotation (e.g., `WhatsAppProvisioningService.provisionSellerInstance`).
+- Defensive normalization of input data such as emails and phone numbers before persistence or processing (e.g., `PhoneNumberUtils.normalize`, `normalizeEmail`).

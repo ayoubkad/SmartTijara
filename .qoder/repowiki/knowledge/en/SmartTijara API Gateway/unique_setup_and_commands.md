@@ -1,0 +1,1 @@
+Unified startup via `mvn spring-boot:run` or Docker; requires environment variables for JWT secrets, Evolution API keys, and Redis/PostgreSQL connections as defined in `application.yml`.

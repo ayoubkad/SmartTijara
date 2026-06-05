@@ -1,7 +1,13 @@
 'use client';
 
 import React, { useState, useTransition } from 'react';
-import api, { authStorage, LoginRequest, LoginResponse, ProblemDetail } from '@/lib/api';
+import api, {
+  authStorage,
+  LoginRequest,
+  LoginResponse,
+  normalizePostLoginRedirect,
+  ProblemDetail,
+} from '@/lib/api';
 import { AxiosError } from 'axios';
 import { Loader2, AlertCircle, Mail, Lock, ArrowRight } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -66,9 +72,9 @@ export default function LoginPage() {
         const response = await api.post<LoginResponse>('/api/auth/login', payload);
 
         if (response.status === 200 || response.status === 201) {
-          const { sellerId, token, name } = response.data;
+          const { sellerId, token, name, redirectTo } = response.data;
           authStorage.setSession(token, sellerId, name);
-          router.push('/dashboard/products');
+          router.replace(normalizePostLoginRedirect(redirectTo ?? '/dashboard/products'));
         }
       } catch (err) {
         const axiosError = err as AxiosError<ProblemDetail>;

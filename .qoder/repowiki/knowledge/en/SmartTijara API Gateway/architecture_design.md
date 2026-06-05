@@ -1,0 +1,4 @@
+- Single Spring Boot application (`ApiGatewayApplication`) bootstraps all child modules (auth, conversation, product, webhook, core_infra) via component scanning.
+- Cross-module communication relies on shared PostgreSQL tables for persistence and Redis Streams for asynchronous event propagation (e.g., product ingestion events).
+- Tenant isolation is enforced globally by `core_infra` filters (`TenantContextEnrichmentFilter`, `JwtAuthFilter`) which inject context into every request before it reaches domain controllers.
+- External integrations (Evolution API, AI Service) are centralized in `webhook` and `auth` modules but share common resilience configurations (Resilience4j) and async executors defined in the root configuration.

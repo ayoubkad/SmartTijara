@@ -1,0 +1,1 @@
+Orchestrates a multi-tenant, AI-driven WhatsApp commerce ecosystem by unifying Spring Boot API routing, Python RAG inference, and Next.js merchant operations through shared infrastructure.

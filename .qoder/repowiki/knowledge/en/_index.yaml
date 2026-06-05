@@ -1,0 +1,203 @@
+# 知识卡导出索引文件
+schema_version: 1
+locale: en-US
+branch: PENDING_ONBOARDING
+exported_at: "2026-06-04T01:38:15Z"
+modules:
+    "":
+        dir_name: SmartTijara Omnichannel Commerce Platform
+        title: SmartTijara Omnichannel Commerce Platform
+        scope:
+            - README.md
+            - SECURITY.md
+            - GEMINI.md
+            - .gitignore
+            - docker-compose.yml
+            - docker-compose.prod.yml
+            - package.json
+            - package-lock.json
+            - qodana.yaml
+            - ci_full_test.sh
+            - run_fastapi_tests.sh
+            - test_plan.md
+            - .env
+            - .env.example
+            - diff.patch
+            - ecommerce_agent_optimized_architecture.svg
+            - fix_active_status.py
+            - fix_frontend.py
+            - patch_connection.py
+            - patch_controller_test.py
+            - patch_fastapi.py
+            - patch_fastapi_refresh.py
+            - patch_lenient.py
+            - patch_main.py
+            - patch_main_final.py
+            - patch_main_restore.py
+            - patch_mocks.py
+            - patch_qrcode_test.py
+            - patch_service.py
+            - patch_service2.py
+            - patch_test.py
+            - patch_test_safe.py
+            - patch_tests.py
+            - reproduce_crash.py
+            - test_db.py
+            - test_post.py
+            - test_redis_set.py
+            - test_request.py
+            - test_serialize.java
+            - update_evolution_webhook.py
+        source_files: []
+        children: []
+        depends_on: []
+        related_to: []
+    ai_service:
+        dir_name: AI-Powered Conversational Commerce & RAG Engine
+        title: AI-Powered Conversational Commerce & RAG Engine
+        scope:
+            - ai-service/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: api_gateway/product
+            - path: api_gateway/webhook
+            - path: web_widget/dashboard_core
+    api_gateway:
+        dir_name: SmartTijara API Gateway
+        title: SmartTijara API Gateway
+        scope:
+            - api-gateway/
+        source_files: []
+        children:
+            - api_gateway/core_infra
+            - api_gateway/webhook
+            - api_gateway/conversation
+            - api_gateway/product
+            - api_gateway/auth
+        depends_on: []
+        related_to: []
+    api_gateway/auth:
+        dir_name: Seller Authentication & WhatsApp Onboarding
+        title: Seller Authentication & WhatsApp Onboarding
+        scope:
+            - api-gateway/src/main/java/com/smarttijara/auth/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: web_widget/auth
+            - path: api_gateway/core_infra
+    api_gateway/conversation:
+        dir_name: Conversation & Messaging Management
+        title: Conversation & Messaging Management
+        scope:
+            - api-gateway/src/main/java/com/smarttijara/conversation/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: web_widget/customers
+            - path: api_gateway/webhook
+    api_gateway/core_infra:
+        dir_name: API Gateway Core Infrastructure
+        title: API Gateway Core Infrastructure
+        scope:
+            - api-gateway/src/main/java/com/smarttijara/ai/
+            - api-gateway/src/main/java/com/smarttijara/common/
+            - api-gateway/src/main/java/com/smarttijara/config/
+            - api-gateway/src/main/java/com/smarttijara/event/
+            - api-gateway/src/main/java/com/smarttijara/exception/
+            - api-gateway/src/main/java/com/smarttijara/notification/
+            - api-gateway/src/main/java/com/smarttijara/security/
+            - api-gateway/src/main/java/com/smarttijara/storage/
+            - api-gateway/src/main/java/com/smarttijara/web/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: api_gateway/auth
+    api_gateway/product:
+        dir_name: Product Management & AI Ingestion
+        title: Product Management & AI Ingestion
+        scope:
+            - api-gateway/src/main/java/com/smarttijara/product/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: ai_service
+            - path: web_widget/dashboard_core
+    api_gateway/webhook:
+        dir_name: WhatsApp Webhook & Notification Engine
+        title: WhatsApp Webhook & Notification Engine
+        scope:
+            - api-gateway/src/main/java/com/smarttijara/webhook/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: ai_service
+            - path: api_gateway/conversation
+    web_widget:
+        dir_name: Merchant Operations & WhatsApp Commerce Interface
+        title: Merchant Operations & WhatsApp Commerce Interface
+        scope:
+            - web-widget/
+        source_files: []
+        children:
+            - web_widget/auth
+            - web_widget/shared
+            - web_widget/dashboard_core
+            - web_widget/customers
+        depends_on: []
+        related_to: []
+    web_widget/auth:
+        dir_name: Authentication & Onboarding
+        title: Authentication & Onboarding
+        scope:
+            - web-widget/app/auth/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: api_gateway/auth
+    web_widget/customers:
+        dir_name: Customer Relationship & Conversation Management
+        title: Customer Relationship & Conversation Management
+        scope:
+            - web-widget/app/dashboard/customers/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: api_gateway/conversation
+    web_widget/dashboard_core:
+        dir_name: Dashboard & Customer Engagement Hub
+        title: Dashboard & Customer Engagement Hub
+        scope:
+            - web-widget/app/dashboard/layout.tsx
+            - web-widget/app/dashboard/page.tsx
+            - web-widget/app/dashboard/personalization/
+            - web-widget/app/dashboard/products/
+            - web-widget/app/dashboard/settings/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: web_widget/shared
+            - path: api_gateway/product
+            - path: ai_service
+    web_widget/shared:
+        dir_name: WhatsApp Connectivity & Dashboard State Management
+        title: WhatsApp Connectivity & Dashboard State Management
+        scope:
+            - web-widget/components/
+            - web-widget/hooks/
+            - web-widget/lib/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: web_widget/dashboard_core

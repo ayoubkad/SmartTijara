@@ -12,8 +12,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @RequiredArgsConstructor
@@ -33,6 +37,11 @@ public class AuthService {
     private static final String WHATSAPP_DISCONNECTED_MESSAGE = "WhatsApp is disconnected. Please retry setup.";
     private static final String REGISTRATION_ACCEPTED_MESSAGE =
             "Registration completed successfully. The QR code will be generated later.";
+    private static final String LOGIN_BAD_CREDENTIALS_MESSAGE = "Invalid email or password.";
+    private static final String DASHBOARD_REDIRECT = "/dashboard";
+    private static final String ONBOARDING_REDIRECT = "/auth/onboarding";
+    private static final String EMAIL_ALREADY_EXISTS_REASON = "EMAIL_ALREADY_EXISTS";
+    private static final java.time.Duration ABANDONED_ONBOARDING_TTL = java.time.Duration.ofDays(7);
     private final SellerRepository sellerRepository;
     private final SellerPersistenceService sellerPersistenceService;
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
@@ -42,10 +51,23 @@ public class AuthService {
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties rateLimitProperties;
 
+    @Transactional
     public AuthDTOs.RegisterResponse register(AuthDTOs.RegisterRequest request) {
-        String email = normalizeEmail(request.email());
-        if (sellerRepository.existsByEmail(email)) {
-            throw new SellerAlreadyExistsException(email);
+        String normalizedEmail = normalizeEmail(request.email());
+
+        if (sellerRepository.existsByEmail(normalizedEmail)) {
+            var existingSeller = sellerRepository.findByEmailForUpdate(normalizedEmail).orElse(null);
+            if (existingSeller != null
+                    && isOnboardingIncomplete(existingSeller)
+                    && isAbandoned(existingSeller)) {
+                log.info("Cleaning up abandoned PENDING_ONBOARDING seller={} (created {})",
+                        existingSeller.getId(), existingSeller.getCreatedAt());
+                sellerPersistenceService.deleteSeller(existingSeller.getId());
+                cleanupRedisForSeller(existingSeller.getId());
+            } else {
+                log.warn("Registration blocked: email already exists email={}", normalizedEmail);
+                throw emailAlreadyExistsConflict();
+            }
         }
 
         UUID sellerId = UUID.randomUUID();
@@ -57,9 +79,10 @@ public class AuthService {
 
         Seller seller;
         try {
-            seller = sellerPersistenceService.createSeller(sellerId, name, email, request.password(), request.personalPhone());
+            seller = sellerPersistenceService.createSeller(
+                    sellerId, name, normalizedEmail, request.password(), request.personalPhone(), instanceName);
         } catch (DataIntegrityViolationException uniqueViolation) {
-            throw new SellerAlreadyExistsException(email);
+            throw emailAlreadyExistsConflict();
         } catch (DataAccessException dbError) {
             throw new RegistrationFailedException("Registration failed while saving seller.", dbError);
         }
@@ -69,7 +92,7 @@ public class AuthService {
             redisTemplate.opsForValue().set(
                     PLAN_KEY_PREFIX + sellerId, "FREE", rateLimitProperties.planCacheTtl());
             redisTemplate.opsForValue().set(SELLER_NAME_KEY_PREFIX + sellerId, name);
-            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.PENDING.name());
+            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING.name());
             redisTemplate.opsForValue().set("smarttijara:wa:instance:" + sellerId, instanceName);
             redisTemplate.delete(List.of(qrKey, errorKey));
 
@@ -80,7 +103,7 @@ public class AuthService {
             throw new RegistrationFailedException("Failed to complete registration.", registrationStateError);
         }
 
-        AuthDTOs.WhatsAppProvisioningStatus provisioningStatus = AuthDTOs.WhatsAppProvisioningStatus.PENDING;
+        AuthDTOs.WhatsAppProvisioningStatus provisioningStatus = AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
         try {
             whatsAppProvisioningService.provisionSellerInstance(sellerId, instanceName);
         } catch (RuntimeException provisioningStartError) {
@@ -103,14 +126,24 @@ public class AuthService {
     public AuthDTOs.AuthResponse login(AuthDTOs.LoginRequest request) {
         String email = normalizeEmail(request.email());
         Seller seller = sellerRepository.findByEmail(email)
-                .orElseThrow(UnknownLoginAccountException::new);
+                .orElseThrow(() -> new BadCredentialsException(LOGIN_BAD_CREDENTIALS_MESSAGE));
 
         if (!passwordEncoder.matches(request.password(), seller.getPassword())) {
-            throw new InvalidLoginPasswordException();
+            throw new BadCredentialsException(LOGIN_BAD_CREDENTIALS_MESSAGE);
         }
 
         String token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
-        return new AuthDTOs.AuthResponse(token, seller.getId(), seller.getName());
+
+        if (seller.getWhatsAppStatus() != AuthDTOs.WhatsAppProvisioningStatus.READY) {
+            AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
+            if (status != null) {
+                redisTemplate.opsForValue().set(WHATSAPP_STATUS_KEY_PREFIX + seller.getId(), status.name());
+            }
+            log.info("Login resume: seller={} status={} redirected to onboarding", seller.getId(), status);
+            return AuthDTOs.AuthResponse.afterLogin(token, seller, ONBOARDING_REDIRECT);
+        }
+
+        return AuthDTOs.AuthResponse.afterLogin(token, seller, DASHBOARD_REDIRECT);
     }
 
     public AuthDTOs.ProfileResponse getProfile(UUID sellerId) {
@@ -144,7 +177,18 @@ public class AuthService {
 
     public AuthDTOs.WhatsAppOnboardingResponse getWhatsAppOnboarding(UUID sellerId) {
         String statusValue = redisTemplate.opsForValue().get(WHATSAPP_STATUS_KEY_PREFIX + sellerId);
-        AuthDTOs.WhatsAppProvisioningStatus status = parseWhatsAppStatus(statusValue);
+        AuthDTOs.WhatsAppProvisioningStatus status;
+        if (StringUtils.hasText(statusValue)) {
+            status = parseWhatsAppStatus(statusValue);
+        } else {
+            status = sellerRepository.findById(sellerId)
+                    .map(Seller::getWhatsAppStatus)
+                    .orElse(AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING);
+            if (status == null) {
+                status = AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
+            }
+            log.debug("Onboarding status cache miss sellerId={}, resolved from DB status={}", sellerId, status);
+        }
 
         String qrCodeBase64 = redisTemplate.opsForValue().get(WHATSAPP_QR_KEY_PREFIX + sellerId);
 
@@ -154,9 +198,9 @@ public class AuthService {
         } else if (status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
                 && !StringUtils.hasText(qrCodeBase64)) {
             // Fallback: if status is awaiting scan but QR expired in Redis,
-            // we revert to PENDING to allow the next provisioning task or webhook to recover
+            // we revert to PENDING_ONBOARDING to allow the next provisioning task or webhook to recover
             // without showing a terminal error to the user.
-            status = AuthDTOs.WhatsAppProvisioningStatus.PENDING;
+            status = AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
             detail = "Refreshing WhatsApp QR code...";
         } else if (status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED) {
             detail = WHATSAPP_DISCONNECTED_MESSAGE;
@@ -183,32 +227,50 @@ public class AuthService {
     }
 
     private void compensateRegistrationSetup(UUID sellerId) {
+        cleanupRedisForSeller(sellerId);
         try {
             sellerPersistenceService.deleteSeller(sellerId);
         } catch (Exception ex) {
             log.error("CRITICAL: compensation failed to delete seller={} — manual cleanup required", sellerId, ex);
         }
+    }
+
+    private void cleanupRedisForSeller(UUID sellerId) {
         try {
             redisTemplate.delete(List.of(
                     PLAN_KEY_PREFIX + sellerId,
                     SELLER_NAME_KEY_PREFIX + sellerId,
                     WHATSAPP_STATUS_KEY_PREFIX + sellerId,
                     WHATSAPP_QR_KEY_PREFIX + sellerId,
-                    WHATSAPP_ERROR_KEY_PREFIX + sellerId
+                    WHATSAPP_ERROR_KEY_PREFIX + sellerId,
+                    "smarttijara:wa:instance:" + sellerId
             ));
         } catch (Exception ex) {
             log.error("Compensation: Redis cleanup failed sellerId={}", sellerId, ex);
         }
     }
 
+    private static boolean isOnboardingIncomplete(Seller seller) {
+        AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
+        return status != null && status != AuthDTOs.WhatsAppProvisioningStatus.READY;
+    }
+
+    private static boolean isAbandoned(Seller seller) {
+        if (seller.getCreatedAt() == null) {
+            return false;
+        }
+        return java.time.Duration.between(seller.getCreatedAt(), java.time.Instant.now())
+                .compareTo(ABANDONED_ONBOARDING_TTL) > 0;
+    }
+
     private static AuthDTOs.WhatsAppProvisioningStatus parseWhatsAppStatus(String value) {
         if (!StringUtils.hasText(value)) {
-            return AuthDTOs.WhatsAppProvisioningStatus.PENDING;
+            return AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
         }
         try {
             return AuthDTOs.WhatsAppProvisioningStatus.valueOf(value.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException exception) {
-            return AuthDTOs.WhatsAppProvisioningStatus.PENDING;
+            return AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
         }
     }
 
@@ -217,5 +279,9 @@ public class AuthService {
             return email;
         }
         return email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static ResponseStatusException emailAlreadyExistsConflict() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, EMAIL_ALREADY_EXISTS_REASON);
     }
 }

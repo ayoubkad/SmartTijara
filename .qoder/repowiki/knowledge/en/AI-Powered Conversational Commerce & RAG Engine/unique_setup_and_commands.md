@@ -1,0 +1,3 @@
+- **Docker Build**: The `Dockerfile` uses a multi-stage build to pre-download the `multilingual-e5-base` model into the image cache to avoid cold-start delays.
+- **Database Backfill**: Run `python -m scripts.backfill_embeddings` to populate the `product_embeddings` table in PostgreSQL after schema migrations.
+- **Parity Check**: Use `python -m scripts.compare_chroma_vs_pgvector` to validate search result consistency when migrating from ChromaDB to pgvector.

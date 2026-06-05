@@ -1,0 +1,4 @@
+- **Security Layering**: Implements a stateless Spring Security filter chain (`SecurityConfig`) with JWT authentication (`JwtAuthFilter`), tenant context enrichment (`TenantContextEnrichmentFilter`), and plan-based rate limiting (`RateLimitFilter`).
+- **Multi-Tenancy**: Enforces tenant isolation by validating `X-Tenant-ID` headers against JWT claims and resolving CORS policies per origin using a cached repository pattern (`TenantCorsConfigurationSource`).
+- **Resilience & Observability**: Features atomic Redis-based rate limiting with Lua scripts, structured request logging with MDC propagation (`RequestLoggingFilter`), and dedicated async executors for webhooks and AI tasks to prevent thread starvation.
+- **Error Handling**: Centralizes exception mapping into RFC 7807 Problem Details via `GlobalExceptionHandler` and `ApiProblemFactory`, ensuring consistent error responses across all endpoints.

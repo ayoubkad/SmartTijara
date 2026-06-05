@@ -1,0 +1,4 @@
+- **LLM**: Google Gemini 2.5 Flash via `google-genai==1.0.0` with fallback support for OpenAI-compatible or Anthropic models.
+- **Vector Search**: Hybrid search combining pgvector (PostgreSQL) cosine similarity and Full-Text Search (FTS) using Reciprocal Rank Fusion (RRF).
+- **Embeddings**: `sentence-transformers` (multilingual-e5-base) for generating 768-dimensional vectors.
+- **Async Infrastructure**: `redis.asyncio` for session management, stream processing, and distributed locking; `asyncpg` for non-blocking PostgreSQL access.

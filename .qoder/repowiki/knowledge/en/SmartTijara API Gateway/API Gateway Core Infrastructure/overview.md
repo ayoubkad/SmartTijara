@@ -1,0 +1,1 @@
+Provides centralized security, multi-tenant context management, rate limiting, and cross-cutting concerns for the API gateway.

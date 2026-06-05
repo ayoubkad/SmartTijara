@@ -1,0 +1,4 @@
+- Domain events (ProductCreatedEvent, ProductDeletedEvent, ProductBulkIngestRequestedEvent) are published after transaction commit using TransactionSynchronizationManager.registerSynchronization or @TransactionalEventListener(phase = AFTER_COMMIT) to ensure data consistency before async processing.
+- AI ingestion status updates use REQUIRES_NEW propagation in ProductIngestionStatusService to persist success/failure independently of the caller's transaction context.
+- Content formatting for AI ingestion follows a consistent pipe-delimited pattern: "%s | %s | %s" combining name, category, and description across ProductAiIngestionListener, ProductIngestionReconciliationJob, and ProductService.
+- Seller ownership is enforced at the service layer by comparing product.getSellerId() against the authenticated seller UUID, throwing RuntimeException for unauthorized access.

@@ -1,0 +1,1 @@
+Spring Boot (Web, Security, Data JPA, Data Redis), Lombok, Jackson, ZXing for QR code generation, and Java 17+ HTTP Client for external API communication.

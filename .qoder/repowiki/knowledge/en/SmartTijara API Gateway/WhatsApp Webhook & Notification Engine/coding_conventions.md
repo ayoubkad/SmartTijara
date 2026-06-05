@@ -1,0 +1,4 @@
+- Use of Java records for immutable DTOs and request/response models within controllers and services.
+- Implementation of Redis-based idempotency locks with TTLs to prevent duplicate webhook processing and notification spam.
+- Consistent use of `LogSanitizer` and phone masking utilities to prevent sensitive data leakage in application logs.
+- Asynchronous processing of non-critical paths (AI inference, WhatsApp dispatch) using `CompletableFuture` and dedicated `ThreadPoolTaskExecutor` beans.

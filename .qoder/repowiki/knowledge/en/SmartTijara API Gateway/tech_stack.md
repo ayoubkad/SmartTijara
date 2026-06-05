@@ -1,0 +1,1 @@
+Spring Boot 3.2.5 with Java 21 Virtual Threads; PostgreSQL with Flyway migrations; Redis for rate limiting and event streaming; Resilience4j for circuit breaking across all external calls.

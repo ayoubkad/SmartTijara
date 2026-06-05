@@ -10,6 +10,7 @@ import com.smarttijara.security.RateLimitFilter;
 import com.smarttijara.security.RequestLoggingFilter;
 import com.smarttijara.security.SpaCsrfTokenRequestHandler;
 import com.smarttijara.security.TenantContextEnrichmentFilter;
+import com.smarttijara.security.OnboardingStatusFilter;
 import com.smarttijara.security.TenantCorsConfigurationSource;
 import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +43,7 @@ public class SecurityConfig {
     private final GatewayAuthenticationEntryPoint gatewayAuthenticationEntryPoint;
     private final GatewayAccessDeniedHandler gatewayAccessDeniedHandler;
     private final EvolutionWebhookSecurityFilter evolutionWebhookSecurityFilter;
+    private final OnboardingStatusFilter onboardingStatusFilter;
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -96,7 +98,8 @@ public class SecurityConfig {
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(new CsrfCookieFilter(), JwtAuthFilter.class)
                 .addFilterAfter(tenantContextEnrichmentFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterAfter(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterAfter(rateLimitFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(onboardingStatusFilter, RateLimitFilter.class);
 
         return http.build();
     }

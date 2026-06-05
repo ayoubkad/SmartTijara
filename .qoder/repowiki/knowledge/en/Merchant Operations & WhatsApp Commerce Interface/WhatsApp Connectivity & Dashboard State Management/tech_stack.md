@@ -1,0 +1,4 @@
+- **Next.js Client Components**: Uses `'use client'` directive for interactive widgets.
+- **@tanstack/react-query**: For declarative async state management and cache invalidation.
+- **EventSource API**: Native browser API for Server-Sent Events (SSE) consumption.
+- **Lucide React**: Iconography library for UI status indicators.

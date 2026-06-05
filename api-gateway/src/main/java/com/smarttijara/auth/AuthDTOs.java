@@ -25,8 +25,23 @@ public interface AuthDTOs {
     record AuthResponse(
             String token,
             UUID sellerId,
-            String name
+            String name,
+            WhatsAppProvisioningStatus whatsappProvisioningStatus,
+            String redirectTo
     ) {
+        public static AuthResponse afterLogin(
+                String token,
+                Seller seller,
+                String redirectTo
+        ) {
+            return new AuthResponse(
+                    token,
+                    seller.getId(),
+                    seller.getName(),
+                    seller.getWhatsAppStatus(),
+                    redirectTo
+            );
+        }
     }
 
     record RegisterResponse(
@@ -51,7 +66,8 @@ public interface AuthDTOs {
             String name,
             String email,
             String personalPhone,
-            SellerPlan plan
+            SellerPlan plan,
+            WhatsAppProvisioningStatus whatsappStatus
     ) {
         public static ProfileResponse fromEntity(Seller seller) {
             return new ProfileResponse(
@@ -59,7 +75,8 @@ public interface AuthDTOs {
                     seller.getName(),
                     seller.getEmail(),
                     seller.getPersonalPhone(),
-                    seller.getPlan()
+                    seller.getPlan(),
+                    seller.getWhatsAppStatus()
             );
         }
     }
@@ -72,6 +89,7 @@ public interface AuthDTOs {
     }
 
     enum WhatsAppProvisioningStatus {
+        PENDING_ONBOARDING,
         PENDING,
         PROVISIONING,
         /** Baileys session is open and handling messages. */

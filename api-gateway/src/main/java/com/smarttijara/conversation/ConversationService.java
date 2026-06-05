@@ -5,6 +5,7 @@ import static com.smarttijara.conversation.ConversationStreamConstants.STREAM_KE
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.webhook.EvolutionApiService;
@@ -68,6 +69,7 @@ public class ConversationService {
     );
 
     private final ConversationRepository conversationRepository;
+    private final SellerRepository sellerRepository;
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
     private final ObjectMapper objectMapper;
@@ -198,6 +200,7 @@ public class ConversationService {
         Conversation conversation = conversationRepository
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseGet(() -> {
+                    ensureSellerExists(sellerId);
                     Conversation created = new Conversation();
                     created.setSellerId(sellerId);
                     created.setCustomerPhone(phone);
@@ -236,6 +239,7 @@ public class ConversationService {
         Conversation conversation = conversationRepository
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseGet(() -> {
+                    ensureSellerExists(sellerId);
                     Conversation created = new Conversation();
                     created.setSellerId(sellerId);
                     created.setCustomerPhone(phone);
@@ -298,6 +302,7 @@ public class ConversationService {
         Conversation conversation = conversationRepository
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseGet(() -> {
+                    ensureSellerExists(sellerId);
                     Conversation created = new Conversation();
                     created.setSellerId(sellerId);
                     created.setCustomerPhone(phone);
@@ -353,6 +358,7 @@ public class ConversationService {
         Conversation conversation = conversationRepository
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseGet(() -> {
+                    ensureSellerExists(sellerId);
                     Conversation created = new Conversation();
                     created.setSellerId(sellerId);
                     created.setCustomerPhone(phone);
@@ -833,6 +839,11 @@ public class ConversationService {
      * loads the existing row and applies the pending state (UPDATE instead of duplicate INSERT).
      */
     private Conversation persistConversation(Conversation conversation) {
+        // FK guard: prevent INSERT with non-existent seller_id (e.g., after abandoned account cleanup).
+        // New conversations have no ID yet; existing ones already passed FK validation on their original INSERT.
+        if (conversation.getId() == null) {
+            ensureSellerExists(conversation.getSellerId());
+        }
         try {
             return conversationRepository.save(conversation);
         } catch (DataIntegrityViolationException exception) {
@@ -859,6 +870,13 @@ public class ConversationService {
         }
         String message = exception.getMessage();
         return message != null && message.contains(SELLER_PHONE_UNIQUE_CONSTRAINT);
+    }
+
+    private void ensureSellerExists(UUID sellerId) {
+        if (!sellerRepository.existsById(sellerId)) {
+            log.warn("Cannot create conversation: seller was deleted (likely by abandoned account cleanup) sellerId={}", sellerId);
+            throw new SellerDeletedException(sellerId);
+        }
     }
 
     private static void copyConversationState(Conversation source, Conversation target) {
