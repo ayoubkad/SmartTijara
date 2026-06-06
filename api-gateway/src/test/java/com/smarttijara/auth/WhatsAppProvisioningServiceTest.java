@@ -41,6 +41,8 @@ class WhatsAppProvisioningServiceTest {
     private WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
     @Mock
     private ValueOperations<String, String> valueOperations;
+    @Mock
+    private SellerPersistenceService sellerPersistenceService;
 
     private WhatsAppProvisioningService service;
     private UUID sellerId;
@@ -56,7 +58,8 @@ class WhatsAppProvisioningServiceTest {
                 evolutionInstanceWebhookConfigurer,
                 sellerRepository,
                 redisTemplate,
-                whatsAppRedisStatePublisher
+                whatsAppRedisStatePublisher,
+                sellerPersistenceService
         );
     }
 

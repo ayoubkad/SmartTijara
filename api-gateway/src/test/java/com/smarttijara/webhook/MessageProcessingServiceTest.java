@@ -625,9 +625,8 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
         verify(sellerPersistenceService).activateSellerOnboarding(sellerId, instanceName);
-        verify(whatsAppRedisStatePublisher).evictStatusCache(sellerId);
-        verify(whatsAppRedisStatePublisher).clearOnboardingArtifacts(sellerId);
-        verify(whatsAppRedisStatePublisher, never()).markConnected(sellerId);
+        verify(whatsAppRedisStatePublisher).markConnected(sellerId);
+        verify(whatsAppRedisStatePublisher, never()).evictStatusCache(sellerId);
     }
 
     @Test

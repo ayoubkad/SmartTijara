@@ -13,6 +13,8 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.util.StringUtils;
 
 @Slf4j
@@ -44,6 +46,13 @@ public class WhatsAppProvisioningService {
     private final SellerRepository sellerRepository;
     private final StringRedisTemplate redisTemplate;
     private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
+    private final SellerPersistenceService sellerPersistenceService;
+
+    @Async("webhookExecutor")
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onSellerRegistered(SellerRegisteredEvent event) {
+        provisionSellerInstance(event.sellerId(), event.instanceName());
+    }
 
     @Async
     public void provisionSellerInstance(UUID sellerId, String defaultInstanceName) {
@@ -96,7 +105,10 @@ public class WhatsAppProvisioningService {
             }
 
             log.error("WhatsApp provisioning failed sellerId={}", sellerId, exception);
-            whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, resolveErrorDetail(exception));
+            boolean failedRedis = whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, resolveErrorDetail(exception));
+            if (failedRedis) {
+                sellerPersistenceService.markOnboardingFailed(sellerId);
+            }
         } finally {
             releaseProvisioningLock(lockKey, lockToken);
         }

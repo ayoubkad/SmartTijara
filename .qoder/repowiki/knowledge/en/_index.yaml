@@ -2,7 +2,7 @@
 schema_version: 1
 locale: en-US
 branch: PENDING_ONBOARDING
-exported_at: "2026-06-04T01:38:15Z"
+exported_at: "2026-06-05T17:41:39Z"
 modules:
     "":
         dir_name: SmartTijara Omnichannel Commerce Platform
@@ -71,10 +71,10 @@ modules:
             - api-gateway/
         source_files: []
         children:
-            - api_gateway/core_infra
             - api_gateway/webhook
-            - api_gateway/conversation
             - api_gateway/product
+            - api_gateway/conversation
+            - api_gateway/core_infra
             - api_gateway/auth
         depends_on: []
         related_to: []
@@ -147,8 +147,8 @@ modules:
             - web-widget/
         source_files: []
         children:
-            - web_widget/auth
             - web_widget/shared
+            - web_widget/auth
             - web_widget/dashboard_core
             - web_widget/customers
         depends_on: []

@@ -286,7 +286,7 @@ class DashboardMetricsCachePayload(BaseModel):
     cache_version: int = 3
     cached_at: str = Field(default_factory=utc_now_iso)
     last_message_at: Optional[str] = None
-    metrics: MetricSummary
+    metrics: MetricSummary 
     urgent_conversations: List[UrgentConversationOut]
     performance_weekly: PerformanceWeeklySummary
 

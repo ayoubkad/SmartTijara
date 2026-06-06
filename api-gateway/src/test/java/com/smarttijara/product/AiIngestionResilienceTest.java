@@ -104,8 +104,8 @@ class AiIngestionResilienceTest {
         sellerId = UUID.randomUUID();
         jdbcTemplate.update(
                 """
-                INSERT INTO sellers(id, name, email, password, plan, created_at, updated_at)
-                VALUES (?, ?, ?, 'hashedpw', 'FREE', now(), now())
+                INSERT INTO sellers(id, name, email, password, plan, whatsapp_status, created_at, updated_at)
+                VALUES (?, ?, ?, 'hashedpw', 'FREE', 'READY', now(), now())
                 """,
                 sellerId,
                 "Test Seller",

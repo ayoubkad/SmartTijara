@@ -68,10 +68,12 @@ public class MessageProcessingService {
     /**
      * Async non-blocking retry scheduler for webhook activation.
      * Uses daemon threads to avoid blocking JVM shutdown.
-     * Max 3 retries with exponential backoff: 200ms, 500ms, 1500ms.
+     * Max 5 retries with exponential backoff and jitter.
      */
-    private static final int ACTIVATION_MAX_RETRIES = 3;
-    private static final long[] ACTIVATION_RETRY_DELAYS_MS = {200, 500, 1500};
+    private static final int ACTIVATION_MAX_RETRIES = 5;
+    private static final long ACTIVATION_INITIAL_DELAY_MS = 500;
+    private static final double ACTIVATION_BACKOFF_MULTIPLIER = 2.0;
+    private static final long ACTIVATION_MAX_DELAY_MS = 3000;
     private static final AtomicInteger ACTIVATION_RETRY_COUNTER = new AtomicInteger();
 
     private final StringRedisTemplate redisTemplate;
@@ -300,17 +302,6 @@ public class MessageProcessingService {
         }
     }
 
-    private void evictStatusCacheAfterReadyCommit(UUID sellerId) {
-        try {
-            whatsAppRedisStatePublisher.evictStatusCache(sellerId);
-            log.debug("Evicted WhatsApp status cache after READY commit sellerId={}", sellerId);
-        } catch (Exception exception) {
-            log.warn("Failed to evict WhatsApp status cache after READY commit sellerId={} error={}",
-                    sellerId,
-                    logSafe(exception.getMessage()));
-        }
-    }
-
     private void handleConnectionUpdate(UUID sellerId, JsonNode rawWebhookNode, String instanceName) {
         if (isWhatsappConnection(rawWebhookNode)) {
             markWhatsappConnected(sellerId, instanceName);
@@ -330,8 +321,10 @@ public class MessageProcessingService {
             boolean activated = sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
 
             if (activated) {
-                evictStatusCacheAfterReadyCommit(sellerId);
-                whatsAppRedisStatePublisher.clearOnboardingArtifacts(sellerId);
+                // Set Redis status to READY + clear onboarding artifacts + publish event.
+                // Uses SET (not DELETE) so the AI service's resolve_whatsapp_status()
+                // reads "READY" immediately rather than null → DISCONNECTED.
+                whatsAppRedisStatePublisher.markConnected(sellerId);
                 log.info("WhatsApp connected successfully sellerId={}", sellerId);
             } else {
                 // Seller row not yet committed (transaction race).
@@ -353,18 +346,22 @@ public class MessageProcessingService {
      */
     private void scheduleActivationRetry(UUID sellerId, String instanceName, int attemptIndex) {
         if (attemptIndex >= ACTIVATION_MAX_RETRIES) {
-            log.warn("Exhausted all activation retries ({}) for sellerId={} — manual investigation required",
+            log.warn("Exhausted all activation retries ({}) — seller still not visible sellerId={}",
                     ACTIVATION_MAX_RETRIES, sellerId);
             return;
         }
 
-        long delayMs = ACTIVATION_RETRY_DELAYS_MS[attemptIndex];
+        long baseDelay = (long) (ACTIVATION_INITIAL_DELAY_MS * Math.pow(ACTIVATION_BACKOFF_MULTIPLIER, attemptIndex));
+        long maxDelayWithJitter = Math.min(baseDelay, ACTIVATION_MAX_DELAY_MS);
+        long jitterRange = maxDelayWithJitter / 10;
+        long jitter = jitterRange > 0 ? java.util.concurrent.ThreadLocalRandom.current().nextLong(-jitterRange, jitterRange) : 0;
+        long delayMs = maxDelayWithJitter + jitter;
+
         activationRetryExecutor.schedule(() -> {
             try {
                 boolean activated = sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
                 if (activated) {
-                    evictStatusCacheAfterReadyCommit(sellerId);
-                    whatsAppRedisStatePublisher.clearOnboardingArtifacts(sellerId);
+                    whatsAppRedisStatePublisher.markConnected(sellerId);
                     log.info("Async activation retry succeeded sellerId={} attempt={}", sellerId, attemptIndex + 1);
                 } else {
                     log.info("Async activation retry: seller still not visible sellerId={} attempt={}",

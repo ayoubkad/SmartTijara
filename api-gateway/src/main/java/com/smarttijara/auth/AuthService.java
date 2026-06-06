@@ -51,24 +51,8 @@ public class AuthService {
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties rateLimitProperties;
 
-    @Transactional
     public AuthDTOs.RegisterResponse register(AuthDTOs.RegisterRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
-
-        if (sellerRepository.existsByEmail(normalizedEmail)) {
-            var existingSeller = sellerRepository.findByEmailForUpdate(normalizedEmail).orElse(null);
-            if (existingSeller != null
-                    && isOnboardingIncomplete(existingSeller)
-                    && isAbandoned(existingSeller)) {
-                log.info("Cleaning up abandoned PENDING_ONBOARDING seller={} (created {})",
-                        existingSeller.getId(), existingSeller.getCreatedAt());
-                sellerPersistenceService.deleteSeller(existingSeller.getId());
-                cleanupRedisForSeller(existingSeller.getId());
-            } else {
-                log.warn("Registration blocked: email already exists email={}", normalizedEmail);
-                throw emailAlreadyExistsConflict();
-            }
-        }
 
         UUID sellerId = UUID.randomUUID();
         String instanceName = INSTANCE_PREFIX + sellerId;
@@ -79,8 +63,10 @@ public class AuthService {
 
         Seller seller;
         try {
-            seller = sellerPersistenceService.createSeller(
+            seller = sellerPersistenceService.createOrUpdateOnboardingState(
                     sellerId, name, normalizedEmail, request.password(), request.personalPhone(), instanceName);
+        } catch (org.springframework.web.server.ResponseStatusException ex) {
+            throw ex;
         } catch (DataIntegrityViolationException uniqueViolation) {
             throw emailAlreadyExistsConflict();
         } catch (DataAccessException dbError) {
@@ -103,22 +89,12 @@ public class AuthService {
             throw new RegistrationFailedException("Failed to complete registration.", registrationStateError);
         }
 
-        AuthDTOs.WhatsAppProvisioningStatus provisioningStatus = AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
-        try {
-            whatsAppProvisioningService.provisionSellerInstance(sellerId, instanceName);
-        } catch (RuntimeException provisioningStartError) {
-            log.error("Could not start WhatsApp provisioning task sellerId={}", sellerId, provisioningStartError);
-            redisTemplate.opsForValue().set(statusKey, AuthDTOs.WhatsAppProvisioningStatus.FAILED.name());
-            redisTemplate.opsForValue().set(errorKey, PROVISIONING_START_FAILED_MESSAGE);
-            provisioningStatus = AuthDTOs.WhatsAppProvisioningStatus.FAILED;
-        }
-
         return new AuthDTOs.RegisterResponse(
                 token,
                 seller.getId(),
                 seller.getName(),
                 null,
-                provisioningStatus,
+                AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING,
                 REGISTRATION_ACCEPTED_MESSAGE
         );
     }
@@ -212,6 +188,16 @@ public class AuthService {
     }
 
     public AuthDTOs.WhatsAppOnboardingResponse retryWhatsAppProvisioning(UUID sellerId) {
+        // ── Handle explicit reconnection from DISCONNECTED ──
+        // When a previously-connected seller drops their WhatsApp session,
+        // the DB still holds DISCONNECTED. Transition to AWAITING_SCAN so the
+        // onboarding page can display a fresh QR code and the OnboardingStatusFilter
+        // doesn't 403-block the retry request on a stale cache miss.
+        boolean reconnected = sellerPersistenceService.reconnectDisconnectedSeller(sellerId);
+        if (reconnected) {
+            log.info("Seller was DISCONNECTED — reconnected for QR regeneration sellerId={}", sellerId);
+        }
+
         if (!whatsAppRedisStatePublisher.resetForRetryUnlessReady(sellerId)) {
             return getWhatsAppOnboarding(sellerId);
         }

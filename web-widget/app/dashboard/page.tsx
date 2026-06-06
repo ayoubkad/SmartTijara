@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -21,6 +21,7 @@ import { useDashboardOverview, type DashboardSummary } from '@/hooks/useDashboar
 import api, { authStorage } from '@/lib/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { getQrStatusMessage, toQrImageSrc } from '@/lib/whatsappConnectivity';
+import { fetchSellerProfile, isWhatsAppReady } from '@/lib/sellerProfile';
 
 type MetricTone = 'danger' | 'warning' | 'ai' | 'success';
 
@@ -392,10 +393,59 @@ export default function DashboardPage() {
   const { dashboardSummary, isLoading } = useDashboardOverview();
   const [isAgentTestOpen, setIsAgentTestOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const queryClient = useQueryClient();
+  const reconciledRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  // ── Cross-service cache reconciliation ───────────────────────────────────
+  // The AI service's /api/v1/dashboard/overview reads WhatsApp status from
+  // Redis. If the API gateway evicted the key after a DB commit, the AI service
+  // defaults null → DISCONNECTED even though PostgreSQL says READY.
+  //
+  // This effect cross-references the authoritative profile endpoint and
+  // invalidates the React Query cache for the dashboard overview when a
+  // discrepancy is detected, forcing a fresh fetch which will see the
+  // (now-populated) READY status in Redis.
+  useEffect(() => {
+    if (isLoading || dashboardSummary.whatsappConnected) return;
+    if (reconciledRef.current) return;
+
+    const sellerId = authStorage.getSellerId();
+    if (!sellerId) return;
+
+    let cancelled = false;
+
+    const reconcile = async () => {
+      try {
+        const profile = await fetchSellerProfile();
+        if (cancelled) return;
+
+        if (isWhatsAppReady(profile?.whatsappStatus)) {
+          reconciledRef.current = true;
+          // Force a fresh fetch from the AI service — by now the Redis
+          // key should have been backfilled by the OnboardingStatusFilter
+          // or repopulated by markConnected.
+          await queryClient.invalidateQueries({
+            queryKey: ['dashboard', 'overview', sellerId],
+          });
+          await queryClient.invalidateQueries({
+            queryKey: ['settings', 'whatsapp-status', sellerId],
+          });
+        }
+      } catch {
+        // Non-blocking: the regular polling interval will retry.
+      }
+    };
+
+    void reconcile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoading, dashboardSummary.whatsappConnected, queryClient]);
 
   const metrics: MetricCardConfig[] = [
     {

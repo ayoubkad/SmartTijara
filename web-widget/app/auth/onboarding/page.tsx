@@ -24,7 +24,9 @@ const QR_POLL_INTERVAL_MS = 3000;
 const POLL_BACKOFF_MULTIPLIER = 1.5;
 const MAX_POLL_INTERVAL_MS = 30000;
 function isTerminalOnboardingStatus(status: WhatsAppProvisioningStatus) {
-  return status === 'READY' || status === 'FAILED' || status === 'DISCONNECTED';
+  // DISCONNECTED is NOT terminal — it is a recoverable reconnection state.
+  // The retry flow automatically generates a fresh QR code for the seller.
+  return status === 'READY' || status === 'FAILED';
 }
 
 // ─────────────────────────────────────────────
@@ -38,11 +40,14 @@ type State = {
   isLoading: boolean;
   isRetrying: boolean;
   pollInterval: number;
+  /** Whether the backend returned a 403 state-lockout (stale filter). */
+  isForbidden: boolean;
 };
 
 type Action =
     | { type: 'SET_ONBOARDING'; payload: WhatsAppOnboardingResponse }
     | { type: 'SET_ERROR'; payload: string }
+    | { type: 'SET_FORBIDDEN'; payload: string }
     | { type: 'START_RETRY' }
     | { type: 'RETRY_SUCCESS' }
     | { type: 'RETRY_ERROR'; payload: string }
@@ -57,6 +62,7 @@ const initialState: State = {
   isLoading: true,
   isRetrying: false,
   pollInterval: QR_POLL_INTERVAL_MS,
+  isForbidden: false,
 };
 
 function reducer(state: State, action: Action): State {
@@ -68,15 +74,24 @@ function reducer(state: State, action: Action): State {
         qrCode: action.payload.qrCodeBase64,
         detail: action.payload.detail ?? state.detail,
         isLoading: false,
+        isForbidden: false,
         pollInterval:
             isTerminalOnboardingStatus(action.payload.status)
                 ? state.pollInterval
                 : Math.min(state.pollInterval * POLL_BACKOFF_MULTIPLIER, MAX_POLL_INTERVAL_MS),
       };
     case 'SET_ERROR':
-      return { ...state, detail: action.payload, isLoading: false };
+      return { ...state, detail: action.payload, isLoading: false, isForbidden: false };
+    case 'SET_FORBIDDEN':
+      return {
+        ...state,
+        detail: action.payload,
+        isLoading: false,
+        isForbidden: true,
+        status: 'DISCONNECTED',
+      };
     case 'START_RETRY':
-      return { ...state, isRetrying: true, detail: null };
+      return { ...state, isRetrying: true, detail: null, isForbidden: false };
     case 'RETRY_SUCCESS':
       return {
         ...state,
@@ -84,6 +99,7 @@ function reducer(state: State, action: Action): State {
         qrCode: null,
         isLoading: true,
         isRetrying: false,
+        isForbidden: false,
         pollInterval: QR_POLL_INTERVAL_MS,
       };
     case 'RETRY_ERROR':
@@ -92,13 +108,14 @@ function reducer(state: State, action: Action): State {
         status: 'FAILED',
         detail: action.payload,
         isRetrying: false,
+        isForbidden: false,
       };
     case 'SET_POLL_INTERVAL':
       return { ...state, pollInterval: action.payload };
     case 'STOP_POLLING':
       return state;
     case 'RESET_LOADING':
-      return { ...state, isLoading: true };
+      return { ...state, isLoading: true, isForbidden: false };
     default:
       return state;
   }
@@ -112,7 +129,7 @@ export default function WhatsAppOnboardingPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(reducer, initialState);
-  const { status, qrCode, detail, isRetrying, pollInterval } = state;
+  const { status, qrCode, detail, isRetrying, pollInterval, isForbidden } = state;
   const gateMessage = resolveOnboardingBannerMessage(
       searchParams.get(ONBOARDING_REASON_PARAM)
   );
@@ -122,6 +139,7 @@ export default function WhatsAppOnboardingPage() {
   const isMountedRef = useRef(true);
   const isRetryingRef = useRef(false);
   const readyTransitionStartedRef = useRef(false);
+  const handleRetryRef = useRef<() => Promise<void>>(async () => {});
 
   const pollIntervalRef = useRef(pollInterval);
   useEffect(() => {
@@ -134,8 +152,12 @@ export default function WhatsAppOnboardingPage() {
   }, [status]);
 
   const isReady = status === 'READY';
-  const isFailed = status === 'FAILED' || status === 'DISCONNECTED';
+  // DISCONNECTED is a recoverable reconnection state, NOT a terminal failure.
+  const isFailed = status === 'FAILED';
+  const isDisconnected = status === 'DISCONNECTED';
   const isExpired = status === 'AWAITING_SCAN' && !qrCode;
+  // Terminal block: show the error/retry card only for true failures or lockout.
+  const isTerminalBlock = isFailed || isExpired || isForbidden;
 
   // ── Cleanup ─────────────────────────────────
   const clearPolling = useCallback(() => {
@@ -224,6 +246,20 @@ export default function WhatsAppOnboardingPage() {
 
       dispatch({ type: 'SET_ONBOARDING', payload: onboarding });
 
+      // ── Auto-reconnect when DISCONNECTED ──
+      // The backend accepted the GET request (no 403) but the seller is DISCONNECTED.
+      // Fire a one-shot retry to regenerate the QR code and transition to AWAITING_SCAN.
+      if (effectiveStatus === 'DISCONNECTED' && !isRetryingRef.current) {
+        // Dispatch the onboarding response first (show "Reconnecting…" UI),
+        // then trigger the retry in the next microtask so the UI updates.
+        setTimeout(() => {
+          if (isMountedRef.current) {
+            void handleRetryRef.current();
+          }
+        }, 500);
+        return; // handleRetry → RETRY_SUCCESS will re-trigger fetchOnboardingStatus
+      }
+
       if (!isTerminalOnboardingStatus(effectiveStatus)) {
         pollingTimeoutRef.current = setTimeout(
             fetchOnboardingStatus,
@@ -235,6 +271,22 @@ export default function WhatsAppOnboardingPage() {
 
       if (axios.isAxiosError(err)) {
         const axiosError = err as AxiosError<ProblemDetail>;
+        const httpStatus = axiosError.response?.status;
+
+        // 403 from the OnboardingStatusFilter means a stale DISCONNECTED cache
+        // blocked the request. Show a clean reconnection button instead of a
+        // harsh system-level error — the retry endpoint will transition the DB
+        // to AWAITING_SCAN and evict the stale Redis key.
+        if (httpStatus === 403) {
+          dispatch({
+            type: 'SET_FORBIDDEN',
+            payload:
+                axiosError.response?.data?.detail ??
+                'Votre session WhatsApp a expiré. Veuillez la reconnecter.',
+          });
+          return;
+        }
+
         dispatch({
           type: 'SET_ERROR',
           payload:
@@ -295,6 +347,10 @@ export default function WhatsAppOnboardingPage() {
     }
   }, [fetchOnboardingStatus, clearPolling]);
 
+  // Keep the ref in sync so fetchOnboardingStatus can call handleRetry
+  // without creating a circular useCallback dependency.
+  handleRetryRef.current = handleRetry;
+
   // ── Visibility-Aware Polling ────────────────
   useEffect(() => {
     isMountedRef.current = true;
@@ -303,8 +359,8 @@ export default function WhatsAppOnboardingPage() {
       clearPolling();
       const currentStatus = statusRef.current;
       const currentIsReady = currentStatus === 'READY';
-      const currentIsFailed = currentStatus === 'FAILED' || currentStatus === 'DISCONNECTED';
-      if (document.visibilityState === 'visible' && !currentIsReady && !currentIsFailed) {
+      const currentIsTerminal = currentStatus === 'FAILED';
+      if (document.visibilityState === 'visible' && !currentIsReady && !currentIsTerminal) {
         void fetchOnboardingStatus();
       }
     };
@@ -313,8 +369,8 @@ export default function WhatsAppOnboardingPage() {
     
     const currentStatus = statusRef.current;
     const currentIsReady = currentStatus === 'READY';
-    const currentIsFailed = currentStatus === 'FAILED' || currentStatus === 'DISCONNECTED';
-    if (!currentIsReady && !currentIsFailed) {
+    const currentIsTerminal = currentStatus === 'FAILED';
+    if (!currentIsReady && !currentIsTerminal) {
       void fetchOnboardingStatus();
     }
 
@@ -377,7 +433,7 @@ export default function WhatsAppOnboardingPage() {
         )}
 
         {/* QR Section */}
-        {!isFailed && !isReady && !isExpired && (
+        {!isTerminalBlock && !isReady && !isDisconnected && (
           <div className="grid grid-cols-1 items-center gap-8 rounded-lg border border-slate-200 bg-slate-50 p-6 lg:grid-cols-2 lg:p-8">
             <div className="text-left space-y-6">
               <div className="space-y-4">
@@ -421,23 +477,58 @@ export default function WhatsAppOnboardingPage() {
           </div>
         )}
 
-        {/* Success / Failure Feedback */}
-        {(isReady || isFailed || isExpired) && (
+        {/* Success / Failure / Reconnect Feedback */}
+        {(isReady || isTerminalBlock || isDisconnected) && (
           <div className="space-y-6 animate-scale-in">
              <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-lg border border-slate-200 bg-slate-50">
               {isReady ? (
                 <CheckCircle2 className="h-11 w-11 text-emerald-600" />
+              ) : isDisconnected ? (
+                <RotateCcw className="h-11 w-11 text-amber-600" />
               ) : (
                 <AlertCircle className="h-11 w-11 text-red-600" />
               )}
             </div>
-            
-            {(isFailed || isExpired) && (
+
+            {/* ── DISCONNECTED: friendly reconnect card ── */}
+            {isDisconnected && (
               <div className="space-y-4">
-                <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                  <p className="font-semibold">WhatsApp déconnecté</p>
+                  <p className="mt-1 text-amber-700">
+                    Votre session WhatsApp a été interrompue. Générez un nouveau QR code pour vous reconnecter.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={isRetrying}
+                  className="btn-brand w-full py-4 shadow-premium transition-all hover:scale-[1.02] active:scale-[0.98]"
+                >
+                  {isRetrying ? (
+                    <Loader2 className="h-5 w-5 animate-spin mx-auto" />
+                  ) : (
+                    <span className="flex items-center justify-center gap-2">
+                      <RotateCcw className="h-5 w-5" /> Reconnecter WhatsApp
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* ── FAILED / EXPIRED / FORBIDDEN: recovery card ── */}
+            {(isFailed || isExpired || isForbidden) && (
+              <div className="space-y-4">
+                <div className={`rounded-lg border p-4 text-sm ${
+                  isForbidden
+                    ? 'border-blue-200 bg-blue-50 text-blue-700'
+                    : 'border-red-200 bg-red-50 text-red-700'
+                }`}>
                   {isExpired 
                     ? 'Your WhatsApp QR code has expired. Please generate a new one to continue.' 
-                    : (detail || 'WhatsApp setup failed. Please try again.')}
+                    : isForbidden
+                      ? (detail || 'Session expirée. Veuillez vous reconnecter.')
+                      : (detail || 'WhatsApp setup failed. Please try again.')}
                 </div>
                 <button
                   type="button"
@@ -475,7 +566,7 @@ export default function WhatsAppOnboardingPage() {
         )}
 
         {/* Footer info */}
-        {!isReady && !isFailed && detail && (
+        {!isReady && !isFailed && !isDisconnected && detail && (
           <p className="text-sm text-slate-500 animate-pulse">{detail}</p>
         )}
       </div>

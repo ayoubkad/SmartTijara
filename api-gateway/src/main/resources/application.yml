@@ -142,6 +142,7 @@ smarttijara:
     redis:
       plan-key-prefix: smarttijara:ratelimit:plan
       counter-key-prefix: smarttijara:ratelimit:counter
+      bucket-key-prefix: smarttijara:ratelimit:bucket
     free:
       requests-per-hour: 1000
     starter:
@@ -149,6 +150,24 @@ smarttijara:
     counter-ttl: 1h
     plan-cache-ttl: 5m
     plan-cache-max-size: 10000
+    bucket-ttl: 2h
+    # ── Token-Bucket Rate Limiter ─────────────────────────────────────────
+    # Authenticated merchants (seller-keyed): generous burst capacity for
+    # multi-tab dashboard initialization bursts (8+ parallel requests).
+    authenticated:
+      capacity: 25      # burst ceiling
+      refill-rate: 10   # tokens/second
+    # Anonymous clients (IP-keyed): defensive limits to prevent DDoS/brute-force.
+    anonymous:
+      capacity: 10
+      refill-rate: 5
+    # Paths excluded from all rate limiting (Ant-style patterns).
+    excluded-paths:
+      - /actuator/**
+      - /health
+      - /api/internal/**
+      - /api/chat/webhook/**
+      - /api/webhook/notify-seller
   ai-service:
     base-url: ${AI_SERVICE_URL:http://localhost:8000}
     connect-timeout: 2s

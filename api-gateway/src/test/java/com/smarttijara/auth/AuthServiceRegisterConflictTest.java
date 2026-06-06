@@ -60,9 +60,9 @@ class AuthServiceRegisterConflictTest {
     @Test
     @DisplayName("registerThrows409WhenEmailAlreadyExists")
     void registerThrows409WhenEmailAlreadyExists() {
-        when(sellerRepository.existsByEmail("taken@example.com")).thenReturn(true);
-        when(sellerRepository.findByEmailForUpdate("taken@example.com"))
-                .thenReturn(Optional.of(activeSeller(AuthDTOs.WhatsAppProvisioningStatus.READY)));
+        when(sellerPersistenceService.createOrUpdateOnboardingState(
+                any(UUID.class), anyString(), eq("taken@example.com"), anyString(), anyString(), anyString()))
+                .thenThrow(new ResponseStatusException(HttpStatus.CONFLICT, EmailAlreadyExistsResponse.ERROR_CODE));
 
         assertThatThrownBy(() -> authService.register(
                 new AuthDTOs.RegisterRequest("taken@example.com", "Test", "password123", "+212600000000")))
@@ -73,8 +73,7 @@ class AuthServiceRegisterConflictTest {
                     assertThat(conflict.getReason()).isEqualTo(EmailAlreadyExistsResponse.ERROR_CODE);
                 });
 
-        verify(sellerPersistenceService, never()).createSeller(any(), anyString(), anyString(), anyString(), anyString(), anyString());
-        verify(passwordEncoder, never()).encode(anyString());
+        verify(sellerPersistenceService).createOrUpdateOnboardingState(any(), anyString(), eq("taken@example.com"), anyString(), anyString(), anyString());
     }
 
     private static Seller activeSeller(AuthDTOs.WhatsAppProvisioningStatus status) {
