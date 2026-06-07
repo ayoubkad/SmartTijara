@@ -14,12 +14,22 @@ public final class MessageClassifier {
     public static final String ALL = "ALL";
 
     private static final List<String> ESCALATION_KEYWORDS = List.of(
-            "بغيت نهضر", "عيطو ليا", "مشكل", "غلط", "ما خدمتش", "إرجاع",
-            "مول محال", "مول المحل", "بغيت نهضر مع شي حد", "عطني الإدارة"
+            "بغيت نهضر", "عيطو ليا", "مشكل", "غلط", "ما خدمتش", "إرجاع", "ادارة",
+            "مول محال", "مول المحل", "بغيت نهضر مع شي حد", "عطني الإدارة", "صاحب المحل",
+            "محل", "مو محل", "مول محال", "شكون هنا", "بنادم", "ادارة",
+            "nhdr", "nhder", "3yt", "aiit", "mo m7al", "mol mhal", "mo mhal",
+            "problem", "idara", "chi7d", "chi 7d", "takeover", "human"
     );
 
     private static final List<String> HOT_LEAD_KEYWORDS = List.of(
-            "شحال", "الثمن", "التوصيل", "كيفاش ندفع", "واش كاين", "بغيت نشري"
+            // استفسار عام وثمن
+            "شحال", "الثمن", "التوصيل", "كيفاش ندفع", "واش كاين", "بغيت نشري",
+            "شنو", "عندكم", "وريني", "نشوف", "نقلب", "خاصني", "بغيت", "برودوي", "موديل", "تصاور",
+            // Franco-Arabe & English equivalents (Pre-lowercased)
+            "chno", "andkom", "3andkom", "werini", "nchouf", "nchof", "knqlb", "bghit",
+            "bchhal", "chhal", "taman", "themen", "prix", "prx", "bch7al", "ch7al",
+            "kayn", "wash", "wach", "dispo", "available", "kaynin", "delivery", "livraison",
+            "produit", "article", "model", "tsawer", "photo", "size", "taille"
     );
 
     private static final Set<String> STATUSES = Set.of(
@@ -38,7 +48,8 @@ public final class MessageClassifier {
             return AI_HANDLING;
         }
 
-        String normalized = message.trim();
+        String normalized = message.trim().toLowerCase();
+
         if (ESCALATION_KEYWORDS.stream().anyMatch(normalized::contains)) {
             return REQUIRES_ATTENTION;
         }
