@@ -1,3 +1,4 @@
+
 package com.smarttijara.webhook;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -81,6 +82,24 @@ class MessageProcessingServiceTest {
             return callback.execute(redisTemplate);
         });
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+    }
+
+    @Test
+    void ignoresQrCodeErrorPayloadWithoutExceptions() throws Exception {
+        JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
+                {
+                  "event": "qrcode.updated",
+                  "data": {
+                    "message": "QR code limit reached, please login again",
+                    "statusCode": 500
+                  }
+                }
+                """);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("qrcode.updated", instanceName, "apikey", null);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        verify(redisTemplate, never()).opsForValue();
     }
 
     private EvolutionWebhookPayload createPayload(String status, String conversationText) {

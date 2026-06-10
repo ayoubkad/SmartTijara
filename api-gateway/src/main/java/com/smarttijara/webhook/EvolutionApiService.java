@@ -66,6 +66,12 @@ public class EvolutionApiService {
             backoff = @Backoff(delay = 500)
     )
     public void sendTextMessage(UUID sellerId, String userId, String text) {
+        String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
+        if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
+            log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp dispatch for sellerId={}, phone={}. Skipping outbound HTTP call entirely to save resources.", sellerId, userId);
+            return;
+        }
+
         String instanceName = resolveInstanceName(sellerId);
 
         JsonNode response = restClient.post()

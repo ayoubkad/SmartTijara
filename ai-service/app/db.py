@@ -85,10 +85,12 @@ def compute_content_hash(content: str) -> str:
 # ─────────────────────────────────────────────
 class RedisStore:
     def __init__(self):
-        self.client = aioredis.from_url(
+        from app.metrics import InstrumentedRedis
+        raw_client = aioredis.from_url(
             os.getenv("REDIS_URL", "redis://localhost:6379"),
             decode_responses=True
         )
+        self.client = InstrumentedRedis(raw_client)
 
     async def get_history(self, session_key: str) -> List[types.Content]:
         try:

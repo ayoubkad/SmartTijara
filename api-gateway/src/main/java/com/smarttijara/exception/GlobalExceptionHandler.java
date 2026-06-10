@@ -66,7 +66,17 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ProblemDetail> handleException(Exception exception, HttpServletRequest request) {
+    public ResponseEntity<?> handleException(Exception exception, HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        String acceptHeader = request.getHeader("Accept");
+        if ((uri != null && uri.contains("/actuator/prometheus"))
+                || (acceptHeader != null && (acceptHeader.contains("openmetrics-text") || acceptHeader.contains("text/plain")))) {
+            log.error("Unhandled gateway error for text/prometheus endpoint requestId={}", RequestLoggingFilter.getRequestId(request), exception);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .contentType(org.springframework.http.MediaType.TEXT_PLAIN)
+                    .body("Internal server error: " + exception.getMessage());
+        }
+
         ErrorMapping mapping = mapException(exception);
 
         if (mapping.logLevel() == LogLevel.ERROR) {

@@ -120,13 +120,14 @@ public class FrontendIntegrationTest {
         Response response = given()
                 .baseUri("http://localhost")
                 .port(port)
+                .header("X-Smarttijara-Webhook-Secret", "smarttijara-test-webhook-secret-32-bytes")
                 .contentType(ContentType.JSON)
                 .body("{}")
                 .when()
                 .post("/api/chat/webhook/{sellerId}", UUID.randomUUID())
                 .then()
                 .extract().response();
-
+ 
         assertThat(response.getStatusCode()).isEqualTo(404);
         assertThat(response.jsonPath().getString("code")).isEqualTo("SELLER_NOT_FOUND");
     }

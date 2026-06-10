@@ -14,6 +14,10 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 @EnableRetry
 @EnableJpaAuditing
+// TODO: Integrate OpenTelemetry & Tempo tracing using micrometer-tracing in the future:
+// 1. Add 'io.micrometer:micrometer-tracing-bridge-otel' dependency.
+// 2. Add 'io.opentelemetry:opentelemetry-exporter-otlp' dependency.
+// 3. Configure management.otlp.metrics.export.url and management.zipkin.tracing.endpoint in application.yml.
 public class ApiGatewayApplication {
 
     public static void main(String[] args) {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import api, {
   authStorage,
@@ -125,7 +125,7 @@ function reducer(state: State, action: Action): State {
 // Component
 // ─────────────────────────────────────────────
 
-export default function WhatsAppOnboardingPage() {
+function OnboardingPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(reducer, initialState);
@@ -571,5 +571,17 @@ export default function WhatsAppOnboardingPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function WhatsAppOnboardingPage() {
+  return (
+    <Suspense fallback={
+      <div className="relative flex min-h-screen flex-col items-center justify-center bg-slate-100 p-6">
+        <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
+      </div>
+    }>
+      <OnboardingPageContent />
+    </Suspense>
   );
 }

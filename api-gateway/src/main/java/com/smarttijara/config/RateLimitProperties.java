@@ -14,6 +14,8 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @ConfigurationProperties(prefix = "smarttijara.ratelimit")
 public record RateLimitProperties(
+        /** Master switch – set to {@code false} to bypass the filter entirely without removing any config. */
+        @org.springframework.boot.context.properties.bind.DefaultValue("true") boolean enabled,
         @Valid RedisProperties redis,
         @Valid PlanProperties free,
         @Valid PlanProperties starter,

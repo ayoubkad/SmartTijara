@@ -13,6 +13,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.retry.annotation.Backoff;
+import org.springframework.retry.annotation.Retryable;
 
 @Slf4j
 @Service
@@ -75,15 +77,30 @@ public class FailedAgentReplyService {
 
     private void processSingleRetry(FailedAgentReply reply) {
         try {
-            String remoteJid = reply.getPhone().contains("@") ? reply.getPhone() : reply.getPhone() + "@s.whatsapp.net";
-            evolutionApiService.sendTextMessage(reply.getSellerId(), remoteJid, reply.getAgentReply());
-            
-            // Using the proxy reference to ensure the @Transactional advice is applied
-            selfProvider.getObject().deleteReplyAtomically(reply.getId());
-            log.info("DLQ Recovery Success: Retried and purged failed reply id={} for phone={}", reply.getId(), reply.getPhone());
+            selfProvider.getObject().tryDeliverReply(reply);
         } catch (Exception e) {
             log.warn("DLQ Recovery Failed: Still cannot send reply for id={}, phone={}. Error: {}", reply.getId(), reply.getPhone(), e.getMessage());
         }
+    }
+
+    @Retryable(
+            value = {Exception.class},
+            backoff = @Backoff(delay = 5000, maxDelay = 300000, multiplier = 3.0)
+    )
+    public void tryDeliverReply(FailedAgentReply reply) {
+        String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
+        if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
+            log.info("MOCK_DELIVERY_MODE is active/true. Skipping network dispatch for reply id={}", reply.getId());
+            selfProvider.getObject().deleteReplyAtomically(reply.getId());
+            return;
+        }
+
+        String remoteJid = reply.getPhone().contains("@") ? reply.getPhone() : reply.getPhone() + "@s.whatsapp.net";
+        evolutionApiService.sendTextMessage(reply.getSellerId(), remoteJid, reply.getAgentReply());
+        
+        // Using the proxy reference to ensure the @Transactional advice is applied
+        selfProvider.getObject().deleteReplyAtomically(reply.getId());
+        log.info("DLQ Recovery Success: Retried and purged failed reply id={} for phone={}", reply.getId(), reply.getPhone());
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)

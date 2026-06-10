@@ -1,8 +1,10 @@
 package com.smarttijara.security;
-
+ 
+import com.smarttijara.config.EvolutionApiProperties;
 import com.smarttijara.config.RateLimitProperties;
 import com.smarttijara.config.RateLimitProperties.TokenBucketProperties;
 import com.smarttijara.exception.ApiErrorCode;
+import com.smarttijara.security.SellerPlanResolver.SellerPlan;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
@@ -11,35 +13,31 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Clock;
-import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import java.time.Duration;
 import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.PathContainer;
 import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
+import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
-
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
+import org.springframework.web.util.pattern.PathPattern.PathMatchInfo;
+ 
 @Slf4j
 @Component
 public class RateLimitFilter extends OncePerRequestFilter {
-
-    /**
-     * Atomic Redis Token-Bucket script.
-     *
-     * KEYS[1] — bucket token count
-     * KEYS[2] — last refill timestamp (epoch seconds)
-     * ARGV[1] — capacity (max tokens)
-     * ARGV[2] — refill rate (tokens/second)
-     * ARGV[3] — tokens requested (always 1)
-     * ARGV[4] — current epoch second
-     * ARGV[5] — bucket TTL seconds
-     *
-     * Returns {allowed(0|1), remainingTokens, capacity}
-     */
+ 
     private static final RedisScript<List> TOKEN_BUCKET_SCRIPT = new DefaultRedisScript<>(
             """
             local tokens_key   = KEYS[1]
@@ -49,46 +47,64 @@ public class RateLimitFilter extends OncePerRequestFilter {
             local requested    = tonumber(ARGV[3])
             local now          = tonumber(ARGV[4])
             local ttl          = tonumber(ARGV[5])
-
+ 
             local tokens       = tonumber(redis.call('GET', tokens_key) or capacity)
             local last_refill  = tonumber(redis.call('GET', ts_key) or now)
-
+ 
             local elapsed = math.max(0, now - last_refill)
             tokens = math.min(capacity, tokens + elapsed * rate)
-
+ 
             local allowed = 0
             if tokens >= requested then
                 tokens = tokens - requested
                 allowed = 1
             end
-
+ 
             redis.call('SET', tokens_key, tokens, 'EX', ttl)
             redis.call('SET', ts_key, now, 'EX', ttl)
-
+ 
             return {allowed, math.floor(tokens), capacity}
             """,
             List.class
     );
-
+ 
     private static final String ANONYMOUS_KEY = "anonymous";
-
+    private static final String WEBHOOK_SECRET_HEADER = "X-Smarttijara-Webhook-Secret";
+ 
+    private static final PathPatternParser PATH_PATTERN_PARSER = PathPatternParser.defaultInstance;
+    private static final PathPattern WEBHOOK_TEMPLATE_PATTERN = PATH_PATTERN_PARSER.parse("/api/chat/webhook/{sellerId}");
+ 
     private final StringRedisTemplate redisTemplate;
     private final ApiProblemResponseWriter apiProblemResponseWriter;
     private final RateLimitProperties rateLimitProperties;
+    private final EvolutionApiProperties evolutionApiProperties;
+    private final SellerPlanResolver sellerPlanResolver;
+    private final JwtUtils jwtUtils;
     private final Clock clock;
     private final Counter rateLimitExceededCounter;
     private final Counter rateLimitBackendUnavailableCounter;
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
-
+    private final Cache<String, Boolean> provisionedSellerCache;
+ 
     public RateLimitFilter(StringRedisTemplate redisTemplate,
                            ApiProblemResponseWriter apiProblemResponseWriter,
                            RateLimitProperties rateLimitProperties,
+                           EvolutionApiProperties evolutionApiProperties,
+                           SellerPlanResolver sellerPlanResolver,
+                           JwtUtils jwtUtils,
                            Clock clock,
                            MeterRegistry meterRegistry) {
         this.redisTemplate = redisTemplate;
         this.apiProblemResponseWriter = apiProblemResponseWriter;
         this.rateLimitProperties = rateLimitProperties;
+        this.evolutionApiProperties = evolutionApiProperties;
+        this.sellerPlanResolver = sellerPlanResolver;
+        this.jwtUtils = jwtUtils;
         this.clock = clock;
+        this.provisionedSellerCache = Caffeine.newBuilder()
+                .maximumSize(10000)
+                .expireAfterWrite(Duration.ofSeconds(15))
+                .build();
         this.rateLimitExceededCounter = Counter.builder("gateway.ratelimit.exceeded")
                 .description("Number of requests rejected due to rate limit")
                 .register(meterRegistry);
@@ -96,77 +112,156 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 .description("Number of requests rejected due to rate limit backend unavailability")
                 .register(meterRegistry);
     }
-
+ 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
+        // ── Master switch ────────────────────────────────────────────────────
+        // When smarttijara.ratelimit.enabled=false the filter is a no-op:
+        // it stays in the chain so SecurityConfig needs no change, but every
+        // request passes through immediately.  Set enabled=true to re-activate.
+        if (!rateLimitProperties.enabled()) {
+            return true;
+        }
         if (request.getDispatcherType() == jakarta.servlet.DispatcherType.ERROR
                 || request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC) {
             return true;
         }
         return isExcludedPath(request.getRequestURI());
     }
-
+ 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        var authenticatedSeller = AuthenticatedSellerResolver.currentSeller();
+        String path = request.getRequestURI();
+ 
+        // 1. Webhook Protection & Token Bucket Flow
+        PathContainer pathContainer = PathContainer.parsePath(path);
+        PathMatchInfo matchInfo = WEBHOOK_TEMPLATE_PATTERN.matchAndExtract(pathContainer);
+        if (matchInfo != null) {
+            String sellerIdStr = matchInfo.getUriVariables().get("sellerId");
+            if (StringUtils.hasText(sellerIdStr)) {
+                // Pre-validate Evolution Webhook Secret header before any Redis checks
+                String incomingSecret = request.getHeader(WEBHOOK_SECRET_HEADER);
+                String expectedSecret = evolutionApiProperties.webhookSecret();
+                if (!StringUtils.hasText(incomingSecret) || !expectedSecret.equals(incomingSecret.trim())) {
+                    log.warn("Webhook request rejected: Missing or invalid secret for sellerId={}", sellerIdStr);
+                    apiProblemResponseWriter.write(
+                            request, response,
+                            HttpStatus.UNAUTHORIZED,
+                            ApiErrorCode.AUTH_INVALID_TOKEN,
+                            "Invalid or missing webhook secret."
+                    );
+                    return;
+                }
 
-        if (authenticatedSeller.isPresent()) {
-            filterAuthenticated(request, response, filterChain, authenticatedSeller.get());
-        } else {
-            filterAnonymous(request, response, filterChain);
+                // Verify the seller is provisioned via local Caffeine cache to shield Redis under flood
+                Boolean isProvisioned = provisionedSellerCache.getIfPresent(sellerIdStr);
+                if (isProvisioned == null) {
+                    try {
+                        isProvisioned = Boolean.TRUE.equals(redisTemplate.hasKey("smarttijara:wa:instance:" + sellerIdStr));
+                        provisionedSellerCache.put(sellerIdStr, isProvisioned);
+                    } catch (Exception e) {
+                        log.error("Failed to check provisioning status in Redis, defaulting to false", e);
+                        isProvisioned = false;
+                    }
+                }
+
+                if (!isProvisioned) {
+                    log.warn("Webhook rejected in rate-limiter — unknown sellerId={} (short-circuited)", sellerIdStr);
+                    apiProblemResponseWriter.write(
+                            request, response,
+                            HttpStatus.NOT_FOUND,
+                            ApiErrorCode.SELLER_NOT_FOUND,
+                            "Seller not found or WhatsApp instance not provisioned."
+                    );
+                    return;
+                }
+ 
+                // If secret is valid, use dedicated webhook token bucket (capacity: 1000, refill: 500)
+                TokenBucketProperties webhookBucket = new TokenBucketProperties(1000, 500);
+                String clientKey = "rate_limit:webhook:" + sellerIdStr;
+                BucketResult result = evaluateBucket(request, response, clientKey, webhookBucket);
+                if (result == null) {
+                    return; // Fail closed / service unavailable already handled
+                }
+ 
+                addHeaders(response, webhookBucket.capacity(), result.remaining(), result.retryAfterSeconds());
+ 
+                if (!result.allowed()) {
+                    rateLimitExceededCounter.increment();
+                    apiProblemResponseWriter.write(
+                            request, response,
+                            HttpStatus.TOO_MANY_REQUESTS,
+                            ApiErrorCode.RATE_LIMIT_EXCEEDED,
+                            "Rate limit exceeded for webhooks."
+                    );
+                    return;
+                }
+ 
+                filterChain.doFilter(request, response);
+                return;
+            }
         }
-    }
-
-    // ── Authenticated path ──────────────────────────────────────────────────
-
-    private void filterAuthenticated(HttpServletRequest request,
-                                     HttpServletResponse response,
-                                     FilterChain filterChain,
-                                     AuthenticatedSeller seller) throws ServletException, IOException {
-        TokenBucketProperties bucket = rateLimitProperties.authenticated();
-        String clientKey = "seller:" + seller.sellerId();
-
-        BucketResult result = evaluateBucket(request, response, clientKey, bucket);
-        if (result == null) {
-            // Backend unavailable — error response already written.
-            return;
+ 
+        // 2. Non-Webhook Paths
+        String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+        boolean hasJwt = StringUtils.hasText(authHeader) && authHeader.startsWith("Bearer ");
+ 
+        if (hasJwt) {
+            String token = authHeader.substring(7).trim();
+            try {
+                // Strict Security: verify JWT signature locally
+                AuthenticatedSeller seller = jwtUtils.decode(token);
+                if (seller != null && seller.sellerId() != null) {
+                    // Valid JWT, resolve dynamic plan limits
+                    UUID sellerId = seller.sellerId();
+                    SellerPlan plan = sellerPlanResolver.resolve(sellerId);
+                    TokenBucketProperties tenantBucket = resolveBucketProperties(plan);
+                    String clientKey = "rate_limit:tenant:" + sellerId;
+ 
+                    BucketResult result = evaluateBucket(request, response, clientKey, tenantBucket);
+                    if (result == null) {
+                        return;
+                    }
+ 
+                    addHeaders(response, tenantBucket.capacity(), result.remaining(), result.retryAfterSeconds());
+ 
+                    if (!result.allowed()) {
+                        rateLimitExceededCounter.increment();
+                        apiProblemResponseWriter.write(
+                                request, response,
+                                HttpStatus.TOO_MANY_REQUESTS,
+                                ApiErrorCode.RATE_LIMIT_EXCEEDED,
+                                "Rate limit exceeded for authenticated requests."
+                        );
+                        return;
+                    }
+ 
+                    filterChain.doFilter(request, response);
+                    return;
+                }
+            } catch (Exception e) {
+                // CRITICAL SRE Safeguard: If verification fails, do NOT increment anonymous bucket
+                // Bypass rate limiter completely and let JwtAuthFilter handle rejection
+                log.warn("JWT verification failed for request path={}, skipping rate limiter to allow downstream rejection: {}", path, e.getMessage());
+                filterChain.doFilter(request, response);
+                return;
+            }
         }
-
-        addHeaders(response, bucket.capacity(), result.remaining(), result.retryAfterSeconds());
-
-        if (!result.allowed()) {
-            rateLimitExceededCounter.increment();
-            apiProblemResponseWriter.write(
-                    request, response,
-                    HttpStatus.TOO_MANY_REQUESTS,
-                    ApiErrorCode.RATE_LIMIT_EXCEEDED,
-                    "Rate limit exceeded for authenticated requests."
-            );
-            return;
-        }
-
-        filterChain.doFilter(request, response);
-    }
-
-    // ── Anonymous path ──────────────────────────────────────────────────────
-
-    private void filterAnonymous(HttpServletRequest request,
-                                 HttpServletResponse response,
-                                 FilterChain filterChain) throws ServletException, IOException {
-        TokenBucketProperties bucket = rateLimitProperties.anonymous();
+ 
+        // 3. True Anonymous Requests (no JWT at all)
+        TokenBucketProperties anonymousBucket = rateLimitProperties.anonymous();
         String clientIp = resolveClientIp(request);
-        String clientKey = "anon:" + clientIp;
-
-        BucketResult result = evaluateBucket(request, response, clientKey, bucket);
+        String clientKey = "rate_limit:anonymous:" + clientIp;
+ 
+        BucketResult result = evaluateBucket(request, response, clientKey, anonymousBucket);
         if (result == null) {
-            // Backend unavailable — error response already written.
             return;
         }
-
-        addHeaders(response, bucket.capacity(), result.remaining(), result.retryAfterSeconds());
-
+ 
+        addHeaders(response, anonymousBucket.capacity(), result.remaining(), result.retryAfterSeconds());
+ 
         if (!result.allowed()) {
             rateLimitExceededCounter.increment();
             apiProblemResponseWriter.write(
@@ -177,28 +272,20 @@ public class RateLimitFilter extends OncePerRequestFilter {
             );
             return;
         }
-
+ 
         filterChain.doFilter(request, response);
     }
-
-    // ── Token-bucket evaluation ─────────────────────────────────────────────
-
-    /**
-     * Evaluates the token bucket atomically in Redis.
-     *
-     * @return {@code null} if the Redis backend is unavailable (caller should
-     *         fail-closed); otherwise the bucket result with allowed flag and
-     *         remaining tokens.
-     */
+ 
     private BucketResult evaluateBucket(HttpServletRequest request,
                                         HttpServletResponse response,
                                         String clientKey,
                                         TokenBucketProperties bucket) {
         long nowEpochSecond = clock.instant().getEpochSecond();
-        String tokensKey = rateLimitProperties.redis().bucketKeyPrefix() + ":" + clientKey;
+        // The key in Redis is clientKey directly
+        String tokensKey = clientKey;
         String tsKey = tokensKey + ":ts";
         long bucketTtlSeconds = Math.max(rateLimitProperties.bucketTtl().toSeconds(), 60);
-
+ 
         List<Long> scriptResult;
         try {
             @SuppressWarnings("unchecked")
@@ -218,26 +305,45 @@ public class RateLimitFilter extends OncePerRequestFilter {
             writeServiceUnavailable(request, response);
             return null;
         }
-
+ 
         if (scriptResult == null || scriptResult.size() < 3) {
             log.error("Redis token-bucket script returned null/empty clientKey={}", clientKey);
             rateLimitBackendUnavailableCounter.increment();
             writeServiceUnavailable(request, response);
             return null;
         }
-
+ 
         boolean allowed = scriptResult.get(0) == 1L;
         long remaining = scriptResult.get(1);
         long capacity = scriptResult.get(2);
         long retryAfterSeconds = (capacity - remaining) / Math.max(bucket.refillRate(), 1);
-
+ 
         return new BucketResult(allowed, remaining, retryAfterSeconds);
     }
-
-    // ── Helpers ─────────────────────────────────────────────────────────────
-
+ 
+    private TokenBucketProperties resolveBucketProperties(SellerPlan plan) {
+        if (plan == null) {
+            return rateLimitProperties.authenticated();
+        }
+        return switch (plan) {
+            case FREE -> {
+                long requestsPerHour = rateLimitProperties.free().requestsPerHour();
+                long refillRate = Math.max(1, requestsPerHour / 3600);
+                long capacity = Math.max(10, requestsPerHour / 100);
+                yield new TokenBucketProperties(capacity, refillRate);
+            }
+            case STARTER -> {
+                long requestsPerHour = rateLimitProperties.starter().requestsPerHour();
+                long refillRate = Math.max(1, requestsPerHour / 3600);
+                long capacity = Math.max(50, requestsPerHour / 100);
+                yield new TokenBucketProperties(capacity, refillRate);
+            }
+            case PRO -> new TokenBucketProperties(1000, 100);
+        };
+    }
+ 
     private record BucketResult(boolean allowed, long remaining, long retryAfterSeconds) {}
-
+ 
     private boolean isExcludedPath(String path) {
         List<String> excluded = rateLimitProperties.excludedPaths();
         if (excluded == null || excluded.isEmpty()) {
@@ -245,10 +351,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
         return excluded.stream().anyMatch(pattern -> pathMatcher.match(pattern, path));
     }
-
-    /**
-     * Best-effort client IP resolution respecting upstream proxy headers.
-     */
+ 
     private static String resolveClientIp(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-For");
         if (forwarded != null && !forwarded.isBlank()) {
@@ -260,7 +363,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
         return Optional.ofNullable(request.getRemoteAddr()).orElse(ANONYMOUS_KEY);
     }
-
+ 
     private void addHeaders(HttpServletResponse response,
                             long limit,
                             long remaining,
@@ -270,7 +373,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         response.setHeader("X-RateLimit-Reset", String.valueOf(retryAfterSeconds));
         response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));
     }
-
+ 
     private void writeServiceUnavailable(HttpServletRequest request,
                                          HttpServletResponse response) {
         if (response.isCommitted()) {

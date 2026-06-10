@@ -67,7 +67,8 @@ dashboard_redis_pool = aioredis.ConnectionPool.from_url(
     socket_connect_timeout=2.0,
     decode_responses=True
 )
-dashboard_redis = aioredis.Redis(connection_pool=dashboard_redis_pool)
+from app.metrics import InstrumentedRedis
+dashboard_redis = InstrumentedRedis(aioredis.Redis(connection_pool=dashboard_redis_pool))
 
 # Locks registry for atomic, single-flight DB fetch on cache misses
 dashboard_locks = {}
@@ -123,6 +124,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from app.metrics import AI_INFERENCE_DURATION
+from prometheus_fastapi_instrumentator import Instrumentator
+
+Instrumentator().instrument(app).expose(app, endpoint="/metrics")
+
+# TODO: Future OpenTelemetry Instrumentation for FastAPI (Tempo tracing integration):
+# from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+# FastAPIInstrumentor.instrument_app(app)
 
 from fastapi.responses import JSONResponse
 from fastapi import Request
@@ -1305,6 +1315,36 @@ async def call_backup_llm(contents, config, deadline=None):
 
 async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Optional[float] = None):
     """Resilience wrapper to handle 429 Rate Limits, 503 Unavailable, and 5xx errors with Time Budgeting."""
+    is_mock = os.getenv("MOCK_DELIVERY_MODE", "false").lower() == "true"
+    if is_mock:
+        log.info("MOCK_DELIVERY_MODE is active. Returning mock Gemini response.")
+        user_texts = []
+        if isinstance(contents, list):
+            for content in contents:
+                role = getattr(content, "role", None)
+                if not role and isinstance(content, dict):
+                    role = content.get("role")
+                if role == "user":
+                    parts = getattr(content, "parts", None)
+                    if not parts and isinstance(content, dict):
+                        parts = content.get("parts", [])
+                    if isinstance(parts, list):
+                        for part in parts:
+                            p_text = getattr(part, "text", None)
+                            if not p_text and isinstance(part, dict):
+                                p_text = part.get("text")
+                            if p_text:
+                                user_texts.append(p_text)
+        combined_user_text = " ".join(user_texts)
+        if detects_escalation_request(combined_user_text):
+            log.info("MOCK_DELIVERY_MODE: Detected escalation request in mock mode. Returning handoff phrase.")
+            text = "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
+        else:
+            text = "رّد آلي وهمي متزامن لأغراض اختبار الضغط (Mock Synchronous API Output)"
+        part = MockGeminiPart(text=text)
+        content = MockGeminiContent(parts=[part])
+        return MockGeminiResponse(text=text, candidate_content=content)
+
     if max_retries < 1:
         raise ValueError("max_retries must be at least 1")
 
@@ -1365,14 +1405,15 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 else:
                     attempt_gen = None
 
-                result = await asyncio.wait_for(
-                    gemini_client.aio.models.generate_content(
-                        model=GEMINI_MODEL,
-                        contents=contents,
-                        config=config,
-                    ),
-                    timeout=call_timeout,
-                )
+                with AI_INFERENCE_DURATION.time():
+                    result = await asyncio.wait_for(
+                        gemini_client.aio.models.generate_content(
+                            model=GEMINI_MODEL,
+                            contents=contents,
+                            config=config,
+                        ),
+                        timeout=call_timeout,
+                    )
                 if attempt_gen:
                     # Avoid sending full content by default; masking function will redact if enabled.
                     update_langfuse_observation(attempt_gen, output=gemini_response_output_summary(result))

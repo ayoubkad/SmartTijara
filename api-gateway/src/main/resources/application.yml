@@ -7,8 +7,8 @@ spring:
     password: ${POSTGRES_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 250
-      minimum-idle: 10
+      maximum-pool-size: 100
+      minimum-idle: 20
       connection-timeout: 30000
       idle-timeout: 600000
       max-lifetime: 1800000
@@ -32,6 +32,8 @@ spring:
       password: ${REDIS_PASSWORD:}
       repositories:
         enabled: false
+      lettuce:
+        shutdown-timeout: 100ms
   servlet:
     multipart:
       max-file-size: 10MB
@@ -40,12 +42,16 @@ spring:
 server:
   shutdown: graceful
   forward-headers-strategy: framework
+  tomcat:
+    max-connections: 10000
+    threads:
+      max: 200
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus,circuitbreakers
+        include: health, prometheus
   endpoint:
     health:
       probes:
@@ -85,12 +91,14 @@ resilience4j:
         slowCallDurationThreshold: 45s
         waitDurationInOpenState: 1m
 
+# 🚨 SECURITY WARNING: /actuator/prometheus is public for local Prometheus scraping.
+# IN PRODUCTION, this endpoint MUST be locked down via Firewall, VPC, or Basic Auth.
 smarttijara:
   security:
     public-routes:
       - GET:/health
       - GET:/actuator/health
-      - GET:/actuator/info
+      - GET:/actuator/prometheus
       - GET:/actuator/health/liveness
       - GET:/actuator/health/readiness
       - POST:/api/chat/webhook/**
@@ -139,6 +147,7 @@ smarttijara:
         - tenant-id: 00000000-0000-0000-0000-000000000000
           origin: http://localhost:3000
   ratelimit:
+    enabled: false          # ⚠️ DÉSACTIVÉ TEMPORAIREMENT — remettre `true` pour réactiver
     redis:
       plan-key-prefix: smarttijara:ratelimit:plan
       counter-key-prefix: smarttijara:ratelimit:counter
@@ -166,7 +175,6 @@ smarttijara:
       - /actuator/**
       - /health
       - /api/internal/**
-      - /api/chat/webhook/**
       - /api/webhook/notify-seller
   ai-service:
     base-url: ${AI_SERVICE_URL:http://localhost:8000}

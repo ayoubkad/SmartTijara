@@ -94,12 +94,12 @@ public class SecurityConfig {
                         .requestMatchers(publicRouteMatcher.asArray()).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(requestLoggingFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(evolutionWebhookSecurityFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(rateLimitFilter, RequestLoggingFilter.class)
+                .addFilterAfter(evolutionWebhookSecurityFilter, RateLimitFilter.class)
+                .addFilterAfter(jwtAuthFilter, EvolutionWebhookSecurityFilter.class)
                 .addFilterAfter(new CsrfCookieFilter(), JwtAuthFilter.class)
                 .addFilterAfter(tenantContextEnrichmentFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterAfter(rateLimitFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterAfter(onboardingStatusFilter, RateLimitFilter.class);
+                .addFilterAfter(onboardingStatusFilter, TenantContextEnrichmentFilter.class);
 
         return http.build();
     }

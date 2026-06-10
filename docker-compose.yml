@@ -92,6 +92,7 @@ services:
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+#      MOCK_DELIVERY_MODE: ${MOCK_DELIVERY_MODE:-false}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
@@ -109,6 +110,14 @@ services:
       LANGFUSE_FLUSH_AT: ${LANGFUSE_FLUSH_AT:-32}
       LANGFUSE_FLUSH_INTERVAL: ${LANGFUSE_FLUSH_INTERVAL:-1.0}
       LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-false}
+      # ── OpenTelemetry ─────────────────────────────────────────────────────
+      # Langfuse SDK v4 auto-registers an OTLPSpanExporter pointing to
+      # cloud.langfuse.com. Our Langfuse runs self-hosted → 401 in a loop.
+      # Disable all OTLP exporters; Langfuse still traces via its own SDK.
+      OTEL_TRACES_EXPORTER: "none"
+      OTEL_METRICS_EXPORTER: "none"
+      OTEL_LOGS_EXPORTER: "none"
+      OTEL_SDK_DISABLED: "true"
     ports:
       - "127.0.0.1:8001:8001"
     networks:
@@ -149,6 +158,7 @@ services:
       SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK: ${SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK:-true}
       SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET}
       SMARTTIJARA_SECURITY_JWT_ISSUER: ${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}
+      JAVA_OPTS: "-XX:MaxGCPauseMillis=50 -XX:+UseG1GC"
     ports:
       - "127.0.0.1:8080:8080"
     networks:
@@ -230,6 +240,10 @@ services:
         condition: service_completed_successfully
     networks:
       - smarttijara_network
+    deploy:
+      resources:
+        limits:
+          memory: 1024M # عطيوه ميݣا محترمة باش يشد العبار تحت الضغط
 
   firecrawl-gateway:
     image: nginx:1.27-alpine

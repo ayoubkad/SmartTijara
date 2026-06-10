@@ -541,3 +541,212 @@ async def test_guardian_gives_up_after_max_retries():
 
         mock_redis.srem.assert_called_once_with(PENDING_SYNC_SET, sync_json)
         mock_redis.sadd.assert_not_called()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# New tests: graceful media-download degradation (HTTP 404 vs other errors)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_execute_batch_media_404_keeps_message_in_batch():
+    """
+    When the gateway returns HTTP 404 for a media download, the message should
+    NOT be skipped.  It is forwarded to the AI pipeline as a text-only turn
+    (audio_base64 / image_base64 remain None).  No fallback reply is sent.
+    """
+    import httpx
+
+    msg = BufferedMessage(
+        type="image",
+        content="",
+        timestamp=111111.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
+        sender_phone="212600000000",
+        message_json='{"key": "abc"}',
+    )
+    raw_msgs = [msg.model_dump_json()]
+
+    request = httpx.Request("POST", "http://api-gateway:8080/api/internal/chat/get-media")
+    response = httpx.Response(404, text="Not Found", request=request)
+    http_404_err = httpx.HTTPStatusError("404 Not Found", request=request, response=response)
+
+    with patch("app.main.download_media_from_evolution", side_effect=http_404_err) as mock_dl, \
+         patch.object(chat_worker, "_send_fallback_reply", new_callable=AsyncMock) as mock_fallback, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
+         patch("app.main.chat_with_agent", new_callable=AsyncMock) as mock_chat_agent, \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock):
+
+        mock_upsert.return_value = {"status": "AI_HANDLING"}
+        mock_prompt.return_value = ""
+        mock_chat_agent.return_value = {"agent_reply": "AI response without attachment"}
+        mock_post.return_value = MagicMock(status_code=200)
+
+        await chat_worker._execute_batch(raw_msgs)
+
+    # Media download was attempted
+    mock_dl.assert_called_once()
+
+    # No fallback reply — 404 is a graceful downgrade, not a hard failure
+    mock_fallback.assert_not_called()
+
+    # AI was still called (message was NOT skipped from the batch)
+    mock_chat_agent.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_batch_media_non_404_http_error_skips_message():
+    """
+    When the gateway returns a non-404 HTTP error (e.g. 500), the message MUST
+    be skipped and a fallback reply sent to the user.  If the entire batch
+    consists of such failures, execution aborts gracefully.
+    """
+    import httpx
+
+    msg = BufferedMessage(
+        type="audio",
+        content="",
+        timestamp=111111.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d2",
+        sender_phone="212600000001",
+        message_json='{"key": "xyz"}',
+    )
+    raw_msgs = [msg.model_dump_json()]
+
+    request = httpx.Request("POST", "http://api-gateway:8080/api/internal/chat/get-media")
+    response = httpx.Response(500, text="Internal Server Error", request=request)
+    http_500_err = httpx.HTTPStatusError("500 ISE", request=request, response=response)
+
+    with patch("app.main.download_media_from_evolution", side_effect=http_500_err) as mock_dl, \
+         patch.object(chat_worker, "_send_fallback_reply", new_callable=AsyncMock) as mock_fallback, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
+         patch("app.main.chat_with_agent", new_callable=AsyncMock) as mock_chat_agent, \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock):
+
+        mock_upsert.return_value = {"status": "AI_HANDLING"}
+        mock_prompt.return_value = ""
+        mock_chat_agent.return_value = {"agent_reply": "some reply"}
+        mock_post.return_value = MagicMock(status_code=200)
+
+        await chat_worker._execute_batch(raw_msgs)
+
+    mock_dl.assert_called_once()
+
+    # Fallback was sent because of the 500 error
+    mock_fallback.assert_called_once_with("a75fb482-5acc-4c21-9086-e093666814d2", "212600000001", "audio")
+
+    # AI was NOT called — all messages in the batch were skipped
+    mock_chat_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_execute_batch_mixed_404_and_text_continues_ai():
+    """
+    A mixed batch: one image message returning 404 + one text message.
+    The text message must still reach the AI; the image turn stays in the batch
+    without a binary attachment (graceful downgrade).
+    """
+    import httpx
+
+    img_msg = BufferedMessage(
+        type="image",
+        content="",
+        timestamp=111110.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d3",
+        sender_phone="212600000002",
+        message_json='{"key": "img"}',
+    )
+    txt_msg = BufferedMessage(
+        type="text",
+        content="كيداير",
+        timestamp=111111.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d3",
+        sender_phone="212600000002",
+    )
+    raw_msgs = [img_msg.model_dump_json(), txt_msg.model_dump_json()]
+
+    request = httpx.Request("POST", "http://api-gateway:8080/api/internal/chat/get-media")
+    response = httpx.Response(404, text="Not Found", request=request)
+    http_404_err = httpx.HTTPStatusError("404", request=request, response=response)
+
+    with patch("app.main.download_media_from_evolution", side_effect=http_404_err), \
+         patch.object(chat_worker, "_send_fallback_reply", new_callable=AsyncMock) as mock_fallback, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
+         patch("app.main.chat_with_agent_batch", new_callable=AsyncMock) as mock_batch, \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock):
+
+        mock_upsert.return_value = {"status": "AI_HANDLING"}
+        mock_prompt.return_value = ""
+        mock_batch.return_value = {"agent_reply": "مرحبا"}
+        mock_post.return_value = MagicMock(status_code=200)
+
+        await chat_worker._execute_batch(raw_msgs)
+
+    # No fallback sent — 404 is graceful, not a hard skip
+    mock_fallback.assert_not_called()
+
+    # AI batch call was made and received BOTH messages (neither skipped)
+    mock_batch.assert_called_once()
+    batch_messages = mock_batch.call_args.kwargs["messages"]
+    assert len(batch_messages) == 2
+
+
+@pytest.mark.asyncio
+async def test_execute_batch_mock_delivery_mode_does_not_suppress_dispatch():
+    """
+    Even when MOCK_DELIVERY_MODE is configured in the environment, the worker should NOT
+    short-circuit outbound HTTP dispatch to the Gateway. Instead, it must execute fully,
+    allowing the database persistence state machine to record the message.
+    """
+    msg = BufferedMessage(
+        type="text",
+        content="hello",
+        timestamp=111111.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
+        sender_phone="212600000000",
+    )
+    raw_msgs = [msg.model_dump_json()]
+
+    with patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
+         patch("app.main.chat_with_agent", new_callable=AsyncMock) as mock_chat_agent, \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock):
+
+        mock_upsert.return_value = {"status": "AI_HANDLING"}
+        mock_prompt.return_value = ""
+        mock_chat_agent.return_value = {"agent_reply": "Mocked response"}
+        mock_post.return_value = MagicMock(status_code=200)
+
+        await chat_worker._execute_batch(raw_msgs)
+
+    # _upsert_conversation is still called
+    mock_upsert.assert_called_once()
+    
+    # chat_with_agent is still called
+    mock_chat_agent.assert_called_once()
+    
+    # Both log-message and send-reply should be called to allow full persistence execution
+    assert mock_post.call_count == 2
+    logged_urls = [call.args[0] for call in mock_post.call_args_list]
+    assert any("log-message" in url for url in logged_urls)
+    assert any("send-reply" in url for url in logged_urls)
+
+
+@pytest.mark.asyncio
+async def test_fallback_and_error_replies_not_suppressed():
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert:
+        mock_post.return_value = MagicMock(status_code=200)
+        mock_upsert.return_value = {}
+         
+        await chat_worker._send_managed_error_reply("a75fb482-5acc-4c21-9086-e093666814d1", "212600000000")
+        await chat_worker._send_fallback_reply("a75fb482-5acc-4c21-9086-e093666814d1", "212600000000", "audio")
+        
+        # fallback and error replies must hit the network to ensure persistency
+        assert mock_post.call_count >= 2

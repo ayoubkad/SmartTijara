@@ -46,7 +46,7 @@ class InternalChatControllerTest {
     @Mock
     private ConversationHistoryService conversationHistoryService;
     @Mock
-    private FailedAgentReplyService failedAgentReplyService;
+    private FailedAgentReplyService failedAgentReplyService; @Mock com.smarttijara.webhook.LiveChatDebouncer liveChatDebouncer;
     @Mock
     private ThreadPoolTaskExecutor aiCallExecutor;
 

@@ -23,16 +23,20 @@ _pass()  { REPORT+="  ${PASS}  $1"$'\n'; }
 _fail()  { REPORT+="  ${FAIL}  $1"$'\n'; FAILURES=$((FAILURES + 1)); }
 _warn()  { REPORT+="  ${WARN}  $1"$'\n'; WARNINGS=$((WARNINGS + 1)); }
 
-PGHOST="${POSTGRES_HOST:-localhost}"; PGPORT="${POSTGRES_PORT:-5432}"
-PGUSER="${POSTGRES_USER:-testuser}"; PGPASSWORD="${POSTGRES_PASSWORD:-testpassword}"
-PGDATABASE="${POSTGRES_DB:-testdb}"
+export PGHOST="${POSTGRES_HOST:-localhost}"; export PGPORT="${POSTGRES_PORT:-5432}"
+export PGUSER="${POSTGRES_USER:-testuser}"; export PGPASSWORD="${POSTGRES_PASSWORD:-testpassword}"
+export PGDATABASE="${POSTGRES_DB:-testdb}"
 REDIS_HOST="${REDIS_HOST:-localhost}"; REDIS_PORT="${REDIS_PORT:-6379}"
 REDIS_PASS="${REDIS_PASSWORD:-}"
 API_GATEWAY_URL="${API_GATEWAY_URL:-http://localhost:8080}"
 AI_SERVICE_URL="${AI_SERVICE_URL:-http://localhost:8001}"
 
-PSQL="PGPASSWORD=$PGPASSWORD psql -h $PGHOST -p $PGPORT -U $PGUSER -d $PGDATABASE -v ON_ERROR_STOP=1"
-PSQL_T="PGPASSWORD=$PGPASSWORD psql -h $PGHOST -p $PGPORT -U $PGUSER -d $PGDATABASE -t -v ON_ERROR_STOP=1"
+PSQL() {
+  docker exec -i smarttijara_postgres psql -U "$PGUSER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 "$@"
+}
+PSQL_T() {
+  docker exec -i smarttijara_postgres psql -U "$PGUSER" -d "$PGDATABASE" -t -v ON_ERROR_STOP=1 "$@"
+}
 
 REDIS_CLI=(redis-cli -h "$REDIS_HOST" -p "$REDIS_PORT")
 [[ -n "$REDIS_PASS" ]] && REDIS_CLI+=(-a "$REDIS_PASS")
@@ -51,7 +55,7 @@ echo "════════════════════════�
 # =============================================================================
 echo "── 1. Service readiness ───────────────────────────────────────"
 
-for svc in "PostgreSQL:pg_isready -h $PGHOST -p $PGPORT -U $PGUSER -d $PGDATABASE -q" \
+for svc in "PostgreSQL:if command -v pg_isready &>/dev/null; then pg_isready -h $PGHOST -p $PGPORT -U $PGUSER -d $PGDATABASE -q; else docker exec smarttijara_postgres pg_isready -U $PGUSER -d $PGDATABASE -q; fi" \
            "Redis:${REDIS_CLI[*]} ping | grep -q PONG" \
            "API Gateway:$CURL -o /dev/null ${API_GATEWAY_URL}/actuator/health" \
            "AI Service:$CURL -s ${AI_SERVICE_URL}/health | grep -q '\"status\":\"ready\"'"; do
@@ -67,6 +71,32 @@ done
 echo ""
 
 # =============================================================================
+# Retrieve CSRF token for subsequent API Gateway curl requests
+# =============================================================================
+COOKIE_FILE=$(mktemp /tmp/smarttijara-cookies-XXXXXX).txt
+cleanup_cookies() {
+  rm -f "$COOKIE_FILE"
+}
+trap cleanup_cookies EXIT
+
+echo "  Retrieving CSRF token from API Gateway..."
+curl -sf -c "$COOKIE_FILE" "${API_GATEWAY_URL}/actuator/health" > /dev/null
+
+csrf_curl() {
+  local token
+  token=$(grep -w "XSRF-TOKEN" "$COOKIE_FILE" | tail -n 1 | awk '{print $7}' || true)
+  if [[ -n "$token" ]]; then
+    curl -b "$COOKIE_FILE" -c "$COOKIE_FILE" -H "X-XSRF-TOKEN: $token" "$@"
+  else
+    curl -b "$COOKIE_FILE" -c "$COOKIE_FILE" "$@"
+  fi
+}
+
+CURL="csrf_curl -sf"
+echo "  CSRF wrapper configured with dynamic cookie extraction"
+echo ""
+
+# =============================================================================
 # 2. Unit & integration tests
 # =============================================================================
 echo "── 2. Unit & integration tests ─────────────────────────────────"
@@ -75,7 +105,7 @@ echo "  [java] api-gateway..."
 (cd api-gateway && mvn test -B -q 2>&1) && _pass "api-gateway: mvn test" || _fail "api-gateway: mvn test"
 
 echo "  [python] ai-service..."
-(cd ai-service && python3 -m pytest -v 2>&1) && _pass "ai-service: pytest" || _fail "ai-service: pytest"
+(cd ai-service && ./venv_311/bin/pytest -v 2>&1) && _pass "ai-service: pytest" || _fail "ai-service: pytest"
 
 echo "  [nextjs] web-widget..."
 (cd web-widget && npm run lint 2>&1) && LINT_OK=1 || LINT_OK=0
@@ -95,22 +125,22 @@ echo ""
 echo "── 3. HNSW index validation ───────────────────────────────────"
 INDEX_NAME="idx_product_embeddings_hnsw"
 
-IS_VALID=$(eval "$PSQL_T" -c "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid WHERE c.relname='$INDEX_NAME';" 2>/dev/null | xargs || echo "MISSING")
+IS_VALID=$(PSQL_T -c "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid WHERE c.relname='$INDEX_NAME';" 2>/dev/null | xargs || echo "MISSING")
 
 if [[ "$IS_VALID" == "t" ]]; then
   _pass "HNSW index valid"
 elif [[ "$IS_VALID" == "f" ]]; then
   echo "  INVALID — repairing via ensure_vector_index.sh..."
   if scripts/db/ensure_vector_index.sh 2>&1; then
-    IS_VALID=$(eval "$PSQL_T" -c "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid WHERE c.relname='$INDEX_NAME';" 2>/dev/null | xargs || echo "MISSING")
+    IS_VALID=$(PSQL_T -c "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid WHERE c.relname='$INDEX_NAME';" 2>/dev/null | xargs || echo "MISSING")
     [[ "$IS_VALID" == "t" ]] && _pass "HNSW index repaired" || _fail "HNSW index still invalid"
   else
     _fail "HNSW index repair failed"
   fi
 else
   echo "  MISSING — building..."
-  if eval "$PSQL" -c "CREATE INDEX CONCURRENTLY IF NOT EXISTS $INDEX_NAME ON product_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m=16, ef_construction=64);" 2>&1; then
-    eval "$PSQL" -c "ANALYZE product_embeddings;" 2>/dev/null || true
+  if PSQL -c "CREATE INDEX CONCURRENTLY IF NOT EXISTS $INDEX_NAME ON product_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m=16, ef_construction=64);" 2>&1; then
+    PSQL -c "ANALYZE product_embeddings;" 2>/dev/null || true
     _pass "HNSW index built"
   else
     _fail "HNSW index build failed"
@@ -132,13 +162,14 @@ register_seller() {
 extract_json() { python3 -c "import sys,json; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
 
 echo "  Registering sellerA..."
-REG_A=$(register_seller "sellerA-ci@test.com" "Seller A" "0658957078")
+TS=$(date +%s)
+REG_A=$(register_seller "sellerA-ci-${TS}@test.com" "Seller A" "0658957078")
 SELLER_A_TOKEN=$(echo "$REG_A" | extract_json token)
 SELLER_A_ID=$(echo "$REG_A" | extract_json sellerId)
 [[ -n "$SELLER_A_TOKEN" ]] && _pass "sellerA registered" || _fail "sellerA registration"
 
 echo "  Registering sellerB..."
-REG_B=$(register_seller "sellerB-ci@test.com" "Seller B" "0658000000")
+REG_B=$(register_seller "sellerB-ci-${TS}@test.com" "Seller B" "0658000000")
 SELLER_B_TOKEN=$(echo "$REG_B" | extract_json token)
 SELLER_B_ID=$(echo "$REG_B" | extract_json sellerId)
 [[ -n "$SELLER_B_TOKEN" ]] && _pass "sellerB registered" || _fail "sellerB registration"
@@ -161,7 +192,7 @@ async def main():
     try:
         await conn.execute(
             'INSERT INTO product_embeddings (product_id,seller_id,embedding,content_hash,content,model_version) VALUES (\$1::uuid,\$2::uuid,\$3,\$4,\$5,\$6)',
-            sys.argv[1], sys.argv[2], [0.0]*768, 'deadbeef', 'cross-tenant probe', 'e5-base-v1')
+            sys.argv[1], sys.argv[2], str([0.0]*768), 'deadbeef', 'cross-tenant probe', 'e5-base-v1')
         print('ALLOWED')
     except Exception as e:
         err = str(e).lower()
@@ -190,7 +221,7 @@ echo ""
 # =============================================================================
 echo "── 5. CSV bulk import & async ingestion ────────────────────────"
 
-CSV_FILE=$(mktemp /tmp/smarttijara-ci-XXXXXX.csv)
+CSV_FILE=$(mktemp /tmp/smarttijara-ci-XXXXXX).csv
 cat > "$CSV_FILE" << 'CSVEOF'
 name,description,price,category,stock
 حذاء رياضي نايك,حذاء أصلي من نايك مريح للجري,599,shoes,15
@@ -211,7 +242,7 @@ rm -f "$CSV_FILE"
 echo "  Waiting for ai_ingestion_status = SUCCESS (max ${MAX_WAIT}s)..."
 elapsed=0
 while [[ $elapsed -lt $MAX_WAIT ]]; do
-  PENDING=$(eval "$PSQL_T" -c "SELECT COUNT(*) FROM products WHERE seller_id='${SELLER_A_ID}'::uuid AND ai_ingestion_status <> 'SUCCESS';" 2>/dev/null | xargs || echo "ERR")
+  PENDING=$(PSQL_T -c "SELECT COUNT(*) FROM products WHERE seller_id='${SELLER_A_ID}'::uuid AND ai_ingestion_status <> 'SUCCESS';" 2>/dev/null | xargs || echo "ERR")
   [[ "$PENDING" == "0" ]] && break
   sleep $POLL; elapsed=$((elapsed + POLL))
 done
@@ -223,7 +254,7 @@ else
 fi
 
 echo "  Verifying product_embeddings rows..."
-EMBED_COUNT=$(eval "$PSQL_T" -c "SELECT COUNT(*) FROM product_embeddings WHERE seller_id='${SELLER_A_ID}'::uuid;" 2>/dev/null | xargs || echo "0")
+EMBED_COUNT=$(PSQL_T -c "SELECT COUNT(*) FROM product_embeddings WHERE seller_id='${SELLER_A_ID}'::uuid;" 2>/dev/null | xargs || echo "0")
 [[ "$EMBED_COUNT" -ge 1 ]] && _pass "product_embeddings rows exist (count=${EMBED_COUNT})" || _fail "no product_embeddings rows found"
 echo ""
 
@@ -265,7 +296,7 @@ echo ""
 echo "── 7. Ka-Ching notification & phone normalization ─────────────"
 
 echo "  Verifying sellerA phone was normalized to international format..."
-SELLER_A_PHONE=$(eval "$PSQL_T" -c "SELECT personal_phone FROM sellers WHERE id='${SELLER_A_ID}'::uuid;" 2>/dev/null | xargs || echo "")
+SELLER_A_PHONE=$(PSQL_T -c "SELECT personal_phone FROM sellers WHERE id='${SELLER_A_ID}'::uuid;" 2>/dev/null | xargs || echo "")
 if [[ "$SELLER_A_PHONE" == 212* && "$SELLER_A_PHONE" != 0* ]]; then
   _pass "phone normalized to international format: ${SELLER_A_PHONE}"
 else
@@ -325,8 +356,8 @@ echo ""
 echo "── 9. Embedding consistency (modify/delete) ────────────────────"
 
 echo "  Fetching original content_hash for product ${PRODUCT_A_ID:0:8}..."
-ORIG_HASH=$(eval "$PSQL_T" -c "SELECT content_hash FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "")
-ORIG_UPDATED=$(eval "$PSQL_T" -c "SELECT EXTRACT(EPOCH FROM updated_at)::bigint FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "0")
+ORIG_HASH=$(PSQL_T -c "SELECT content_hash FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "")
+ORIG_UPDATED=$(PSQL_T -c "SELECT EXTRACT(EPOCH FROM updated_at)::bigint FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "0")
 [[ -n "$ORIG_HASH" ]] && _pass "original content_hash: ${ORIG_HASH:0:12}..." || _fail "could not read original content_hash"
 
 echo "  Modifying product description via PUT..."
@@ -340,8 +371,8 @@ UPDATED_NAME=$(echo "$UPDATE_RESP" | extract_json name)
 sleep 5
 
 echo "  Verifying content_hash changed after update..."
-NEW_HASH=$(eval "$PSQL_T" -c "SELECT content_hash FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "")
-NEW_UPDATED=$(eval "$PSQL_T" -c "SELECT EXTRACT(EPOCH FROM updated_at)::bigint FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "0")
+NEW_HASH=$(PSQL_T -c "SELECT content_hash FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "")
+NEW_UPDATED=$(PSQL_T -c "SELECT EXTRACT(EPOCH FROM updated_at)::bigint FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "0")
 
 if [[ "$NEW_HASH" != "$ORIG_HASH" && -n "$NEW_HASH" ]]; then
   _pass "content_hash changed after update (${NEW_HASH:0:12}...)"
@@ -360,7 +391,7 @@ $CURL -X DELETE "${API_GATEWAY_URL}/api/products/${PRODUCT_A_ID}" \
   -H "Authorization: Bearer ${SELLER_A_TOKEN}" 2>&1 || true
 sleep 3
 
-EMBED_AFTER_DELETE=$(eval "$PSQL_T" -c "SELECT COUNT(*) FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "ERR")
+EMBED_AFTER_DELETE=$(PSQL_T -c "SELECT COUNT(*) FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "ERR")
 if [[ "$EMBED_AFTER_DELETE" == "0" ]]; then
   _pass "cascade delete: embedding row removed"
 else

@@ -64,3 +64,35 @@ async def test_chat(client: AsyncClient):
     else:
         print(f"Chat failed as expected with status {response.status_code}: {response.text}")
         assert response.status_code in [200, 500, 503, 504]
+
+
+async def test_chat_mock_delivery_mode(client: AsyncClient):
+    with patch.dict("os.environ", {"MOCK_DELIVERY_MODE": "true"}):
+        payload = {
+            "seller_id": SELLER_ID,
+            "user_id": USER_ID,
+            "message": "سلام، بغيت شي صباط مريح للجري",
+            "seller_name": "متجر تجريبي"
+        }
+        response = await client.post("/chat", json=payload)
+        assert response.status_code == 200
+        data = response.json()
+        assert "agent_reply" in data
+        assert data["agent_reply"] == "رّد آلي وهمي متزامن لأغراض اختبار الضغط (Mock Synchronous API Output)"
+
+
+async def test_chat_mock_delivery_mode_escalation(client: AsyncClient):
+    with patch.dict("os.environ", {"MOCK_DELIVERY_MODE": "true"}), \
+         patch("app.main.alert_human_intervention", new_callable=AsyncMock) as mock_alert:
+        payload = {
+            "seller_id": SELLER_ID,
+            "user_id": USER_ID,
+            "message": "سلام، بغيت نهضر مع شي حد عفاك",
+            "seller_name": "متجر تجريبي"
+        }
+        response = await client.post("/chat", json=payload)
+        assert response.status_code == 200
+        data = response.json()
+        assert "agent_reply" in data
+        assert "غادي نحولك لواحد من فريقنا" in data["agent_reply"]
+        mock_alert.assert_called_once()

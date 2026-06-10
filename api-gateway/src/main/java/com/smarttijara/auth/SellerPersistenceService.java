@@ -80,6 +80,7 @@ public class SellerPersistenceService {
     private void cleanupRedisForSeller(UUID sellerId) {
         try {
             redisTemplate.delete(java.util.List.of(
+                    "plan:" + sellerId,
                     "smarttijara:ratelimit:plan:" + sellerId,
                     "smarttijara:seller:name:" + sellerId,
                     WhatsAppRedisStatePublisher.statusKey(sellerId),
@@ -167,6 +168,14 @@ public class SellerPersistenceService {
         // the authoritative READY state from PostgreSQL on the next request,
         // rather than serving a stale DISCONNECTED filter.
         setStatusCacheToReady(sellerId);
+
+        // Evict the Redis plan cache so the gateway immediately re-evaluates the plan
+        try {
+            redisTemplate.delete("plan:" + sellerId);
+        } catch (Exception e) {
+            log.warn("Failed to evict Redis plan cache during activation sellerId={} error={}",
+                    sellerId, e.getMessage());
+        }
 
         log.info("Seller WhatsApp onboarding activated sellerId={} previousStatus={}", sellerId, currentStatus);
         return true;

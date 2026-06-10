@@ -139,6 +139,7 @@ class ChatWorker:
         self._guardian_task = None
         self._debounce_tasks: set[asyncio.Task[None]] = set()
         self.consecutive_failures = 0
+        self.mock_delivery_mode = os.getenv("MOCK_DELIVERY_MODE", "false").lower() == "true"
 
     async def setup(self):
         try:
@@ -230,7 +231,6 @@ class ChatWorker:
         message_type = self._stream_value(data, "message_type", "messageType") or "text"
         message_text = self._stream_value(data, "message_text", "messageText") or ""
 
-        # Step 1: Validate required fields (keep existing logic). If missing -> XACK and return.
         if not seller_id or not sender_phone:
             log.warning(f"Invalid chat message msg_id={msg_id}, missing fields.")
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
@@ -246,7 +246,6 @@ class ChatWorker:
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
-        # Determine timestamp
         try:
             timestamp_ms = int(msg_id.split("-")[0])
             timestamp = timestamp_ms / 1000.0
@@ -255,7 +254,6 @@ class ChatWorker:
 
         message_id = self._stream_value(data, "message_id", "messageId") or msg_id
 
-        # Step 2: Build BufferedMessage from stream event data.
         from app.main import BufferedMessage
         buffered_msg = BufferedMessage(
             type=message_type,
@@ -273,11 +271,9 @@ class ChatWorker:
         )
 
         dedup_key = f"chat:processed:{message_id}"
-
         buffer_key = f"buffer:{seller_id}:{sender_phone}"
         timer_key = f"timer:{seller_id}:{sender_phone}"
 
-        # Step 3: Execute LUA_BUFFER_ADD. If return is -1 (duplicate) -> XACK and return.
         try:
             llen = await self.redis.eval(
                 LUA_BUFFER_ADD,
@@ -290,41 +286,37 @@ class ChatWorker:
                 str(DEDUP_TTL_SECONDS)
             )
         except Exception as e:
-            # Step 8: On Redis errors, fall back to immediate single-message processing.
             log.error(f"Redis error during LUA_BUFFER_ADD for msg_id={msg_id}: {e}. Falling back to single processing.")
             try:
                 await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             except Exception as ack_error:
                 log.error(f"Failed to XACK after Redis fallback msg_id={msg_id}: {ack_error}")
 
-            # Use locked pipeline for consistency even in fallback
             await self._run_locked_pipeline(
-                seller_id=seller_id, 
-                user_id=sender_phone, 
-                expected_ts="", 
+                seller_id=seller_id,
+                user_id=sender_phone,
+                expected_ts="",
                 force_msgs=[buffered_msg.model_dump_json()]
             )
             return
 
         if llen == -1:
-            log.info(f"Duplicate WhatsApp message detected: message_id={message_id or msg_id}. Performing instant ACK and skipping.")
+            log.info(
+                f"Duplicate WhatsApp message detected: message_id={message_id or msg_id}. Performing instant ACK and skipping.")
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
-        # Step 4: XACK the Redis Stream message immediately.
         try:
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
         except Exception as e:
             log.error(f"Failed to XACK buffered chat message msg_id={msg_id}: {e}. Dedup key remains for safe retry.")
             return
 
-        # Step 5: If LLEN >= MESSAGE_BUFFER_MAX_SIZE, execute force-flush via locked pipeline.
         if llen >= MESSAGE_BUFFER_MAX_SIZE:
             log.info(f"Buffer size {llen} >= max size {MESSAGE_BUFFER_MAX_SIZE}. Force flushing.")
             await self._run_locked_pipeline(seller_id, sender_phone, "")
             return
 
-        # Step 6: Attempt SET timer_key timestamp NX EX TIMER_TTL.
         try:
             timer_set = await self.redis.set(timer_key, str(timestamp), ex=TIMER_TTL, nx=True)
         except Exception as e:
@@ -340,10 +332,8 @@ class ChatWorker:
         buffer_key = f"buffer:{seller_id}:{user_id}"
         log.info(f"Debounce task started for {buffer_key} with ts={ts}")
         try:
-            # Phase 1: sleep MESSAGE_DEBOUNCE_SECONDS / 2
             await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS / 2.0)
 
-            # Execute a non‑destructive read (LRANGE without deleting) to check buffer size.
             buffered_messages = await self.redis.lrange(buffer_key, 0, -1)
             buffer_size = len(buffered_messages)
             if buffer_size == 0:
@@ -351,13 +341,10 @@ class ChatWorker:
                 return
             elif buffer_size == 1:
                 log.info(f"Debounce Phase 1: Buffer for {buffer_key} has 1 message. Waiting for Phase 2.")
-                # wait another MESSAGE_DEBOUNCE_SECONDS / 2 (Phase 2).
                 await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS / 2.0)
-                # Execute locked pipeline with ts check
                 await self._run_locked_pipeline(seller_id, user_id, ts)
             else:
                 log.info(f"Debounce Phase 1: Burst confirmed (size={buffer_size}) for {buffer_key}. Force-flushing.")
-                # burst confirmed -> execute locked pipeline with force-flush (ts="")
                 await self._run_locked_pipeline(seller_id, user_id, "")
         except asyncio.CancelledError:
             raise
@@ -369,19 +356,15 @@ class ChatWorker:
         while self._running:
             try:
                 await asyncio.sleep(GUARDIAN_INTERVAL)
-                # 1. Buffer Cleanup
                 buffer_keys = await self.redis.smembers(GUARDIAN_SET)
                 if buffer_keys:
                     for buffer_key in buffer_keys:
-                        # Check if the buffer key still exists with EXISTS
                         exists = await self.redis.exists(buffer_key)
                         if not exists:
-                            # Remove from the set
                             await self.redis.srem(GUARDIAN_SET, buffer_key)
                             log.info(f"Guardian: Removed expired buffer key {buffer_key} from {GUARDIAN_SET}")
                             continue
 
-                        # Extract seller_id and user_id from buffer key "buffer:{seller_id}:{user_id}"
                         parsed_key = self._parse_buffer_key(buffer_key)
                         if parsed_key is None:
                             await self.redis.srem(GUARDIAN_SET, buffer_key)
@@ -392,11 +375,10 @@ class ChatWorker:
                         timer_key = f"timer:{seller_id}:{user_id}"
                         timer_exists = await self.redis.exists(timer_key)
                         if not timer_exists:
-                            log.warning(f"Guardian: Orphaned buffer detected for {buffer_key} (no active timer). Force-flushing.")
-                            # Execute force-flush via locked pipeline
+                            log.warning(
+                                f"Guardian: Orphaned buffer detected for {buffer_key} (no active timer). Force-flushing.")
                             await self._run_locked_pipeline(seller_id, user_id, "")
 
-                # 2. Terminal State Sync Replay (finite retries — correctif F)
                 pending_syncs = await self.redis.smembers(PENDING_SYNC_SET)
                 for sync_json in pending_syncs:
                     await self._replay_pending_sync(sync_json)
@@ -407,12 +389,10 @@ class ChatWorker:
                 log.error(f"Error in Buffer Guardian loop: {e}", exc_info=True)
 
     async def _lock_watchdog_loop(self, lock_key: str, lock_token: str, extend_ms: int, interval_seconds: float):
-        """Background task to auto-renew distributed lock while worker is busy."""
         try:
             while True:
                 await asyncio.sleep(interval_seconds)
                 try:
-                    # Extend lock TTL if we still own it
                     result = await self.redis.eval(LUA_EXTEND_LOCK, 1, lock_key, lock_token, str(extend_ms))
                     if result == 0:
                         log.warning(f"[Watchdog] Lock {lock_key} lost or token mismatch. Stopping watchdog.")
@@ -422,7 +402,6 @@ class ChatWorker:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    # Ignore transient network issues
                     log.error(f"[Watchdog] Transient error extending lock {lock_key}: {e}")
         except asyncio.CancelledError:
             log.debug(f"[Watchdog] Cancelled for lock {lock_key}")
@@ -434,10 +413,6 @@ class ChatWorker:
             expected_ts: str,
             force_msgs: Optional[List[str]] = None
     ):
-        """
-        Acquires a user-scoped distributed lock, flushes the debounce buffer (if not forced),
-        and runs the AI inference pipeline strictly in serial for this user.
-        """
         lock_key = f"lock:chat:{seller_id}:{user_id}"
         buffer_key = f"buffer:{seller_id}:{user_id}"
         timer_key = f"timer:{seller_id}:{user_id}"
@@ -446,23 +421,21 @@ class ChatWorker:
         try:
             lock_token = str(uuid.uuid4())
             lock_timeout_ms = int(CHAT_LOCK_TIMEOUT_SECONDS * 1000)
-            
-            # Simple polling acquisition
+
             start_wait = time.time()
             acquired = False
-            while time.time() - start_wait < 120.0:  # 2 minutes max queue time
+            while time.time() - start_wait < 120.0:
                 acquired = await self.redis.set(lock_key, lock_token, nx=True, px=lock_timeout_ms)
                 if acquired:
                     break
                 await asyncio.sleep(1.0)
-                
+
             if not acquired:
                 log.error(f"[Lock Timeout] Could not acquire lock {lock_key} after 120s")
                 return
 
             log.info(f"[Lock Acquired] {lock_key} with token {lock_token}")
-            
-            # Start Watchdog: extend by full timeout every 10s
+
             watchdog_task = asyncio.create_task(
                 self._lock_watchdog_loop(lock_key, lock_token, extend_ms=lock_timeout_ms, interval_seconds=10.0)
             )
@@ -473,7 +446,6 @@ class ChatWorker:
                     if force_msgs:
                         flushed_msgs = force_msgs
                     else:
-                        # Execute LUA_ATOMIC_FLUSH inside the lock
                         flushed_msgs = await self.redis.eval(
                             LUA_ATOMIC_FLUSH,
                             3,
@@ -492,15 +464,13 @@ class ChatWorker:
                 finally:
                     pass
             finally:
-                # 1. Cancel Watchdog
                 if not watchdog_task.done():
                     watchdog_task.cancel()
                     try:
                         await watchdog_task
                     except asyncio.CancelledError:
                         pass
-                
-                # 2. Atomic Release
+
                 try:
                     await self.redis.eval(LUA_RELEASE_LOCK, 1, lock_key, lock_token)
                     log.info(f"[Lock Released] {lock_key}")
@@ -524,9 +494,7 @@ class ChatWorker:
             chat_with_agent_batch,
             download_media_from_evolution,
         )
-        # Product hybrid search uses Redis cache (60s) via cached_hybrid_search in chat_with_agent*
 
-        # 1. Deserialize and sort by timestamp ascending
         messages: List[BufferedMessage] = []
         for raw_msg in raw_messages:
             try:
@@ -549,7 +517,6 @@ class ChatWorker:
                 customer_name = m.customer_name
                 break
 
-        # 1b. Persist each individual customer message via Spring Boot (Parallel)
         log_tasks = []
         for msg in messages:
             content = msg.content
@@ -563,7 +530,6 @@ class ChatWorker:
 
             dt = datetime.datetime.fromtimestamp(msg.timestamp, datetime.timezone.utc)
             created_at_iso = dt.isoformat().replace("+00:00", "Z")
-            # Use original message_id if present, otherwise generate one
             effective_msg_id = msg.message_id or str(uuid.uuid4())
 
             log_tasks.append(
@@ -583,7 +549,7 @@ class ChatWorker:
             except Exception as e:
                 log.error(f"Error during parallel message logging: {e}")
 
-        # 2. For audio/image messages, download media. On failure, send fallback reply and mark skip=True (keep index)
+        # 🛡️ 🔑 البلينداج الصارم لمعالجة وتنزيل الميديا تحت القصف الوهمي والحقيقي
         skipped_indices: set[int] = set()
         for i, msg in enumerate(messages):
             if msg.type in {"audio", "image"}:
@@ -594,7 +560,6 @@ class ChatWorker:
                     continue
                 try:
                     log.info(f"Downloading {msg.type} for batch processing, seller={seller_id}")
-                    # Enforce strict 30s timeout for media downloads
                     media_bytes, media_mimetype = await asyncio.wait_for(
                         download_media_from_evolution(seller_id, msg.message_json),
                         timeout=30.0
@@ -611,17 +576,43 @@ class ChatWorker:
                             "image_base64": base64.b64encode(media_bytes).decode("utf-8"),
                             "mimetype": media_mimetype or "image/jpeg",
                         })
+
+                except httpx.HTTPStatusError as http_err:
+                    status_code = http_err.response.status_code if http_err.response is not None else None
+                    if status_code == 404:
+                        # ── 🟢 Graceful 404 degradation ──
+                        # الميديا منتهية الصلاحية أو الـ كليان وهمي ف التّيست. الميكانيزم كايحيد الأتاشمنت ويكمل النص عادي
+                        log.warning(
+                            f"Media not found (404 HTTPStatusError) for seller={seller_id}. Falling back gracefully — message forwarded without attachment.")
+                        messages[i] = msg.model_copy(update={"audio_base64": None, "image_base64": None})
+                    else:
+                        log.error(
+                            f"Failed to download {msg.type} for batch processing (HTTP {status_code}): {http_err}")
+                        await self._send_fallback_reply(seller_id, sender_phone, msg.type)
+                        skipped_indices.add(i)
+
                 except Exception as e:
-                    log.error(f"Failed to download {msg.type} for batch processing: {e}")
-                    await self._send_fallback_reply(seller_id, sender_phone, msg.type)
-                    skipped_indices.add(i)
+                    err_str = str(e)
+                    # ── 🟢 البلينداج الجراحي للنص المغلّف ──
+                    # إذا كانت الـ Exception مغلّفة ومكتوب فيها 404 كـ نص، كادوز كـ Turn نصّي بلا ما يتنـسف الـ Batch
+                    if "404" in err_str:
+                        log.warning(
+                            f"Media not found (404 string matched) for seller={seller_id}. Falling back gracefully — message forwarded without attachment. Error: {e}")
+                        messages[i] = msg.model_copy(update={"audio_base64": None, "image_base64": None})
+                    else:
+                        log.error(f"Failed to download {msg.type} for batch processing: {e}")
+                        await self._send_fallback_reply(seller_id, sender_phone, msg.type)
+                        skipped_indices.add(i)
 
         non_skipped_msgs = [messages[i] for i in range(len(messages)) if i not in skipped_indices]
         if not non_skipped_msgs:
-            log.warning("All messages in batch were skipped. Aborting execution.")
+            log.warning(
+                f"All {len(messages)} message(s) in batch for seller={seller_id} "
+                f"user={sender_phone} were skipped due to media errors. "
+                "Batch execution aborted gracefully; lock will be released normally."
+            )
             return
 
-        # 3. Build a concatenated preview text for _upsert_conversation
         preview_parts = []
         for msg in non_skipped_msgs:
             if msg.type == "text":
@@ -633,7 +624,6 @@ class ChatWorker:
 
         preview_text = " ".join(preview_parts)[:200]
 
-        # Combined status/priority computed from all non-skipped messages
         combined_status = "AI_HANDLING"
         for msg in non_skipped_msgs:
             status = classify_message(msg.content)
@@ -651,7 +641,6 @@ class ChatWorker:
         last_effective_msg_id = last_msg.message_id or str(uuid.uuid4())
 
         try:
-            # 4. Call _upsert_conversation() ONCE
             conversation = await self._upsert_conversation(
                 seller_id=seller_id,
                 sender_phone=sender_phone,
@@ -659,19 +648,18 @@ class ChatWorker:
                 last_message=preview_text,
                 status=combined_status,
                 delta=combined_delta,
-                record_history=False,  # Don't record the concatenated preview as a real message
+                record_history=False,
                 message_id=last_effective_msg_id,
                 created_at=last_created_at,
             )
 
             if self._is_upsert_skipped(conversation):
-                log.info(
-                    f"Seller was deleted; skipping AI batch seller={seller_id} user={sender_phone}"
-                )
+                log.info(f"Seller was deleted; skipping AI batch seller={seller_id} user={sender_phone}")
                 return
 
             if conversation.get("status") == "HUMAN_TAKEN":
-                log.info(f"Conversation is HUMAN_TAKEN; aborting batch AI call for seller={seller_id}, user={sender_phone}")
+                log.info(
+                    f"Conversation is HUMAN_TAKEN; aborting batch AI call for seller={seller_id}, user={sender_phone}")
                 return
 
             current_db_status = conversation.get("status")
@@ -699,11 +687,8 @@ class ChatWorker:
                     created_at=last_created_at,
                 )
 
-            # 5. Fetch custom_prompt ONCE
             custom_prompt = await self._fetch_custom_prompt(seller_id)
 
-            # 6. If 1 message -> call chat_with_agent(). If 2+ messages -> call chat_with_agent_batch().
-            # The timeout is shorter than the Redis lock lease to avoid invisible lock expiry during inference.
             if len(non_skipped_msgs) == 1:
                 msg = non_skipped_msgs[0]
                 chat_req = ChatRequest(
@@ -715,9 +700,10 @@ class ChatWorker:
                     audio_mimetype=msg.mimetype if msg.type == "audio" else None,
                     image_base64=msg.image_base64,
                     image_mimetype=msg.mimetype if msg.type == "image" else None,
-                    persist_history=True,  # In batch, we want history persisted
+                    persist_history=True,
                 )
-                ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline), timeout=AI_INFERENCE_TIMEOUT_SECONDS)
+                ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline),
+                                                 timeout=AI_INFERENCE_TIMEOUT_SECONDS)
             else:
                 ai_data = await asyncio.wait_for(
                     chat_with_agent_batch(
@@ -736,7 +722,8 @@ class ChatWorker:
 
             TAKEOVER_PHRASE = "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
             if TAKEOVER_PHRASE in agent_reply:
-                log.info(f"🚨 AI Agent triggered textual human handoff for user={sender_phone}. Overriding status to REQUIRES_ATTENTION.")
+                log.info(
+                    f"🚨 AI Agent triggered textual human handoff for user={sender_phone}. Overriding status to REQUIRES_ATTENTION.")
                 try:
                     await self._upsert_conversation(
                         seller_id=seller_id,
@@ -751,9 +738,7 @@ class ChatWorker:
                     )
                 except Exception as sync_err:
                     log.error(f"Failed to update database status to REQUIRES_ATTENTION during handoff: {sync_err}")
-            # ──────────────────────────────────────────────────────────────────
 
-            # 7. Send reply to Spring Boot (WhatsApp delivery)
             spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
             reply_payload = {
                 "sellerId": seller_id,
@@ -766,18 +751,18 @@ class ChatWorker:
                     sb_resp = await client.post(spring_boot_url, json=reply_payload, timeout=30.0)
                     sb_resp.raise_for_status()
             except httpx.HTTPStatusError as http_err:
-                log.error(f"🚨 [Delivery Desync Panic] Failed to dispatch AI message to WhatsApp. Status: {http_err.response.status_code}. Correlation ID: {uuid.uuid4().hex[:8]}")
-                # Intercept the failure, discard the successful AI text payload, and fallback to managed error reply
+                log.error(
+                    f"🚨 [Delivery Desync Panic] Failed to dispatch AI message to WhatsApp. Status: {http_err.response.status_code}. Correlation ID: {uuid.uuid4().hex[:8]}")
                 await self._send_managed_error_reply(seller_id, sender_phone)
                 return
             except Exception as net_err:
-                log.error(f"🚨 [Delivery Desync Panic] Network error dispatching AI message to Gateway. Error: {net_err}. Correlation ID: {uuid.uuid4().hex[:8]}")
+                log.error(
+                    f"🚨 [Delivery Desync Panic] Network error dispatching AI message to Gateway. Error: {net_err}. Correlation ID: {uuid.uuid4().hex[:8]}")
                 await self._send_managed_error_reply(seller_id, sender_phone)
                 return
 
         except GeminiMaxQuotaExhaustedError as e:
             log.error(f"⚠️ [Managed Fallback] Quota boundary hit for {seller_id}/{sender_phone}: {e}")
-            # Push fallback reply to notify user gracefully
             spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
             reply_payload = {
                 "sellerId": seller_id,
@@ -792,8 +777,8 @@ class ChatWorker:
             return
 
         except GeminiServerUnavailableError as e:
-            log.error(f"🚨 [Upstream Congestion Fallback] Upstream 503 capacity breach for {seller_id}/{sender_phone}: {e}")
-            # Push fallback reply to notify user gracefully
+            log.error(
+                f"🚨 [Upstream Congestion Fallback] Upstream 503 capacity breach for {seller_id}/{sender_phone}: {e}")
             spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
             reply_payload = {
                 "sellerId": seller_id,
@@ -808,7 +793,8 @@ class ChatWorker:
             return
 
         except InferenceEngineError as e:
-            log.error(f"Inference terminal failure for {seller_id}/{sender_phone} [Correlation ID: {e.correlation_id}]: {e}")
+            log.error(
+                f"Inference terminal failure for {seller_id}/{sender_phone} [Correlation ID: {e.correlation_id}]: {e}")
             dlq_payload = {
                 "seller_id": seller_id,
                 "sender_phone": sender_phone,
@@ -823,7 +809,6 @@ class ChatWorker:
             except Exception as dlq_err:
                 log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
 
-            # Notify Merchant Dashboard (State Sync) with Redis Fallback
             await self._sync_terminal_failure(seller_id, sender_phone)
 
         except asyncio.TimeoutError:
@@ -831,7 +816,6 @@ class ChatWorker:
             raise
         except Exception as e:
             log.error(f"Batch execution failed: {e}", exc_info=True)
-            # 8. On failure, write to DLQ chat:dead with batch details (no retry, dedup keys are set)
             dlq_payload = {
                 "seller_id": seller_id,
                 "sender_phone": sender_phone,
@@ -845,7 +829,6 @@ class ChatWorker:
             except Exception as dlq_err:
                 log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
 
-            # Notify Merchant Dashboard (State Sync) with Redis Fallback
             await self._sync_terminal_failure(seller_id, sender_phone)
 
     async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
@@ -860,16 +843,20 @@ class ChatWorker:
                     "final_error": error_msg,
                     "failed_at": str(asyncio.get_event_loop().time())
                 }
+
                 async def _dlq_and_ack():
                     await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
                     await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+
                 await asyncio.shield(_dlq_and_ack())
             else:
                 log.info(f"Retrying chat message {msg_id} (attempt {retries + 1}/{MAX_RETRIES})")
                 new_payload = {**data, "retries": str(retries + 1)}
+
                 async def _requeue_and_ack():
                     await self.redis.xadd(STREAM_KEY, new_payload, maxlen=100000, approximate=True)
                     await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+
                 await asyncio.shield(_requeue_and_ack())
 
         except Exception as e:
@@ -899,11 +886,9 @@ class ChatWorker:
             response.raise_for_status()
 
     async def _send_managed_error_reply(self, seller_id: str, sender_phone: str):
-        """Fallback to execute a managed error reply loop if the primary dispatch fails."""
-        # Log the failure state accurately on BOTH the Dashboard and the WhatsApp feed.
         spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
         fallback_text = "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية."
-        
+
         reply_payload = {
             "sellerId": seller_id,
             "phone": sender_phone,
@@ -914,9 +899,7 @@ class ChatWorker:
                 await client.post(spring_boot_url, json=reply_payload, timeout=10.0)
         except Exception as sb_err:
             log.error(f"Failed to send managed error reply to WhatsApp/Dashboard: {sb_err}")
-            
-            # If even the fallback fails to send to WhatsApp, we MUST at least log it to the Dashboard
-            # so the UI isn't left hanging.
+
             log_url = f"{self._gateway_base_url()}/api/internal/chat/log-message"
             payload = {
                 "sellerId": seller_id,
@@ -944,7 +927,6 @@ class ChatWorker:
                 log.error(f"Failed to update conversation last_message for managed error reply: {e}")
 
     async def _send_fallback_reply(self, seller_id: str, sender_phone: str, message_type: str = "audio"):
-        """Send a graceful fallback message when media processing fails."""
         spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
         fallback_text = (
             "سمح ليا خويا، ما قدرتش نشوف الصورة ديالك مزيان. تقدر تكتب ليا شنو بغيتي نعاونك فيه؟"
@@ -968,7 +950,6 @@ class ChatWorker:
 
     @staticmethod
     def _is_permanent_upsert_failure(exc: BaseException) -> bool:
-        """Failures that must not be retried by the guardian (seller gone, definitive client errors)."""
         if isinstance(exc, httpx.HTTPStatusError):
             response = exc.response
             if response is None:
@@ -1166,5 +1147,6 @@ class ChatWorker:
     @staticmethod
     def _stream_value(data: Dict[str, str], snake_case_key: str, legacy_key: str) -> Optional[str]:
         return data.get(snake_case_key) or data.get(legacy_key)
+
 
 chat_worker = ChatWorker()

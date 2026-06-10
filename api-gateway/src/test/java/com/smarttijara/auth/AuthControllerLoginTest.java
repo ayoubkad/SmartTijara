@@ -38,7 +38,10 @@ class AuthControllerLoginTest {
 
     @MockBean
     private org.springframework.data.redis.core.StringRedisTemplate stringRedisTemplate;
-
+ 
+    @MockBean
+    private com.smarttijara.config.EvolutionApiProperties evolutionApiProperties;
+ 
     @MockBean
     private com.smarttijara.security.ApiProblemResponseWriter apiProblemResponseWriter;
 

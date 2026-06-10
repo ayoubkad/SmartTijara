@@ -1,0 +1,85 @@
+groups:
+  - name: smarttijara_alerts
+    rules:
+      # --- CRITICAL ALERTS ---
+      - alert: ServiceDown
+        expr: up{job=~"smarttijara_api_gateway|smarttijara_ai_service"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service down: {{ $labels.job }}"
+          description: "The service {{ $labels.job }} has been down for more than 1 minute."
+
+      - alert: DatabaseUnavailable
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database unavailable"
+          description: "Postgres database is unreachable by postgres-exporter."
+
+      - alert: RedisUnavailable
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis unavailable"
+          description: "Redis server is unreachable by redis-exporter."
+
+      - alert: HighGatewayErrorRate
+        expr: gateway:http_errors:ratio1m * 100 > 5
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High Gateway Error Rate"
+          description: "Gateway HTTP 5xx error rate has exceeded 5% (current: {{ printf \"%.2f\" $value }}%)."
+
+      - alert: HighAIErrorRate
+        expr: ai:http_errors:ratio1m * 100 > 5
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High AI Service Error Rate"
+          description: "AI Service HTTP 5xx error rate has exceeded 5% (current: {{ printf \"%.2f\" $value }}%)."
+
+      # --- WARNING ALERTS ---
+      - alert: HighGatewayLatency
+        expr: gateway:http_latency_p95:seconds > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Gateway Latency"
+          description: "Gateway p95 response latency is above 500ms (current: {{ printf \"%.2f\" $value }}s)."
+
+      - alert: HighAILatency
+        expr: ai:http_latency_p95:seconds > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High AI Service Latency"
+          description: "AI Service p95 response latency is above 500ms (current: {{ printf \"%.2f\" $value }}s)."
+
+      - alert: HighHostCPUUsage
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100) > 80
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Host CPU Usage"
+          description: "Host CPU utilization is above 80% (current: {{ printf \"%.2f\" $value }}%)."
+
+      - alert: HighHostMemoryUsage
+        expr: (node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes) / node_memory_MemTotal_bytes * 100 > 80
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Host Memory Usage"
+          description: "Host Memory utilization is above 80% (current: {{ printf \"%.2f\" $value }}%)."
