@@ -10,12 +10,14 @@ export function ChatHeader({
   conversation,
   onTakeover,
   onRelease,
+  onResolve,
   onEditCustomer,
   onDeleteCustomer,
 }: {
   conversation: ConversationSummary;
   onTakeover: () => void;
   onRelease: () => void;
+  onResolve: () => void;
   onEditCustomer?: () => void;
   onDeleteCustomer?: () => void;
 }) {
@@ -64,6 +66,15 @@ export function ChatHeader({
               title="Delete Customer"
             >
               <Trash2 className="h-4 w-4" />
+            </button>
+          )}
+          {conversation.status !== 'RESOLVED' && (
+            <button
+              onClick={onResolve}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-700 shadow-sm transition-colors hover:bg-emerald-100"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              Mark resolved
             </button>
           )}
           {conversation.status === 'HUMAN_TAKEN' ? (

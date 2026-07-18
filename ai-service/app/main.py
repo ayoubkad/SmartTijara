@@ -4,6 +4,7 @@ import json
 import hashlib
 import base64
 import logging
+import re
 import uuid
 import httpx
 import time
@@ -85,33 +86,186 @@ GEMINI_MODEL = "gemini-2.5-flash"
 GEMINI_DEFAULT_DEADLINE_SECONDS = float(os.getenv("GEMINI_DEFAULT_DEADLINE_SECONDS", "55"))
 GEMINI_SINGLE_CALL_TIMEOUT_SECONDS = float(os.getenv("GEMINI_SINGLE_CALL_TIMEOUT_SECONDS", "20"))
 DEFAULT_FALLBACK_REPLY = "سمح ليا بزاف، كاين شوية د الـضغط على الـطلبات فهاد الـدقيقة ومـا دازش الـرد ديالي. غير واحد شويا وعـاود هـضر معايا لله احفظك"
+UNCLEAR_MESSAGE_REPLY = "سمح ليا، ما فهمتش مزيان الرسالة ديالك. عاود كتب ليا شنو بغيتي بوضوح، مثلاً اسم المنتج ولا السؤال ديالك."
+AI_SERVICE_ROLE = os.getenv("AI_SERVICE_ROLE", "all").strip().lower()
+RUN_BACKGROUND_WORKERS = AI_SERVICE_ROLE in {"all", "worker", "workers", "background"}
+HTTP_MAX_CONNECTIONS = int(os.getenv("AI_HTTP_MAX_CONNECTIONS", "200"))
+HTTP_MAX_KEEPALIVE_CONNECTIONS = int(os.getenv("AI_HTTP_MAX_KEEPALIVE_CONNECTIONS", "50"))
+AI_PROVIDER_CONCURRENCY = int(os.getenv("AI_PROVIDER_CONCURRENCY", "8"))
+AI_PROVIDER_LIMIT_MODE = os.getenv("AI_PROVIDER_LIMIT_MODE", "redis").strip().lower()
+AI_PROVIDER_SLOT_TTL_SECONDS = float(os.getenv("AI_PROVIDER_SLOT_TTL_SECONDS", "90.0"))
+AI_PROVIDER_WAIT_POLL_SECONDS = float(os.getenv("AI_PROVIDER_WAIT_POLL_SECONDS", "0.05"))
+
+_shared_http_client: Optional[httpx.AsyncClient] = None
+_ai_provider_semaphore = asyncio.Semaphore(AI_PROVIDER_CONCURRENCY)
+
+AI_PROVIDER_ACQUIRE_LUA = """
+local key = KEYS[1]
+local token = ARGV[1]
+local now_ms = tonumber(ARGV[2])
+local ttl_ms = tonumber(ARGV[3])
+local limit = tonumber(ARGV[4])
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now_ms)
+if redis.call('ZCARD', key) < limit then
+  redis.call('ZADD', key, now_ms + ttl_ms, token)
+  redis.call('PEXPIRE', key, ttl_ms)
+  return 1
+end
+return 0
+"""
+
+
+def _build_http_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        limits=httpx.Limits(
+            max_connections=HTTP_MAX_CONNECTIONS,
+            max_keepalive_connections=HTTP_MAX_KEEPALIVE_CONNECTIONS,
+        )
+    )
+
+
+def _http_client_or_none() -> Optional[httpx.AsyncClient]:
+    return _shared_http_client
+
+
+async def http_post(url: str, **kwargs) -> httpx.Response:
+    client = _http_client_or_none()
+    if client is not None:
+        return await client.post(url, **kwargs)
+    async with httpx.AsyncClient() as scoped_client:
+        return await scoped_client.post(url, **kwargs)
+
+
+async def http_get(url: str, **kwargs) -> httpx.Response:
+    client = _http_client_or_none()
+    if client is not None:
+        return await client.get(url, **kwargs)
+    async with httpx.AsyncClient() as scoped_client:
+        return await scoped_client.get(url, **kwargs)
+
+
+async def http_put(url: str, **kwargs) -> httpx.Response:
+    client = _http_client_or_none()
+    if client is not None:
+        return await client.put(url, **kwargs)
+    async with httpx.AsyncClient() as scoped_client:
+        return await scoped_client.put(url, **kwargs)
+
+
+async def _acquire_distributed_provider_slot(provider: str, deadline: float) -> tuple[str, str]:
+    key = f"smarttijara:ai_provider_slots:{provider}"
+    token = uuid.uuid4().hex
+    ttl_ms = max(1000, int(AI_PROVIDER_SLOT_TTL_SECONDS * 1000))
+
+    while True:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            raise asyncio.TimeoutError()
+
+        now_ms = int(time.time() * 1000)
+        acquired = await dashboard_redis.eval(
+            AI_PROVIDER_ACQUIRE_LUA,
+            1,
+            key,
+            token,
+            now_ms,
+            ttl_ms,
+            max(1, AI_PROVIDER_CONCURRENCY),
+        )
+        if int(acquired) == 1:
+            return key, token
+
+        await asyncio.sleep(min(max(0.01, AI_PROVIDER_WAIT_POLL_SECONDS), remaining))
+
+
+@asynccontextmanager
+async def ai_provider_slot(provider: str, deadline: Optional[float]):
+    if deadline is None:
+        deadline = time.time() + GEMINI_DEFAULT_DEADLINE_SECONDS
+
+    wait_start = time.time()
+    local_acquired = False
+    distributed_slot: Optional[tuple[str, str]] = None
+
+    try:
+        if AI_PROVIDER_LIMIT_MODE in {"redis", "distributed"}:
+            try:
+                distributed_slot = await _acquire_distributed_provider_slot(provider, deadline)
+            except asyncio.TimeoutError:
+                raise
+            except Exception as error:
+                log.debug(
+                    "Redis provider limiter unavailable for provider=%s, falling back to local limiter: %s",
+                    provider,
+                    sanitize_log_value(error),
+                )
+
+        if distributed_slot is None:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError()
+            await asyncio.wait_for(
+                _ai_provider_semaphore.acquire(),
+                timeout=remaining,
+            )
+            local_acquired = True
+
+        AI_INFERENCE_CONCURRENCY_WAIT.labels(provider=provider).observe(time.time() - wait_start)
+        AI_INFERENCE_IN_FLIGHT.labels(provider=provider).inc()
+        yield
+    finally:
+        if local_acquired:
+            _ai_provider_semaphore.release()
+        if distributed_slot is not None:
+            key, token = distributed_slot
+            try:
+                await dashboard_redis.zrem(key, token)
+            except Exception as error:
+                log.debug(
+                    "Failed to release Redis provider slot provider=%s token=%s: %s",
+                    provider,
+                    token,
+                    sanitize_log_value(error),
+                )
+        if local_acquired or distributed_slot is not None:
+            AI_INFERENCE_IN_FLIGHT.labels(provider=provider).dec()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _shared_http_client
     log.info("Starting AI Service with Advanced RAG Orchestration...")
+    log.info("AI service role=%s background_workers=%s", AI_SERVICE_ROLE, RUN_BACKGROUND_WORKERS)
+    _shared_http_client = _build_http_client()
     lf_client = init_langfuse()
     # Initialize DB connection pool
     await postgres_db.ensure_pool()
 
-    # ⚡ Start Redis Stream Ingestion Worker
-    await ingestion_worker.setup()
-    await ingestion_worker.start()
+    if RUN_BACKGROUND_WORKERS:
+        # ⚡ Start Redis Stream Ingestion Worker
+        await ingestion_worker.setup()
+        await ingestion_worker.start()
 
-    # ⚡ Start Redis Stream Chat Worker
-    await chat_worker.setup()
-    await chat_worker.start()
+        # ⚡ Start Redis Stream Chat Worker
+        await chat_worker.setup()
+        await chat_worker.start()
+    else:
+        log.info("Background workers disabled for this process.")
 
     yield
     log.info("Shutting down AI Service...")
 
-    # ⚡ Stop Worker
-    await ingestion_worker.stop()
-    await chat_worker.stop()
+    if RUN_BACKGROUND_WORKERS:
+        # ⚡ Stop Worker
+        await ingestion_worker.stop()
+        await chat_worker.stop()
 
     # Close DB connection pool
     await postgres_db.close()
     await redis_store.close()
     await dashboard_redis.close()
+    if _shared_http_client is not None:
+        await _shared_http_client.aclose()
+        _shared_http_client = None
     shutdown_langfuse()
 
 app = FastAPI(title="SmartTijara Advanced AI Service", version="2.2.0", lifespan=lifespan)
@@ -125,7 +279,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from app.metrics import AI_INFERENCE_DURATION
+from app.metrics import (
+    AI_INFERENCE_CONCURRENCY_WAIT,
+    AI_INFERENCE_DURATION,
+    AI_INFERENCE_IN_FLIGHT,
+)
 from prometheus_fastapi_instrumentator import Instrumentator
 
 Instrumentator().instrument(app).expose(app, endpoint="/metrics")
@@ -1064,9 +1222,8 @@ async def alert_human_intervention(
     }
 
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(api_url, json=payload, timeout=30.0)
-            resp.raise_for_status()
+        resp = await http_post(api_url, json=payload, timeout=30.0)
+        resp.raise_for_status()
         body = _parse_escalation_response(resp)
         outcome = body.get("outcome", "APPLIED")
         if outcome == "IGNORED":
@@ -1265,11 +1422,14 @@ async def call_backup_llm(contents, config, deadline=None):
                 body["tools"] = openai_tools
                 body["tool_choice"] = "auto"
 
-    async with httpx.AsyncClient() as client:
-        timeout = 10.0
+    timeout = 10.0
+    if deadline:
+        timeout = max(1.0, deadline - time.time())
+
+    async with ai_provider_slot("backup", deadline or (time.time() + timeout)):
         if deadline:
             timeout = max(1.0, deadline - time.time())
-        resp = await client.post(url, json=body, headers=headers, timeout=timeout)
+        resp = await http_post(url, json=body, headers=headers, timeout=timeout)
         resp.raise_for_status()
         resp_data = resp.json()
 
@@ -1405,15 +1565,20 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 else:
                     attempt_gen = None
 
-                with AI_INFERENCE_DURATION.time():
-                    result = await asyncio.wait_for(
-                        gemini_client.aio.models.generate_content(
-                            model=GEMINI_MODEL,
-                            contents=contents,
-                            config=config,
-                        ),
-                        timeout=call_timeout,
-                    )
+                async with ai_provider_slot("gemini", deadline):
+                    remaining_after_wait = deadline - time.time()
+                    if remaining_after_wait <= 0:
+                        raise GeminiMaxQuotaExhaustedError("Deadline reached while waiting for an AI provider slot.")
+                    call_timeout = min(GEMINI_SINGLE_CALL_TIMEOUT_SECONDS, remaining_after_wait)
+                    with AI_INFERENCE_DURATION.time():
+                        result = await asyncio.wait_for(
+                            gemini_client.aio.models.generate_content(
+                                model=GEMINI_MODEL,
+                                contents=contents,
+                                config=config,
+                            ),
+                            timeout=call_timeout,
+                        )
                 if attempt_gen:
                     # Avoid sending full content by default; masking function will redact if enabled.
                     update_langfuse_observation(attempt_gen, output=gemini_response_output_summary(result))
@@ -1641,12 +1806,11 @@ async def download_media_from_evolution(seller_id: str, message_json: str) -> tu
     media_url = f"{gateway_url}/api/internal/chat/get-media"
     payload = {"sellerId": seller_id, "messageJson": message_json}
 
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(media_url, json=payload, timeout=20.0)
-        resp.raise_for_status()
-        data = resp.json()
-        raw_bytes = base64.b64decode(data["base64"])
-        mimetype = data.get("mimetype") or "application/octet-stream"
+    resp = await http_post(media_url, json=payload, timeout=20.0)
+    resp.raise_for_status()
+    data = resp.json()
+    raw_bytes = base64.b64decode(data["base64"])
+    mimetype = data.get("mimetype") or "application/octet-stream"
     return raw_bytes, mimetype
 
 
@@ -1674,6 +1838,16 @@ PRODUCT_KEYWORDS = [
     "tsawer", "photo", "photos", "taille", "size", "couleur", "color"
 ]
 
+LATIN_TOKEN_RE = re.compile(r"[a-zA-Z]+")
+ARABIC_LETTER_RE = re.compile(r"[\u0600-\u06ff]")
+ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+LATIN_VOWELS = set("aeiouy")
+CLEAR_SOCIAL_KEYWORDS = [
+    "سلام", "salam", "slm", "hello", "bonjour", "bonsoir", "hi",
+    "شكرا", "شكراً", "merci", "thanks", "ok", "okay", "واخا",
+    "اه", "إيه", "نعم", "لا", "لا لا",
+]
+
 # Handoff: do not force product search when the customer asks for a human / owner.
 ESCALATION_MARKERS = [
     "مول", "صاحب", "المحل", "محال", "محل", "مو محل", "نهضر", "نهدر",
@@ -1693,6 +1867,52 @@ def has_product_intent(message: str) -> bool:
         return False
     msg_lower = message.lower()
     return any(keyword in msg_lower for keyword in PRODUCT_KEYWORDS)
+
+
+def _longest_latin_consonant_run(token: str) -> int:
+    longest = 0
+    current = 0
+    for char in token.lower():
+        if "a" <= char <= "z" and char not in LATIN_VOWELS:
+            current += 1
+            longest = max(longest, current)
+        else:
+            current = 0
+    return longest
+
+
+def is_low_signal_text_message(message: str) -> bool:
+    text = (message or "").strip()
+    if not text:
+        return True
+
+    lower = text.lower()
+    if detects_escalation_request(lower) or has_product_intent(lower):
+        return False
+    if any(keyword in lower for keyword in CLEAR_SOCIAL_KEYWORDS):
+        return False
+    if ARABIC_LETTER_RE.search(text):
+        return False
+
+    compact = ALNUM_RE.sub("", lower)
+    if not compact:
+        return True
+    if any(char.isdigit() for char in compact):
+        return False
+
+    tokens = LATIN_TOKEN_RE.findall(lower)
+    if len(tokens) == 1:
+        token = tokens[0]
+        if len(token) >= 6:
+            vowel_ratio = sum(1 for char in token if char in LATIN_VOWELS) / len(token)
+            consonant_run = _longest_latin_consonant_run(token)
+            if vowel_ratio < 0.15 or consonant_run >= 6:
+                return True
+
+    if tokens and all(len(token) <= 2 for token in tokens) and len("".join(tokens)) >= 6:
+        return True
+
+    return False
 
 
 def hybrid_search_cache_key(seller_id: str, search_query: str) -> str:
@@ -1786,6 +2006,21 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     session_key = get_secure_session_key(req.seller_id, req.user_id)
     log.info("Chat request for seller=%s, user=%s",
              sanitize_log_value(req.seller_id), sanitize_log_value(req.user_id))
+
+    if (
+        not req.image_base64
+        and not req.audio_base64
+        and is_low_signal_text_message(req.message)
+    ):
+        log.info(
+            "Low-signal text message detected seller=%s user=%s; returning clarification without LLM call.",
+            sanitize_log_value(req.seller_id),
+            sanitize_log_value(req.user_id),
+        )
+        return {
+            "agent_reply": UNCLEAR_MESSAGE_REPLY,
+            "session_key": session_key,
+        }
 
     langfuse = get_langfuse()
     root_cm = None
@@ -1992,9 +2227,8 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 }
 
                 try:
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.post(api_url, json=payload, timeout=10.0)
-                        resp.raise_for_status()
+                    resp = await http_post(api_url, json=payload, timeout=10.0)
+                    resp.raise_for_status()
                     db_text = "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
                 except Exception as e:
                     log.error("Failed to submit order: %s", sanitize_log_value(e))
@@ -2109,6 +2343,25 @@ async def chat_with_agent_batch(
     session_key = get_secure_session_key(seller_id, user_id)
     log.info("Chat batch request for seller=%s, user=%s, size=%d",
              sanitize_log_value(seller_id), sanitize_log_value(user_id), len(messages))
+
+    has_media_message = any(msg.type in {"audio", "image"} for msg in messages)
+    combined_text_messages = " ".join(
+        (msg.content or "") for msg in messages if msg.type == "text"
+    ).strip()
+    if (
+        not has_media_message
+        and combined_text_messages
+        and is_low_signal_text_message(combined_text_messages)
+    ):
+        log.info(
+            "Low-signal batch text detected seller=%s user=%s; returning clarification without LLM call.",
+            sanitize_log_value(seller_id),
+            sanitize_log_value(user_id),
+        )
+        return {
+            "agent_reply": UNCLEAR_MESSAGE_REPLY,
+            "session_key": session_key,
+        }
 
     langfuse = get_langfuse()
     root_cm = await _langfuse_span_for_batch(
@@ -2299,9 +2552,8 @@ async def chat_with_agent_batch(
                 }
 
                 try:
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.post(api_url, json=payload, timeout=10.0)
-                        resp.raise_for_status()
+                    resp = await http_post(api_url, json=payload, timeout=10.0)
+                    resp.raise_for_status()
                     db_text = "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
                 except Exception as e:
                     log.error("Failed to submit order: %s", sanitize_log_value(e))
@@ -2571,17 +2823,30 @@ async def refresh_whatsapp_instance(merchant_id: str):
         )
 
         try:
-            async with httpx.AsyncClient() as client:
+            shared_client = _http_client_or_none()
+            if shared_client is not None:
                 if connect_first:
-                    await evolution_instance_connect(client, connect_url, headers)
+                    await evolution_instance_connect(shared_client, connect_url, headers)
                     evolution_action = "connect"
                 else:
                     evolution_action = await evolution_instance_restart(
-                        client,
+                        shared_client,
                         restart_url,
                         connect_url,
                         headers,
                     )
+            else:
+                async with httpx.AsyncClient() as client:
+                    if connect_first:
+                        await evolution_instance_connect(client, connect_url, headers)
+                        evolution_action = "connect"
+                    else:
+                        evolution_action = await evolution_instance_restart(
+                            client,
+                            restart_url,
+                            connect_url,
+                            headers,
+                        )
             evolution_success = True
         except httpx.TimeoutException as error:
             log.error(
@@ -2657,4 +2922,44 @@ async def refresh_whatsapp_instance(merchant_id: str):
 # ─────────────────────────────────────────────
 @app.get("/health")
 async def health():
-    return {"status": "ready", "model": GEMINI_MODEL}
+    return {
+        "status": "ready",
+        "model": GEMINI_MODEL,
+        "role": AI_SERVICE_ROLE,
+        "background_workers": RUN_BACKGROUND_WORKERS,
+    }
+
+
+@app.get("/ready")
+async def ready():
+    checks: dict[str, str] = {}
+
+    try:
+        await asyncio.wait_for(dashboard_redis.ping(), timeout=2.0)
+        checks["redis"] = "ok"
+    except Exception as error:
+        checks["redis"] = f"error:{type(error).__name__}"
+
+    try:
+        await asyncio.wait_for(postgres_db.ensure_pool(), timeout=3.0)
+        if postgres_db.pool is None:
+            raise RuntimeError("pool unavailable")
+        async with postgres_db.pool.acquire() as conn:
+            await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=2.0)
+        checks["postgres"] = "ok"
+    except Exception as error:
+        checks["postgres"] = f"error:{type(error).__name__}"
+
+    if RUN_BACKGROUND_WORKERS:
+        checks["ingestion_worker"] = "ok" if ingestion_worker._running else "stopped"
+        checks["chat_worker"] = "ok" if chat_worker._running else "stopped"
+
+    is_ready = all(value == "ok" for value in checks.values())
+    payload = {
+        "status": "ready" if is_ready else "not_ready",
+        "role": AI_SERVICE_ROLE,
+        "checks": checks,
+    }
+    if not is_ready:
+        return JSONResponse(status_code=503, content=payload)
+    return payload

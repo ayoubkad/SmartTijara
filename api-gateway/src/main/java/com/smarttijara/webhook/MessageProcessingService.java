@@ -278,6 +278,19 @@ public class MessageProcessingService {
                         redisTemplate.opsForStream().add("chat:events", streamData);
                         invalidateDashboardOverviewCache(sellerId);
 
+                        try {
+                            conversationService.reopenIfResolved(
+                                    sellerId,
+                                    senderPhone,
+                                    conversationStatus,
+                                    messageTextForClassification,
+                                    messageId
+                            );
+                        } catch (Exception exception) {
+                            log.error("Failed to reopen conversation if resolved sellerId={} phone={} error={}",
+                                    sellerId, senderPhone, logSafe(exception.getMessage()));
+                        }
+
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
                         redisTemplate.delete(processingKey);

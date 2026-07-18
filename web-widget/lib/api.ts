@@ -55,25 +55,32 @@ async function ensureCsrfCookie(): Promise<void> {
   await csrfWarmupPromise;
 }
 
+// FIX[5]: guard SSR pour tous les accès localStorage
+const isBrowserEnv = typeof window !== 'undefined';
+
 export const authStorage = {
   getToken: (): string | null =>
-      typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null,
+      isBrowserEnv ? localStorage.getItem(TOKEN_KEY) : null,
 
   getSellerId: (): string | null =>
-      typeof window !== 'undefined' ? localStorage.getItem(SELLER_ID_KEY) : null,
+      isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null,
 
   setSession: (token: string, sellerId: string, name?: string): void => {
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(SELLER_ID_KEY, sellerId);
-    if (name) {
-      localStorage.setItem(SELLER_NAME_KEY, name);
+    if (isBrowserEnv) {
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(SELLER_ID_KEY, sellerId);
+      if (name) {
+        localStorage.setItem(SELLER_NAME_KEY, name);
+      }
     }
   },
 
   clearSession: (): void => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(SELLER_ID_KEY);
-    localStorage.removeItem(SELLER_NAME_KEY);
+    if (isBrowserEnv) {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(SELLER_ID_KEY);
+      localStorage.removeItem(SELLER_NAME_KEY);
+    }
   },
 };
 
@@ -260,6 +267,20 @@ const api = axios.create({
   },
 });
 
+// FIX[8]: instance longue durée pour QR polling + CSV upload
+export const longRunningApi = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 90_000,
+  withCredentials: true,
+  xsrfCookieName: XSRF_COOKIE_NAME,
+  xsrfHeaderName: XSRF_HEADER_NAME,
+  headers: {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-cache',
+    'Pragma': 'no-cache',
+  },
+});
+
 export function extractErrorMessage(err: unknown, fallback = 'Something went wrong'): string {
   if (axios.isAxiosError(err)) {
     const data = err.response?.data as ProblemDetail | undefined;
@@ -273,23 +294,25 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
 
 // ─── Request Interceptor ─────────────────────────────────────────────────────
 
-api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
-  if (isUnsafeMethod(config.method)) {
-    await ensureCsrfCookie();
-    const csrfToken = readCookie(XSRF_COOKIE_NAME);
-    if (csrfToken && !config.headers[XSRF_HEADER_NAME]) {
-      config.headers[XSRF_HEADER_NAME] = csrfToken;
+[api, longRunningApi].forEach(instance => {
+  instance.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
+    if (isUnsafeMethod(config.method)) {
+      await ensureCsrfCookie();
+      const csrfToken = readCookie(XSRF_COOKIE_NAME);
+      if (csrfToken && !config.headers[XSRF_HEADER_NAME]) {
+        config.headers[XSRF_HEADER_NAME] = csrfToken;
+      }
     }
-  }
 
-  if (!config.headers.Authorization) {
-    const token = authStorage.getToken();
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+    if (!config.headers.Authorization) {
+      const token = authStorage.getToken();
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+      }
     }
-  }
-  return config;
-  // No error handler here; Axios naturally propagates the error.
+    return config;
+    // No error handler here; Axios naturally propagates the error.
+  });
 });
 
 // ─── Response Interceptor ────────────────────────────────────────────────────
@@ -311,26 +334,34 @@ function redirectToOnboarding(reason: string = ONBOARDING_REASON_REQUIRED): void
   window.location.replace(buildOnboardingRedirectUrl(reason));
 }
 
-api.interceptors.response.use(
-    (response: AxiosResponse) => response,
-    (error: AxiosError<ProblemDetail | OnboardingRequiredError>) => {
-      if (error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
-        redirectToOnboarding(ONBOARDING_REASON_REQUIRED);
-        return Promise.reject(error);
-      }
+// FIX[5]: Setup function pour l'intercepteur 401
+export function setupAxiosInterceptors() {
+  if ((api as any).__interceptorsRegistered) return;
+  (api as any).__interceptorsRegistered = true;
 
-      if (error.response?.status === 401) {
-        const requestUrl = error.config?.url;
-        if (!isCredentialAuthRequest(requestUrl)) {
-          authStorage.clearSession();
-          if (typeof window !== 'undefined') {
-            window.location.href = '/auth/login';
+  [api, longRunningApi].forEach(instance => {
+    instance.interceptors.response.use(
+        (response: AxiosResponse) => response,
+        (error: AxiosError<ProblemDetail | OnboardingRequiredError>) => {
+          if (error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
+            redirectToOnboarding(ONBOARDING_REASON_REQUIRED);
+            return Promise.reject(error);
           }
+
+          if (error.response?.status === 401) {
+            const requestUrl = error.config?.url;
+            if (!isCredentialAuthRequest(requestUrl)) {
+              authStorage.clearSession();
+              if (typeof window !== 'undefined') {
+                window.location.href = '/auth/login';
+              }
+            }
+          }
+          return Promise.reject(error);
         }
-      }
-      return Promise.reject(error);
-    }
-);
+    );
+  });
+}
 
 // ─── Conversations ──────────────────────────────────────────────────────────
 
@@ -384,6 +415,11 @@ export async function takeoverConversation(conversationId: string): Promise<Conv
 
 export async function releaseConversation(conversationId: string): Promise<ConversationSummary> {
   const response = await api.post<ConversationSummary>(`/api/conversations/${conversationId}/release`);
+  return response.data;
+}
+
+export async function resolveConversation(conversationId: string): Promise<ConversationSummary> {
+  const response = await api.post<ConversationSummary>(`/api/conversations/${conversationId}/resolve`);
   return response.data;
 }
 

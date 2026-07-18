@@ -1,6 +1,6 @@
 import time
 import asyncio
-from prometheus_client import Histogram
+from prometheus_client import Histogram, Counter, Gauge
 
 # Histogram for tracking AI inference call durations to Gemini
 AI_INFERENCE_DURATION = Histogram(
@@ -17,9 +17,46 @@ REDIS_LATENCY = Histogram(
     buckets=(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 2.0)
 )
 
+# Counter for tracking Redis connection/timeout errors
+REDIS_ERRORS = Counter(
+    "smarttijara_redis_errors_total",
+    "Total count of Redis connection or timeout errors",
+    labelnames=["command", "error_type"]
+)
+
+AI_INFERENCE_IN_FLIGHT = Gauge(
+    "smarttijara_ai_inference_in_flight",
+    "AI inference calls currently holding a provider concurrency slot",
+    labelnames=["provider"]
+)
+
+AI_INFERENCE_CONCURRENCY_WAIT = Histogram(
+    "smarttijara_ai_inference_concurrency_wait_seconds",
+    "Time spent waiting for an AI provider concurrency slot",
+    labelnames=["provider"],
+    buckets=(0.001, 0.01, 0.05, 0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
+)
+
+CHAT_DEBOUNCE_TASKS = Gauge(
+    "smarttijara_chat_debounce_tasks",
+    "Number of active chat debounce tasks"
+)
+
+REDIS_STREAM_PENDING = Gauge(
+    "smarttijara_redis_stream_pending",
+    "Redis Stream pending message count by stream and consumer group",
+    labelnames=["stream", "group"]
+)
+
+REDIS_STREAM_LAG = Gauge(
+    "smarttijara_redis_stream_lag",
+    "Redis Stream lag by stream and consumer group",
+    labelnames=["stream", "group"]
+)
+
 class InstrumentedPipeline:
     """
-    Transparent proxy wrapping aioredis pipelines to measure batch execute latency.
+    Transparent proxy wrapping aioredis pipelines to measure batch execute latency and errors.
     """
     def __init__(self, pipe):
         self._pipe = pipe
@@ -31,6 +68,10 @@ class InstrumentedPipeline:
                 start = time.time()
                 try:
                     return await attr(*args, **kwargs)
+                except Exception as e:
+                    error_type = type(e).__name__
+                    REDIS_ERRORS.labels(command="pipeline_execute", error_type=error_type).inc()
+                    raise
                 finally:
                     REDIS_LATENCY.labels(command="pipeline_execute").observe(time.time() - start)
             return wrapper
@@ -45,7 +86,7 @@ class InstrumentedPipeline:
 
 class InstrumentedRedis:
     """
-    Transparent O(1) proxy wrapping the aioredis client to automatically measure call durations.
+    Transparent O(1) proxy wrapping the aioredis client to automatically measure call durations and errors.
     """
     def __init__(self, client):
         self._client = client
@@ -58,6 +99,10 @@ class InstrumentedRedis:
                     start = time.time()
                     try:
                         return await attr(*args, **kwargs)
+                    except Exception as e:
+                        error_type = type(e).__name__
+                        REDIS_ERRORS.labels(command=name, error_type=error_type).inc()
+                        raise
                     finally:
                         REDIS_LATENCY.labels(command=name).observe(time.time() - start)
                 return wrapper

@@ -1,4 +1,8 @@
 import os
+# Avoid CPU thrashing on multi-worker systems
+os.environ["OMP_NUM_THREADS"] = os.getenv("OMP_NUM_THREADS", "1")
+os.environ["MKL_NUM_THREADS"] = os.getenv("MKL_NUM_THREADS", "1")
+
 import json
 import hashlib
 import logging
@@ -18,6 +22,9 @@ log = logging.getLogger(__name__)
 
 EMBEDDING_MODEL_VERSION = "e5-base-v1"
 EMBEDDING_DIMENSIONS = 768
+REDIS_SOCKET_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_TIMEOUT_SECONDS", "10.0"))
+REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS", "5.0"))
+REDIS_RETRY_ON_TIMEOUT = os.getenv("REDIS_RETRY_ON_TIMEOUT", "false").lower() == "true"
 
 
 def sanitize_log_value(value: Any) -> str:
@@ -27,7 +34,7 @@ def sanitize_log_value(value: Any) -> str:
 # 1. EXECUTORS & EMBEDDING MODEL
 # ─────────────────────────────────────────────
 _embedding_executor = ThreadPoolExecutor(
-    max_workers=int(os.getenv("EMBED_WORKERS", "16")),
+    max_workers=int(os.getenv("EMBED_WORKERS", "4")),
     thread_name_prefix="embed",
 )
 
@@ -88,7 +95,10 @@ class RedisStore:
         from app.metrics import InstrumentedRedis
         raw_client = aioredis.from_url(
             os.getenv("REDIS_URL", "redis://localhost:6379"),
-            decode_responses=True
+            decode_responses=True,
+            socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
+            retry_on_timeout=REDIS_RETRY_ON_TIMEOUT
         )
         self.client = InstrumentedRedis(raw_client)
 

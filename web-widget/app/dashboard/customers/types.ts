@@ -11,6 +11,7 @@ export const TABS: Array<{
   { value: 'HOT_LEAD', label: 'Hot Leads', badgeClass: 'bg-amber-500', countKey: 'hotLead' },
   { value: 'AI_HANDLING', label: 'AI Handling', badgeClass: 'bg-violet-500', countKey: 'aiHandling' },
   { value: 'HUMAN_TAKEN', label: 'Human Taken', badgeClass: 'bg-blue-500', countKey: 'humanTaken' },
+  { value: 'RESOLVED', label: 'Resolved', badgeClass: 'bg-emerald-500', countKey: 'resolved' },
 ];
 
 export const STATUS_META: Record<ConversationStatus, { label: string; className: string; dotClass: string }> = {

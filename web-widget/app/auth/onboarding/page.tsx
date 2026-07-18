@@ -121,8 +121,7 @@ function reducer(state: State, action: Action): State {
   }
 }
 
-// ─────────────────────────────────────────────
-// Component
+// ─── Component ─────────────────────────────────────────────
 // ─────────────────────────────────────────────
 
 function OnboardingPageContent() {

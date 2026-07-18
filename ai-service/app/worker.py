@@ -2,8 +2,11 @@ import asyncio
 import json
 import logging
 import os
+import socket
+import time
 import traceback
 import random
+import uuid
 from typing import List, Dict, Any, Tuple, Optional
 
 import redis.asyncio as aioredis
@@ -14,6 +17,7 @@ from app.langfuse_tracing import (
     get_langfuse,
     start_langfuse_observation,
 )
+from app.metrics import REDIS_STREAM_LAG, REDIS_STREAM_PENDING
 
 log = logging.getLogger(__name__)
 
@@ -21,20 +25,37 @@ log = logging.getLogger(__name__)
 STREAM_KEY = os.getenv("INGESTION_STREAM_KEY", "ingestion:events")
 DEAD_LETTER_KEY = os.getenv("INGESTION_DEAD_KEY", "ingestion:dead")
 GROUP_NAME = os.getenv("INGESTION_GROUP", "ingestion-group")
-CONSUMER_NAME = os.getenv("INGESTION_CONSUMER", f"fastapi-worker-{os.getpid()}")
+
+
+def _default_consumer_name(prefix: str) -> str:
+    host = socket.gethostname().replace(":", "-").replace("/", "-")
+    return f"{prefix}-{host}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+CONSUMER_NAME = os.getenv("INGESTION_CONSUMER") or _default_consumer_name("fastapi-ingestion-worker")
 BATCH_SIZE = int(os.getenv("INGESTION_BATCH_SIZE", "100"))
 MAX_RETRIES = 3
+REDIS_SOCKET_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_TIMEOUT_SECONDS", "10.0"))
+REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS", "5.0"))
+REDIS_RETRY_ON_TIMEOUT = os.getenv("REDIS_RETRY_ON_TIMEOUT", "false").lower() == "true"
+STREAM_METRICS_INTERVAL_SECONDS = float(os.getenv("STREAM_METRICS_INTERVAL_SECONDS", "30.0"))
 
 
 class IngestionWorker:
     def __init__(self):
-        self.redis = aioredis.from_url(
+        from app.metrics import InstrumentedRedis
+        raw_client = aioredis.from_url(
             os.getenv("REDIS_URL", "redis://localhost:6379"),
-            decode_responses=True
+            decode_responses=True,
+            socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
+            retry_on_timeout=REDIS_RETRY_ON_TIMEOUT
         )
+        self.redis = InstrumentedRedis(raw_client)
         self._running = False
         self._task = None
         self.consecutive_batch_failures = 0
+        self._last_stream_metrics_at = 0.0
 
     async def setup(self):
         """Ensures the consumer group exists."""
@@ -80,6 +101,8 @@ class IngestionWorker:
                     for _stream, messages in pending:
                         await self._process_batch(messages)
 
+                await self._record_stream_metrics()
+
                 # 2. Then, read NEW messages
                 response = await self.redis.xreadgroup(
                     GROUP_NAME, CONSUMER_NAME, {STREAM_KEY: ">"},
@@ -96,6 +119,29 @@ class IngestionWorker:
                 log.error(f"Error in ingestion worker loop: {e}")
                 self.consecutive_batch_failures += 1
                 await asyncio.sleep(5)  # Backoff on error
+
+    async def _record_stream_metrics(self):
+        now = time.time()
+        if now - self._last_stream_metrics_at < STREAM_METRICS_INTERVAL_SECONDS:
+            return
+        self._last_stream_metrics_at = now
+        try:
+            groups = await self.redis.xinfo_groups(STREAM_KEY)
+        except Exception as exc:
+            log.debug("Unable to record ingestion stream metrics: %s", exc)
+            return
+
+        for group in groups:
+            name = group.get("name")
+            if isinstance(name, bytes):
+                name = name.decode("utf-8", errors="replace")
+            if name != GROUP_NAME:
+                continue
+
+            pending = group.get("pending", 0) or 0
+            lag = group.get("lag", 0) or 0
+            REDIS_STREAM_PENDING.labels(stream=STREAM_KEY, group=GROUP_NAME).set(pending)
+            REDIS_STREAM_LAG.labels(stream=STREAM_KEY, group=GROUP_NAME).set(lag)
 
     async def _process_batch(self, messages: List[Tuple[str, Dict[str, str]]]):
         """

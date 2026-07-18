@@ -22,6 +22,7 @@ products = [
 
 
 from unittest.mock import patch, AsyncMock
+from app.main import UNCLEAR_MESSAGE_REPLY
 
 async def test_health(client: AsyncClient):
     response = await client.get("/health")
@@ -79,6 +80,21 @@ async def test_chat_mock_delivery_mode(client: AsyncClient):
         data = response.json()
         assert "agent_reply" in data
         assert data["agent_reply"] == "رّد آلي وهمي متزامن لأغراض اختبار الضغط (Mock Synchronous API Output)"
+
+
+async def test_chat_low_signal_text_requests_clarification_without_llm(client: AsyncClient):
+    with patch("app.main.call_gemini_with_retry", new_callable=AsyncMock) as mock_llm:
+        payload = {
+            "seller_id": SELLER_ID,
+            "user_id": USER_ID,
+            "message": "ttfrrgtrf",
+            "seller_name": "متجر تجريبي",
+        }
+        response = await client.post("/chat", json=payload)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["agent_reply"] == UNCLEAR_MESSAGE_REPLY
+        mock_llm.assert_not_awaited()
 
 
 async def test_chat_mock_delivery_mode_escalation(client: AsyncClient):

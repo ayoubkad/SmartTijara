@@ -329,6 +329,7 @@ async def test_guardian_loop_replays_pending_syncs():
 
         mock_redis.smembers = AsyncMock(side_effect=smembers_mock)
         mock_redis.srem = AsyncMock()
+        mock_upsert.return_value = {"skipped": False}
 
         chat_worker._running = True
 

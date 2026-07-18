@@ -24,9 +24,11 @@ _fail()  { REPORT+="  ${FAIL}  $1"$'\n'; FAILURES=$((FAILURES + 1)); }
 _warn()  { REPORT+="  ${WARN}  $1"$'\n'; WARNINGS=$((WARNINGS + 1)); }
 
 export PGHOST="${POSTGRES_HOST:-localhost}"; export PGPORT="${POSTGRES_PORT:-5432}"
+[[ "$PGHOST" == "postgres" ]] && export PGHOST="localhost"
 export PGUSER="${POSTGRES_USER:-testuser}"; export PGPASSWORD="${POSTGRES_PASSWORD:-testpassword}"
 export PGDATABASE="${POSTGRES_DB:-testdb}"
 REDIS_HOST="${REDIS_HOST:-localhost}"; REDIS_PORT="${REDIS_PORT:-6379}"
+[[ "$REDIS_HOST" == "redis" ]] && REDIS_HOST="localhost"
 REDIS_PASS="${REDIS_PASSWORD:-}"
 API_GATEWAY_URL="${API_GATEWAY_URL:-http://localhost:8080}"
 AI_SERVICE_URL="${AI_SERVICE_URL:-http://localhost:8001}"
@@ -102,10 +104,10 @@ echo ""
 echo "── 2. Unit & integration tests ─────────────────────────────────"
 
 echo "  [java] api-gateway..."
-(cd api-gateway && mvn test -B -q 2>&1) && _pass "api-gateway: mvn test" || _fail "api-gateway: mvn test"
+(cd api-gateway && MOCK_DELIVERY_MODE=false mvn test -B -q 2>&1) && _pass "api-gateway: mvn test" || _fail "api-gateway: mvn test"
 
 echo "  [python] ai-service..."
-(cd ai-service && ./venv_311/bin/pytest -v 2>&1) && _pass "ai-service: pytest" || _fail "ai-service: pytest"
+(cd ai-service && MOCK_DELIVERY_MODE=false ./venv_311/bin/pytest -v 2>&1) && _pass "ai-service: pytest" || _fail "ai-service: pytest"
 
 echo "  [nextjs] web-widget..."
 (cd web-widget && npm run lint 2>&1) && LINT_OK=1 || LINT_OK=0
@@ -277,16 +279,17 @@ MSG_ID=$("${REDIS_CLI[@]}" XADD chat:events '*' \
 echo "  Waiting for message to be processed (max ${MAX_WAIT}s)..."
 elapsed=0
 while [[ $elapsed -lt $MAX_WAIT ]]; do
-  PENDING_COUNT=$("${REDIS_CLI[@]}" XPENDING chat:events chat-group 2>/dev/null | python3 -c "import sys; parts=sys.stdin.read().split(); print(parts[0] if parts else '0')" 2>/dev/null || echo "0")
-  STREAM_LEN=$("${REDIS_CLI[@]}" XLEN chat:events 2>/dev/null || echo "0")
-  if [[ "$PENDING_COUNT" == "0" && "$STREAM_LEN" == "0" ]]; then break; fi
+  INFO=$("${REDIS_CLI[@]}" XINFO GROUPS chat:events 2>/dev/null || true)
+  PENDING=$(echo "$INFO" | grep -A 1 "pending" | tail -n 1 | xargs || echo "")
+  LAG=$(echo "$INFO" | grep -A 1 "lag" | tail -n 1 | xargs || echo "")
+  if [[ "$PENDING" == "0" && "$LAG" == "0" ]]; then break; fi
   sleep $POLL; elapsed=$((elapsed + POLL))
 done
 
-if [[ "$PENDING_COUNT" == "0" && "$STREAM_LEN" == "0" ]]; then
+if [[ "$PENDING" == "0" && "$LAG" == "0" ]]; then
   _pass "chat:events message processed and ACKed in ${elapsed}s"
 else
-  _warn "chat:events still has pending=${PENDING_COUNT} len=${STREAM_LEN} after ${MAX_WAIT}s (AI may be down)"
+  _warn "chat:events still has pending=${PENDING} lag=${LAG} after ${MAX_WAIT}s (AI may be down)"
 fi
 echo ""
 

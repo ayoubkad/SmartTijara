@@ -27,6 +27,7 @@ import {
   listConversationCounts,
   listConversations,
   releaseConversation,
+  resolveConversation,
   sendConversationMessage,
   takeoverConversation,
 } from '@/lib/api';
@@ -70,6 +71,7 @@ function coerceConversationFilter(value: string | null): ConversationStatusFilte
     hot_leads: 'HOT_LEAD',
     human_taken: 'HUMAN_TAKEN',
     requires_attention: 'REQUIRES_ATTENTION',
+    resolved: 'RESOLVED',
   };
 
   return aliases[normalized] ?? coerceConversationStatusFilter(value);
@@ -147,12 +149,13 @@ function toChatRole(lastMessageRole: ConversationSummary['lastMessageRole'] | st
   return 'AI';
 }
 
-function normalizeMessageContent(value: string | null | undefined): string {
-  return value
-    ?.normalize('NFKC')
+function normalizeMessageContent(content: string | undefined | null): string {
+  return (content ?? '')
+    .normalize('NFKC')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .trim()
-    .replace(/\s+/g, ' ') ?? '';
+    .replace(/\s+/g, ' ')
+    .toLocaleLowerCase();
 }
 
 function isValidClientSideCorrelationId(value: string | null | undefined): value is string {
@@ -402,9 +405,9 @@ export default function CustomersPage() {
   }, [messages.length]);
 
   useEffect(() => {
+    dispatchMessages({ type: 'CLEAR' }); // FIX[9]: vider l'état avant tout changement de conversation
     if (!selectedId) {
       setDetail(null);
-      dispatchMessages({ type: 'CLEAR' });
       return;
     }
 
@@ -523,6 +526,16 @@ export default function CustomersPage() {
     }
     const summary = await releaseConversation(selectedConversation.id);
     updateSummary(summary);
+    await loadCounts();
+  };
+
+  const handleResolve = async () => {
+    if (!selectedConversation) {
+      return;
+    }
+    const summary = await resolveConversation(selectedConversation.id);
+    updateSummary(summary);
+    await loadCounts();
   };
 
   const handleCreateCustomer = async (payload: { name?: string | null; phone: string }) => {
@@ -782,7 +795,10 @@ export default function CustomersPage() {
                           <ConversationRow
                               conversation={conversation}
                               isSelected={conversationIdKey(conversation.id) === conversationIdKey(selectedId)}
-                              onSelect={() => setSelectedId(conversation.id)}
+                              onSelect={() => {
+                                dispatchMessages({ type: 'CLEAR' }); // FIX[9]: vider l'état avant switch
+                                setSelectedId(conversation.id);
+                              }}
                               onEditCustomer={() => {
                                 setActiveCustomerContext(conversation);
                                 setIsEditCustomerOpen(true);
@@ -819,6 +835,7 @@ export default function CustomersPage() {
                       conversation={selectedConversation}
                       onTakeover={handleTakeover}
                       onRelease={handleRelease}
+                      onResolve={handleResolve}
                       onEditCustomer={() => {
                         setActiveCustomerContext(selectedConversation);
                         setIsEditCustomerOpen(true);
@@ -892,6 +909,13 @@ export default function CustomersPage() {
                           </button>
                         </div>
                       </form>
+                  ) : selectedConversation.status === 'RESOLVED' ? (
+                      <div className="border-t border-slate-200 bg-white px-4 py-3">
+                        <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-emerald-700">
+                          <Bot className="h-4 w-4" />
+                          This conversation is resolved. Use &ldquo;Take Over&rdquo; to reopen and reply manually.
+                        </div>
+                      </div>
                   ) : (
                       <div className="border-t border-slate-200 bg-white px-4 py-3">
                         <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-slate-500">

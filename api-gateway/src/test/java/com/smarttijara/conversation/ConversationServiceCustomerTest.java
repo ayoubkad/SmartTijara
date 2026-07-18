@@ -209,6 +209,115 @@ class ConversationServiceCustomerTest {
     }
 
     @Test
+    void resolveMarksConversationResolvedAndInvalidatesDashboardCache() {
+        UUID conversationId = UUID.randomUUID();
+        stubConversationPublish();
+        Conversation existing = conversation(conversationId, "212658957078");
+        existing.setStatus(MessageClassifier.HOT_LEAD);
+        existing.setPriorityScore(20);
+        existing.setPreviousStatus(MessageClassifier.REQUIRES_ATTENTION);
+
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
+                .thenReturn(Optional.of(existing));
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ConversationDTOs.ConversationSummary result = conversationService.resolve(sellerId, conversationId);
+
+        assertThat(result.status()).isEqualTo(MessageClassifier.RESOLVED);
+        assertThat(result.priorityScore()).isZero();
+        assertThat(existing.getPreviousStatus()).isNull();
+        assertThat(existing.getLastActivity()).isNotNull();
+        verify(conversationRepository).save(existing);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+    }
+
+    @Test
+    void upsertReopensResolvedConversationWhenCustomerSendsNewMessage() {
+        UUID conversationId = UUID.randomUUID();
+        stubConversationPublish();
+        Conversation existing = conversation(conversationId, "212658957078");
+        existing.setStatus(MessageClassifier.RESOLVED);
+        existing.setPriorityScore(0);
+
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.of(existing));
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ConversationDTOs.ConversationSummary result = conversationService.upsert(
+                sellerId,
+                "0658957078",
+                "Fatima",
+                "wach kayn had produit?",
+                "CUSTOMER",
+                MessageClassifier.HOT_LEAD,
+                MessageClassifier.priorityDelta(MessageClassifier.HOT_LEAD),
+                false,
+                "wa-new-message",
+                Instant.parse("2026-06-24T10:00:00Z")
+        );
+
+        assertThat(result.status()).isEqualTo(MessageClassifier.HOT_LEAD);
+        assertThat(result.priorityScore()).isEqualTo(20);
+        assertThat(result.lastMessageRole()).isEqualTo("CUSTOMER");
+        assertThat(result.lastMessageId()).isEqualTo("wa-new-message");
+        verify(conversationRepository).save(existing);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+    }
+
+    @Test
+    void reopenIfResolvedUpdatesStatusAndPublishes() {
+        UUID conversationId = UUID.randomUUID();
+        stubConversationPublish();
+        Conversation existing = conversation(conversationId, "212658957078");
+        existing.setStatus(MessageClassifier.RESOLVED);
+        existing.setPriorityScore(0);
+
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.of(existing));
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        conversationService.reopenIfResolved(
+                sellerId,
+                "0658957078",
+                MessageClassifier.HOT_LEAD,
+                "wach kayn had produit?",
+                "wa-reopen-msg"
+        );
+
+        assertThat(existing.getStatus()).isEqualTo(MessageClassifier.HOT_LEAD);
+        assertThat(existing.getPriorityScore()).isEqualTo(20);
+        assertThat(existing.getLastMessage()).isEqualTo("wach kayn had produit?");
+        assertThat(existing.getLastMessageRole()).isEqualTo("CUSTOMER");
+        assertThat(existing.getLastMessageId()).isEqualTo("wa-reopen-msg");
+        assertThat(existing.getPreviousStatus()).isNull();
+        verify(conversationRepository).save(existing);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+    }
+
+    @Test
+    void reopenIfResolvedDoesNothingIfConversationNotResolved() {
+        UUID conversationId = UUID.randomUUID();
+        Conversation existing = conversation(conversationId, "212658957078");
+        existing.setStatus(MessageClassifier.AI_HANDLING);
+        existing.setPriorityScore(5);
+
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.of(existing));
+
+        conversationService.reopenIfResolved(
+                sellerId,
+                "0658957078",
+                MessageClassifier.HOT_LEAD,
+                "wach kayn had produit?",
+                "wa-reopen-msg"
+        );
+
+        assertThat(existing.getStatus()).isEqualTo(MessageClassifier.AI_HANDLING);
+        assertThat(existing.getPriorityScore()).isEqualTo(5);
+        verify(conversationRepository, never()).save(any(Conversation.class));
+    }
+
+    @Test
     void deleteCustomerRemovesEntityAndRedisHistory() {
         UUID customerId = UUID.randomUUID();
         Conversation existing = new Conversation();

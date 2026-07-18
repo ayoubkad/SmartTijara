@@ -52,7 +52,9 @@ export function useConversationStream(handlers: StreamHandlers): StreamState {
 
     source.onerror = () => setState('offline');
 
-    return () => source.close();
+    return () => {
+      source.close();
+    };
   }, []);
 
   return state;

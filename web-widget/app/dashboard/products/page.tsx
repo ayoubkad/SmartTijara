@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import api from '@/lib/api';
+import api, { longRunningApi } from '@/lib/api';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { 
   Plus, 
@@ -90,7 +90,7 @@ export default function ProductsPage() {
     staleTime: PRODUCT_STALE_TIME_MS,
   });
 
-  const products = productsQuery.data?.content ?? [];
+  const products = useMemo(() => productsQuery.data?.content ?? [], [productsQuery.data?.content]);
   const currentPage = productsQuery.data?.number ?? productPage;
   const totalPages = productsQuery.data?.totalPages ?? 0;
   const totalElements = productsQuery.data?.totalElements ?? products.length;
@@ -258,7 +258,7 @@ export default function ProductsPage() {
       setImportError(null);
       const data = new FormData();
       data.append('file', selectedCsvFile);
-      const response = await api.post('/api/products/bulk-import', data, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const response = await longRunningApi.post('/api/products/bulk-import', data, { headers: { 'Content-Type': 'multipart/form-data' } });
       setImportSuccessMsg(`Successfully imported ${response.data.importedCount} products!`);
       setProductPage(0);
       await invalidateProducts();

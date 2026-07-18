@@ -3,12 +3,14 @@ package com.smarttijara.webhook;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import org.mockito.Mockito;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -181,11 +183,51 @@ class MessageProcessingServiceTest {
         assertThat(streamDataCaptor.getValue()).containsEntry("remoteJid", remoteJid);
         assertThat(streamDataCaptor.getValue()).containsEntry("messageType", "text");
         
+        // Verify reopenIfResolved is called
+        verify(conversationService).reopenIfResolved(
+                eq(sellerId),
+                eq(senderPhone),
+                eq("HOT_LEAD"),
+                eq(messageText),
+                eq(messageId)
+        );
+
         // Verify idempotence key set
         verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
         
         // Verify processing lock released
         verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void processesMessageSuccessfullyEvenIfReopenThrowsException() {
+        // Setup
+        
+        lenient().when(redisTemplate.execute(any(SessionCallback.class))).thenAnswer(invocation -> {
+            SessionCallback<?> callback = invocation.getArgument(0);
+            return callback.execute(redisTemplate);
+        });
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+
+        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+                .thenReturn(true);
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+
+        Mockito.doThrow(new RuntimeException("DB down")).when(conversationService)
+                .reopenIfResolved(any(), any(), any(), any(), any());
+
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+        
+        // Execute
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        // Verify
+        // It should still publish to stream and release lock, and not throw
+        verify(streamOperations).add(eq("chat:events"), anyMap());
+        verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
+        verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
     }
 
     @Test

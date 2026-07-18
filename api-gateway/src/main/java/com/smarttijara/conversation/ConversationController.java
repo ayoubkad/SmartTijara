@@ -76,6 +76,14 @@ public class ConversationController {
         return conversationService.release(requireSellerId(authenticatedSeller), conversationId);
     }
 
+    @PostMapping("/{conversationId}/resolve")
+    public ConversationDTOs.ConversationSummary resolve(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @PathVariable UUID conversationId
+    ) {
+        return conversationService.resolve(requireSellerId(authenticatedSeller), conversationId);
+    }
+
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
         if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");

@@ -42,6 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
@@ -286,6 +287,53 @@ public class ConversationService {
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
+    }
+
+    @Transactional
+    @CacheEvict(value = "dashboard", key = "#sellerId")
+    public ConversationDTOs.ConversationSummary resolve(UUID sellerId, UUID conversationId) {
+        Conversation conversation = findOwnedConversation(sellerId, conversationId);
+        if (!MessageClassifier.RESOLVED.equals(conversation.getStatus())) {
+            conversation.setPreviousStatus(null);
+            conversation.setStatus(MessageClassifier.RESOLVED);
+            conversation.setPriorityScore(0);
+            conversation.setLastActivity(Instant.now());
+        }
+
+        Conversation saved = conversationRepository.save(conversation);
+        publish(saved);
+        return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
+    }
+
+    @Transactional
+    @CacheEvict(value = "dashboard", key = "#sellerId")
+    public void reopenIfResolved(UUID sellerId, String customerPhone, String newStatus, String lastMessage, String messageId) {
+        String phone = normalizePhone(customerPhone);
+        conversationRepository.findBySellerIdAndCustomerPhone(sellerId, phone)
+                .ifPresent(conversation -> {
+                    if (MessageClassifier.RESOLVED.equals(conversation.getStatus())) {
+                        String targetStatus = MessageClassifier.normalizeStatus(newStatus);
+                        if (MessageClassifier.RESOLVED.equals(targetStatus) || MessageClassifier.HUMAN_TAKEN.equals(targetStatus)) {
+                            targetStatus = MessageClassifier.AI_HANDLING;
+                        }
+                        conversation.setPreviousStatus(null);
+                        conversation.setStatus(targetStatus);
+                        conversation.setPriorityScore(MessageClassifier.priorityDelta(targetStatus));
+                        if (StringUtils.hasText(lastMessage)) {
+                            conversation.setLastMessage(lastMessage.trim());
+                        }
+                        conversation.setLastMessageRole("CUSTOMER");
+                        if (StringUtils.hasText(messageId)) {
+                            conversation.setLastMessageId(messageId);
+                        }
+                        conversation.setLastActivity(Instant.now());
+
+                        Conversation saved = conversationRepository.save(conversation);
+                        publish(saved);
+                        log.info("Reopened resolved conversation id={} sellerId={} phone={} status={}",
+                                saved.getId(), sellerId, phone, saved.getStatus());
+                    }
+                });
     }
 
     @Transactional

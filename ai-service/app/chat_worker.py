@@ -9,16 +9,23 @@ import base64
 import httpx
 import datetime
 import uuid
+import socket
 from typing import Dict, List, Optional, Tuple, cast
 
 import redis.asyncio as aioredis
+from app.metrics import CHAT_DEBOUNCE_TASKS, REDIS_STREAM_LAG, REDIS_STREAM_PENDING
 
 log = logging.getLogger(__name__)
+
+
+def _default_consumer_name(prefix: str) -> str:
+    host = socket.gethostname().replace(":", "-").replace("/", "-")
+    return f"{prefix}-{host}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
 STREAM_KEY = os.getenv("CHAT_STREAM_KEY", "chat:events")
 DEAD_LETTER_KEY = os.getenv("CHAT_DEAD_KEY", "chat:dead")
 GROUP_NAME = os.getenv("CHAT_GROUP", "chat-group")
-CONSUMER_NAME = os.getenv("CHAT_CONSUMER", f"fastapi-chat-worker-{os.getpid()}")
+CONSUMER_NAME = os.getenv("CHAT_CONSUMER") or _default_consumer_name("fastapi-chat-worker")
 BATCH_SIZE = int(os.getenv("CHAT_BATCH_SIZE", "10"))
 MAX_RETRIES = 3
 DEDUP_TTL_SECONDS = 3600
@@ -29,6 +36,16 @@ MESSAGE_BUFFER_MAX_SIZE = int(os.getenv("MESSAGE_BUFFER_MAX_SIZE", "5"))
 CHAT_LOCK_TIMEOUT_SECONDS = int(os.getenv("CHAT_LOCK_TIMEOUT_SECONDS", "90"))
 AI_INFERENCE_TIMEOUT_SECONDS = float(os.getenv("AI_INFERENCE_TIMEOUT_SECONDS", "75"))
 AI_INFERENCE_DEADLINE_SECONDS = float(os.getenv("AI_INFERENCE_DEADLINE_SECONDS", "70"))
+INTERNAL_HTTP_TIMEOUT_SECONDS = float(os.getenv("INTERNAL_HTTP_TIMEOUT_SECONDS", "5.0"))
+DISPATCH_HTTP_TIMEOUT_SECONDS = float(os.getenv("DISPATCH_HTTP_TIMEOUT_SECONDS", "20.0"))
+REDIS_SOCKET_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_TIMEOUT_SECONDS", "10.0"))
+REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS", "5.0"))
+REDIS_RETRY_ON_TIMEOUT = os.getenv("REDIS_RETRY_ON_TIMEOUT", "false").lower() == "true"
+STREAM_METRICS_INTERVAL_SECONDS = float(os.getenv("STREAM_METRICS_INTERVAL_SECONDS", "30.0"))
+GUARDIAN_SCAN_COUNT = int(os.getenv("GUARDIAN_SCAN_COUNT", "200"))
+GUARDIAN_MAX_KEYS_PER_TICK = int(os.getenv("GUARDIAN_MAX_KEYS_PER_TICK", "500"))
+HTTP_MAX_CONNECTIONS = int(os.getenv("AI_WORKER_HTTP_MAX_CONNECTIONS", "200"))
+HTTP_MAX_KEEPALIVE_CONNECTIONS = int(os.getenv("AI_WORKER_HTTP_MAX_KEEPALIVE_CONNECTIONS", "50"))
 BUFFER_TTL = MESSAGE_DEBOUNCE_SECONDS * 10
 TIMER_TTL = MESSAGE_DEBOUNCE_SECONDS * 2
 GUARDIAN_INTERVAL = MESSAGE_DEBOUNCE_SECONDS * 2
@@ -130,14 +147,22 @@ def priority_delta(status: str) -> int:
 
 class ChatWorker:
     def __init__(self):
-        self.redis = aioredis.from_url(
+        from app.metrics import InstrumentedRedis
+        raw_client = aioredis.from_url(
             os.getenv("REDIS_URL", "redis://localhost:6379"),
-            decode_responses=True
+            decode_responses=True,
+            socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
+            retry_on_timeout=REDIS_RETRY_ON_TIMEOUT
         )
+        self.redis = InstrumentedRedis(raw_client)
         self._running = False
         self._task = None
         self._guardian_task = None
         self._debounce_tasks: set[asyncio.Task[None]] = set()
+        self._guardian_scan_cursors: Dict[str, int] = {}
+        self._last_stream_metrics_at = 0.0
+        self._http_client: Optional[httpx.AsyncClient] = None
         self.consecutive_failures = 0
         self.mock_delivery_mode = os.getenv("MOCK_DELIVERY_MODE", "false").lower() == "true"
 
@@ -153,6 +178,12 @@ class ChatWorker:
 
     async def start(self):
         self._running = True
+        self._http_client = httpx.AsyncClient(
+            limits=httpx.Limits(
+                max_connections=HTTP_MAX_CONNECTIONS,
+                max_keepalive_connections=HTTP_MAX_KEEPALIVE_CONNECTIONS,
+            )
+        )
         self._task = asyncio.create_task(self._loop())
         self._guardian_task = asyncio.create_task(self._guardian_loop())
         log.info(f"Chat worker started: {CONSUMER_NAME}")
@@ -176,8 +207,71 @@ class ChatWorker:
                 task.cancel()
             await asyncio.gather(*self._debounce_tasks, return_exceptions=True)
             self._debounce_tasks.clear()
+            CHAT_DEBOUNCE_TASKS.set(0)
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
         await self.redis.close()
         log.info("Chat worker stopped.")
+
+    async def _post(self, url: str, **kwargs) -> httpx.Response:
+        if self._http_client is not None:
+            return await self._http_client.post(url, **kwargs)
+        async with httpx.AsyncClient() as client:
+            return await client.post(url, **kwargs)
+
+    async def _put(self, url: str, **kwargs) -> httpx.Response:
+        if self._http_client is not None:
+            return await self._http_client.put(url, **kwargs)
+        async with httpx.AsyncClient() as client:
+            return await client.put(url, **kwargs)
+
+    async def _get(self, url: str, **kwargs) -> httpx.Response:
+        if self._http_client is not None:
+            return await self._http_client.get(url, **kwargs)
+        async with httpx.AsyncClient() as client:
+            return await client.get(url, **kwargs)
+
+    async def _record_stream_metrics(self) -> None:
+        now = time.time()
+        if now - self._last_stream_metrics_at < STREAM_METRICS_INTERVAL_SECONDS:
+            return
+        self._last_stream_metrics_at = now
+        try:
+            groups = await self.redis.xinfo_groups(STREAM_KEY)
+            for group in groups or []:
+                group_name = group.get("name") if isinstance(group, dict) else None
+                if isinstance(group_name, bytes):
+                    group_name = group_name.decode("utf-8")
+                if group_name != GROUP_NAME:
+                    continue
+                pending = group.get("pending", 0)
+                lag = group.get("lag", 0) or 0
+                REDIS_STREAM_PENDING.labels(stream=STREAM_KEY, group=GROUP_NAME).set(float(pending or 0))
+                REDIS_STREAM_LAG.labels(stream=STREAM_KEY, group=GROUP_NAME).set(float(lag or 0))
+        except Exception as metric_err:
+            log.debug("Failed to record chat stream metrics: %s", metric_err)
+
+    async def _scan_set_members(self, set_key: str) -> List[str]:
+        cursor = self._guardian_scan_cursors.get(set_key, 0)
+        members: List[str] = []
+        try:
+            while len(members) < GUARDIAN_MAX_KEYS_PER_TICK:
+                next_cursor, batch = await self.redis.sscan(
+                    set_key,
+                    cursor=cursor,
+                    count=GUARDIAN_SCAN_COUNT,
+                )
+                cursor = int(next_cursor)
+                members.extend(batch or [])
+                if cursor == 0:
+                    break
+            self._guardian_scan_cursors[set_key] = cursor
+            return members[:GUARDIAN_MAX_KEYS_PER_TICK]
+        except TypeError:
+            # Unit-test mocks often implement smembers only. Production Redis uses SSCAN.
+            all_members = await self.redis.smembers(set_key)
+            return list(all_members or [])[:GUARDIAN_MAX_KEYS_PER_TICK]
 
     async def _loop(self):
         while self._running:
@@ -194,6 +288,8 @@ class ChatWorker:
                 if pending:
                     for _stream, messages in pending:
                         await self._process_messages(messages)
+
+                await self._record_stream_metrics()
 
                 # 2. NEW
                 response = await self.redis.xreadgroup(
@@ -356,7 +452,7 @@ class ChatWorker:
         while self._running:
             try:
                 await asyncio.sleep(GUARDIAN_INTERVAL)
-                buffer_keys = await self.redis.smembers(GUARDIAN_SET)
+                buffer_keys = await self._scan_set_members(GUARDIAN_SET)
                 if buffer_keys:
                     for buffer_key in buffer_keys:
                         exists = await self.redis.exists(buffer_key)
@@ -379,7 +475,7 @@ class ChatWorker:
                                 f"Guardian: Orphaned buffer detected for {buffer_key} (no active timer). Force-flushing.")
                             await self._run_locked_pipeline(seller_id, user_id, "")
 
-                pending_syncs = await self.redis.smembers(PENDING_SYNC_SET)
+                pending_syncs = await self._scan_set_members(PENDING_SYNC_SET)
                 for sync_json in pending_syncs:
                     await self._replay_pending_sync(sync_json)
 
@@ -424,11 +520,13 @@ class ChatWorker:
 
             start_wait = time.time()
             acquired = False
+            sleep_time = 0.1
             while time.time() - start_wait < 120.0:
                 acquired = await self.redis.set(lock_key, lock_token, nx=True, px=lock_timeout_ms)
                 if acquired:
                     break
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(sleep_time)
+                sleep_time = min(1.5, sleep_time * 1.5)
 
             if not acquired:
                 log.error(f"[Lock Timeout] Could not acquire lock {lock_key} after 120s")
@@ -747,9 +845,8 @@ class ChatWorker:
             }
             log.info(f"Sending batch reply to Spring Boot for user={sender_phone}")
             try:
-                async with httpx.AsyncClient() as client:
-                    sb_resp = await client.post(spring_boot_url, json=reply_payload, timeout=30.0)
-                    sb_resp.raise_for_status()
+                sb_resp = await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
+                sb_resp.raise_for_status()
             except httpx.HTTPStatusError as http_err:
                 log.error(
                     f"🚨 [Delivery Desync Panic] Failed to dispatch AI message to WhatsApp. Status: {http_err.response.status_code}. Correlation ID: {uuid.uuid4().hex[:8]}")
@@ -770,8 +867,7 @@ class ChatWorker:
                 "agentReply": "عذراً، ضغط العناية بالطلبات مرتفع حالياً، سأجيبك بعد لحظات قليلة آلياً."
             }
             try:
-                async with httpx.AsyncClient() as client:
-                    await client.post(spring_boot_url, json=reply_payload, timeout=10.0)
+                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
             except Exception as sb_err:
                 log.error(f"Failed to send fallback reply: {sb_err}")
             return
@@ -786,8 +882,7 @@ class ChatWorker:
                 "agentReply": "عذراً، النظام يواجه ضغطاً مؤقتاً. سنقوم بمعالجة طلبك قريباً."
             }
             try:
-                async with httpx.AsyncClient() as client:
-                    await client.post(spring_boot_url, json=reply_payload, timeout=10.0)
+                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
             except Exception as sb_err:
                 log.error(f"Failed to send fallback reply: {sb_err}")
             return
@@ -881,9 +976,8 @@ class ChatWorker:
             "createdAt": created_at,
             "source": "AI_WORKER",
         }
-        async with httpx.AsyncClient() as client:
-            response = await client.post(log_url, json=payload, timeout=30.0)
-            response.raise_for_status()
+        response = await self._post(log_url, json=payload, timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
+        response.raise_for_status()
 
     async def _send_managed_error_reply(self, seller_id: str, sender_phone: str):
         spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
@@ -895,8 +989,7 @@ class ChatWorker:
             "agentReply": fallback_text
         }
         try:
-            async with httpx.AsyncClient() as client:
-                await client.post(spring_boot_url, json=reply_payload, timeout=10.0)
+            await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
         except Exception as sb_err:
             log.error(f"Failed to send managed error reply to WhatsApp/Dashboard: {sb_err}")
 
@@ -910,8 +1003,7 @@ class ChatWorker:
                 "createdAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
             }
             try:
-                async with httpx.AsyncClient() as client:
-                    await client.post(log_url, json=payload, timeout=10.0)
+                await self._post(log_url, json=payload, timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
                 await self._upsert_conversation(
                     seller_id=seller_id,
                     sender_phone=sender_phone,
@@ -939,8 +1031,7 @@ class ChatWorker:
             "agentReply": fallback_text
         }
         try:
-            async with httpx.AsyncClient() as client:
-                await client.post(spring_boot_url, json=reply_payload, timeout=30.0)
+            await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
         except Exception as e:
             log.error(f"Failed to send fallback reply: {e}")
 
@@ -1057,15 +1148,14 @@ class ChatWorker:
             "messageId": message_id,
             "createdAt": created_at,
         }
-        async with httpx.AsyncClient() as client:
-            response = await client.put(upsert_url, json=payload, timeout=30.0)
-            response.raise_for_status()
-            if response.status_code == 204 or not response.content:
-                log.info(
-                    f"Upsert skipped (seller deleted) seller={seller_id} user={sender_phone}"
-                )
-                return {"skipped": True, "reason": UPSERT_SKIP_REASON_SELLER_DELETED}
-            return response.json()
+        response = await self._put(upsert_url, json=payload, timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        if response.status_code == 204 or not response.content:
+            log.info(
+                f"Upsert skipped (seller deleted) seller={seller_id} user={sender_phone}"
+            )
+            return {"skipped": True, "reason": UPSERT_SKIP_REASON_SELLER_DELETED}
+        return response.json()
 
     async def _sync_terminal_failure(self, seller_id: str, sender_phone: str):
         sync_payload = {
@@ -1109,10 +1199,9 @@ class ChatWorker:
     async def _fetch_custom_prompt(self, seller_id: str) -> str:
         prompt_url = f"{self._gateway_base_url()}/api/internal/seller/{seller_id}/prompt"
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(prompt_url, timeout=30.0)
-                response.raise_for_status()
-                data = response.json()
+            response = await self._get(prompt_url, timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            data = response.json()
         except Exception as e:
             log.warning(f"Could not fetch custom prompt for seller={seller_id}: {e}")
             return ""
@@ -1131,7 +1220,13 @@ class ChatWorker:
     def _spawn_debounce_task(self, seller_id: str, user_id: str, ts: str) -> None:
         task = asyncio.create_task(self._debounce_task(seller_id, user_id, ts))
         self._debounce_tasks.add(task)
-        task.add_done_callback(self._debounce_tasks.discard)
+        CHAT_DEBOUNCE_TASKS.set(len(self._debounce_tasks))
+
+        def _cleanup(done_task: asyncio.Task[None]) -> None:
+            self._debounce_tasks.discard(done_task)
+            CHAT_DEBOUNCE_TASKS.set(len(self._debounce_tasks))
+
+        task.add_done_callback(_cleanup)
 
     @staticmethod
     def _parse_buffer_key(buffer_key: str) -> Optional[Tuple[str, str]]:
