@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AxiosError } from 'axios';
 import api, { longRunningApi } from '@/lib/api';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { 
@@ -22,8 +23,8 @@ import {
   TrendingUp,
   DollarSign
 } from 'lucide-react';
-import { AxiosError } from 'axios';
 import Image from 'next/image';
+import { EmptyState } from '@/components/EmptyState';
 
 interface Product {
   id: string;
@@ -406,16 +407,18 @@ export default function ProductsPage() {
             </button>
           </div>
         </div>
-
         {filteredProducts.length === 0 ? (
-          <div className="space-y-4 p-12 text-center sm:p-20">
-            <div className="mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-lg border border-slate-200 bg-slate-50">
-              <Package className="h-8 w-8 text-slate-400" />
-            </div>
-            <h3 className="text-xl font-bold text-slate-950">No products found</h3>
-            <p className="mx-auto max-w-xs text-sm text-slate-500">Try adjusting your search or add a new product to your inventory.</p>
-            <button onClick={openAddModal} className="btn-brand mt-4">Add your first product</button>
-          </div>
+          <EmptyState
+            icon={Package}
+            title="Aucun produit trouvé"
+            description="Ajuste ta recherche ou ajoute ton premier produit pour enrichir ton catalogue IA."
+            action={{
+              label: 'Ajouter un produit',
+              onClick: openAddModal,
+              icon: Plus,
+            }}
+            className="my-8 border-0 shadow-none py-12"
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left">

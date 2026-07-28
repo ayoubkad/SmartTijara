@@ -10,9 +10,14 @@ import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.FailedAgentReplyService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -43,34 +48,43 @@ public class InternalChatController {
     @Qualifier("aiCallExecutor")
     private final ThreadPoolTaskExecutor aiCallExecutor;
 
-    public record SendReplyRequest(UUID sellerId, String phone, String agentReply) {}
+    public record SendReplyRequest(
+            @NotNull UUID sellerId,
+            @NotBlank @Size(max = 32) String phone,
+            @NotBlank @Size(max = 8_000) String agentReply
+    ) {}
 
-    public record GetMediaRequest(UUID sellerId, String messageJson) {}
+    public record GetMediaRequest(
+            @NotNull UUID sellerId,
+            @NotBlank @Size(max = 1_000_000) String messageJson
+    ) {}
 
     public record GetMediaResponse(String base64, String mimetype) {}
 
     public record LogMessageRequest(
-            UUID sellerId,
-            String phone,
-            String role,
-            String content,
-            String messageId,
+            @NotNull UUID sellerId,
+            @NotBlank @Size(max = 32) String phone,
+            @NotBlank @Size(max = 32) String role,
+            @NotBlank @Size(max = 8_000) String content,
+            @NotBlank @Size(max = 256) String messageId,
             Instant createdAt,
             UUID conversationId,
-            String source
+            @Size(max = 64) String source
     ) {}
 
     @PostMapping("/api/internal/chat/send-reply")
-    public ResponseEntity<Void> sendReply(@RequestBody SendReplyRequest request) {
-        log.info("📩 Internal request to send reply: sellerId={}, phone={}", request.sellerId(), LogSanitizer.sanitize(request.phone()));
+    public ResponseEntity<Void> sendReply(@Valid @RequestBody SendReplyRequest request) {
+        log.info("📩 Internal request to send reply: sellerId={}, phone={}",
+                request.sellerId(), LogSanitizer.maskPhone(request.phone()));
         
-        CompletableFuture.runAsync(() -> {
+        try {
+            CompletableFuture.runAsync(() -> {
             // Phase 1: Local DB Persistence (Deterministic)
             try {
                 conversationService.recordAiReply(request.sellerId(), request.phone(), request.agentReply());
             } catch (Exception dbEx) {
                 log.error("🚨 [Critical DB Failure] AI reply could not be recorded in history for phone={}. Aborting to prevent split-state: {}", 
-                        LogSanitizer.sanitize(request.phone()), dbEx.getMessage(), dbEx);
+                        LogSanitizer.maskPhone(request.phone()), dbEx.getClass().getSimpleName());
                 // The database is likely unavailable or a severe integrity issue occurred.
                 // We abort early so we don't dispatch an orphaned message to WhatsApp.
                 return;
@@ -82,7 +96,7 @@ public class InternalChatController {
                 evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
             } catch (Exception netEx) {
                 log.warn("⚠️ [Network Delivery Failure] WhatsApp dispatch failed, routing to DB Dead-Letter Queue for phone={}", 
-                        LogSanitizer.sanitize(request.phone()));
+                        LogSanitizer.maskPhone(request.phone()));
                 
                 // Truncation protection for DB bounds
                 String safeErrorMessage = netEx.getMessage() != null ? netEx.getMessage() : "Unknown Network Error";
@@ -101,13 +115,17 @@ public class InternalChatController {
                     log.error("🛑 [DLQ Failure] Could not write to Dead-Letter Queue: {}", dlqEx.getMessage(), dlqEx);
                 }
             }
-        }, aiCallExecutor);
+            }, aiCallExecutor);
+        } catch (RejectedExecutionException rejected) {
+            log.warn("AI executor saturated; declining internal reply dispatch sellerId={}", request.sellerId());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
         
         return ResponseEntity.ok().build();
     }
 
     @PostMapping("/api/internal/chat/log-message")
-    public ResponseEntity<Void> logMessage(@RequestBody LogMessageRequest request) {
+    public ResponseEntity<Void> logMessage(@Valid @RequestBody LogMessageRequest request) {
         validateLogMessageRequest(request);
         String normalizedPhone = PhoneNormalizer.normalizeMoroccan(request.phone().trim());
         if (!StringUtils.hasText(normalizedPhone)) {
@@ -115,7 +133,7 @@ public class InternalChatController {
         }
 
         log.info("📩 Internal request to log message: sellerId={}, phone={}, role={}, source={}",
-                request.sellerId(), LogSanitizer.sanitize(normalizedPhone), request.role(), request.source());
+                request.sellerId(), LogSanitizer.maskPhone(normalizedPhone), request.role(), request.source());
 
         conversationHistoryService.recordMessage(
                 request.sellerId(),
@@ -136,7 +154,7 @@ public class InternalChatController {
     }
 
     @PostMapping("/api/internal/chat/get-media")
-    public ResponseEntity<GetMediaResponse> getMedia(@RequestBody GetMediaRequest request) {
+    public ResponseEntity<GetMediaResponse> getMedia(@Valid @RequestBody GetMediaRequest request) {
         log.info("📥 Internal request to download media: sellerId={}", request.sellerId());
         if (request.messageJson() == null || request.messageJson().isBlank()) {
             log.warn("Missing messageJson in get-media request for sellerId={}", request.sellerId());

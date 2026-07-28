@@ -63,6 +63,9 @@ public class Seller implements Persistable<UUID> {
     @Column(name = "whatsapp_setup_at")
     private Instant whatsappSetupAt;
 
+    @Column(name = "onboarding_dismissed_at")
+    private Instant onboardingDismissedAt;
+
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -128,6 +131,9 @@ public class Seller implements Persistable<UUID> {
 
     public Instant getWhatsAppSetupAt() { return whatsappSetupAt; }
     public void setWhatsAppSetupAt(Instant whatsappSetupAt) { this.whatsappSetupAt = whatsappSetupAt; }
+
+    public Instant getOnboardingDismissedAt() { return onboardingDismissedAt; }
+    public void setOnboardingDismissedAt(Instant onboardingDismissedAt) { this.onboardingDismissedAt = onboardingDismissedAt; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

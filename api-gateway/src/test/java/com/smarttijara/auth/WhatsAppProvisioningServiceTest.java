@@ -19,6 +19,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.web.client.ResourceAccessException;
 
 /**
  * Tests for {@link WhatsAppProvisioningService}, focusing on:
@@ -90,16 +91,15 @@ class WhatsAppProvisioningServiceTest {
         // KEY: QR code is already in Redis from concurrent provisioning
         when(whatsAppRedisStatePublisher.getQrCode(sellerId)).thenReturn("base64-qr-from-first-thread");
 
-        // Simulate: storeQrCodeUnlessReady succeeds
-        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(eq(sellerId), anyString(), any(Duration.class)))
+        // QR state is persisted before the post-commit Redis publication.
+        when(sellerPersistenceService.markOnboardingQrReady(eq(sellerId), anyString(), any(Duration.class)))
                 .thenReturn(true);
 
         service.provisionSellerInstance(sellerId, instanceName);
 
         // createInstance MUST NOT be called — QR was already cached
         verify(evolutionOnboardingClient, never()).createInstance(anyString());
-        // The cached QR should be stored (or re-stored, idempotent)
-        verify(whatsAppRedisStatePublisher).storeQrCodeUnlessReady(eq(sellerId), eq("base64-qr-from-first-thread"), any(Duration.class));
+        verify(sellerPersistenceService).markOnboardingQrReady(eq(sellerId), eq("base64-qr-from-first-thread"), any(Duration.class));
     }
 
     @Test
@@ -119,7 +119,7 @@ class WhatsAppProvisioningServiceTest {
 
         // createInstance returns a QR code
         when(evolutionOnboardingClient.createInstance(instanceName)).thenReturn("fresh-qr-base64");
-        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(eq(sellerId), eq("fresh-qr-base64"), any(Duration.class)))
+        when(sellerPersistenceService.markOnboardingQrReady(eq(sellerId), eq("fresh-qr-base64"), any(Duration.class)))
                 .thenReturn(true);
 
         service.provisionSellerInstance(sellerId, instanceName);
@@ -164,5 +164,84 @@ class WhatsAppProvisioningServiceTest {
 
         // createInstance MUST NOT be called — seller became READY
         verify(evolutionOnboardingClient, never()).createInstance(anyString());
+    }
+
+    @Test
+    void provisioningTimeoutStoresOnlyASafeMerchantMessage() {
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)).thenReturn(true);
+        when(valueOperations.get("smarttijara:wa:instance:" + sellerId)).thenReturn(null);
+        when(sellerRepository.findById(sellerId)).thenReturn(java.util.Optional.empty());
+        when(whatsAppRedisStatePublisher.getQrCode(sellerId)).thenReturn(null);
+        when(evolutionOnboardingClient.createInstance(instanceName)).thenThrow(
+                new ResourceAccessException("I/O error on POST request for http://evolution:8080/instance/create: request timed out")
+        );
+        when(whatsAppRedisStatePublisher.markFailedUnlessReady(eq(sellerId), anyString())).thenReturn(true);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        verify(whatsAppRedisStatePublisher).markFailedUnlessReady(
+                sellerId,
+                "We couldn't set up WhatsApp right now. Please try again."
+        );
+        verify(sellerPersistenceService).markOnboardingFailed(sellerId);
+    }
+
+    @Test
+    void provisioningReusesExistingInstanceWhenDisconnectedOrAliveInEvolution() {
+        // SCENARIO: Seller disconnected, retrying onboarding. Instance already exists in Evolution API.
+        // EXPECTED: Skip createInstance(), synchronize webhook, and fetch QR code directly.
+
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)).thenReturn(true);
+        when(valueOperations.get("smarttijara:wa:instance:" + sellerId)).thenReturn(null);
+        when(sellerRepository.findById(sellerId)).thenReturn(java.util.Optional.empty());
+
+        // Instance exists in Evolution API (DISCONNECTED or CONNECTED state)
+        when(evolutionOnboardingClient.doesInstanceExist(instanceName)).thenReturn(true);
+        when(evolutionOnboardingClient.fetchQrCodeWithRetry(instanceName)).thenReturn("reconnection-qr-base64");
+        when(sellerPersistenceService.markOnboardingQrReady(eq(sellerId), eq("reconnection-qr-base64"), any(Duration.class)))
+                .thenReturn(true);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        // createInstance MUST NOT be called — instance already exists in Evolution API
+        verify(evolutionOnboardingClient, never()).createInstance(anyString());
+        // Webhook must be synchronized
+        verify(evolutionInstanceWebhookConfigurer).synchronizeInstanceWebhook(instanceName, sellerId);
+        // QR code fetched for existing instance
+        verify(evolutionOnboardingClient).fetchQrCodeWithRetry(instanceName);
+    }
+
+    @Test
+    void provisioningHandles403ForbiddenWhenInstanceAlreadyExists() {
+        // SCENARIO: createInstance returns 403 FORBIDDEN because instance exists in Evolution API.
+        // EXPECTED: Catch 403 FORBIDDEN and fall through to fetchQrCodeWithRetry.
+
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)).thenReturn(true);
+        when(valueOperations.get("smarttijara:wa:instance:" + sellerId)).thenReturn(null);
+        when(sellerRepository.findById(sellerId)).thenReturn(java.util.Optional.empty());
+        when(whatsAppRedisStatePublisher.getQrCode(sellerId)).thenReturn(null);
+
+        // createInstance throws 403 FORBIDDEN
+        when(evolutionOnboardingClient.createInstance(instanceName)).thenThrow(
+                new com.smarttijara.exception.EvolutionApiException(
+                        org.springframework.http.HttpStatus.FORBIDDEN,
+                        "Instance already exists"
+                )
+        );
+        when(evolutionOnboardingClient.fetchQrCodeWithRetry(instanceName)).thenReturn("qr-after-403");
+        when(sellerPersistenceService.markOnboardingQrReady(eq(sellerId), eq("qr-after-403"), any(Duration.class)))
+                .thenReturn(true);
+
+        service.provisionSellerInstance(sellerId, instanceName);
+
+        verify(evolutionOnboardingClient).createInstance(instanceName);
+        verify(evolutionOnboardingClient).fetchQrCodeWithRetry(instanceName);
+        verify(sellerPersistenceService).markOnboardingQrReady(eq(sellerId), eq("qr-after-403"), any(Duration.class));
     }
 }

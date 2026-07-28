@@ -2,6 +2,7 @@ package com.smarttijara.ai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -9,6 +10,7 @@ import org.springframework.http.HttpRequest;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Recover;
 import org.springframework.retry.annotation.Retryable;
@@ -42,21 +44,24 @@ public class AiServiceClient {
         this.objectMapper = objectMapper;
         this.recoveryHandler = recoveryHandler;
 
-        this.restClient = buildClient(restClientBuilder.clone(), properties,
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(properties.connectTimeout())
+                .version(HttpClient.Version.HTTP_2)
+                .build();
+        this.restClient = buildClient(restClientBuilder.clone(), httpClient, properties,
                 properties.readTimeout());
-        this.ingestRestClient = buildClient(restClientBuilder.clone(), properties,
+        this.ingestRestClient = buildClient(restClientBuilder.clone(), httpClient, properties,
                 properties.ingestReadTimeout() != null
                         ? properties.ingestReadTimeout()
                         : properties.readTimeout());
     }
 
     private static RestClient buildClient(RestClient.Builder builder,
+                                          HttpClient httpClient,
                                           AiServiceProperties properties,
                                           java.time.Duration readTimeout) {
-        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
-                new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout((int) properties.connectTimeout().toMillis());
-        factory.setReadTimeout((int) readTimeout.toMillis());
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(readTimeout);
         return builder
                 .baseUrl(properties.baseUrl())
                 .requestFactory(factory)
@@ -121,16 +126,16 @@ public class AiServiceClient {
 
     @SuppressWarnings("unused")
     public AiModels.IngestResponse ingestCircuitFallback(AiModels.IngestRequest request, Throwable t) {
-        log.warn("aiIngest circuit fallback engaged productId={} cause={}",
-                request.productId(), t.toString());
+        log.warn("aiIngest circuit fallback engaged productId={} errorType={}",
+                request.productId(), t.getClass().getSimpleName());
         // Return a failed response that the listener can handle (mark as FAILED/PENDING)
-        return new AiModels.IngestResponse("error", "Circuit breaker fallback: " + t.getMessage(), null);
+        return new AiModels.IngestResponse("error", GENERIC_AI_ERROR, null);
     }
 
     @SuppressWarnings("unused")
     public AiModels.BatchIngestResponse batchIngestCircuitFallback(AiModels.BatchIngestRequest request, Throwable t) {
-        log.warn("batchIngest circuit fallback engaged size={} cause={}",
-                request.items().size(), t.toString());
+        log.warn("batchIngest circuit fallback engaged size={} errorType={}",
+                request.items().size(), t.getClass().getSimpleName());
         return new AiModels.BatchIngestResponse(0, 0, 
                 request.items().stream().map(AiModels.IngestRequest::productId).toList());
     }
@@ -212,8 +217,8 @@ public class AiServiceClient {
                 && ase.status().is4xxClientError()) {
             throw ase;
         }
-        log.warn("aiChat circuit fallback engaged sellerId={} cause={}",
-                request.sellerId(), t.toString());
+        log.warn("aiChat circuit fallback engaged sellerId={} errorType={}",
+                request.sellerId(), t.getClass().getSimpleName());
         return new AiModels.ChatResponse(
                 "سمح ليا خويا، النظام كيخدم بالزاف دابا. عاود جرب من بعد دقائق ⏳",
                 null,

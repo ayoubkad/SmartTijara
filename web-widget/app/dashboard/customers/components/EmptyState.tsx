@@ -1,11 +1,14 @@
 import React from 'react';
 import { MessageCircle } from 'lucide-react';
+import { EmptyState as SharedEmptyState } from '@/components/EmptyState';
 
 export function EmptyState() {
   return (
-    <div className="flex h-full min-h-[260px] flex-col items-center justify-center px-6 text-center">
-      <MessageCircle className="h-9 w-9 text-slate-300" />
-      <p className="mt-3 text-sm font-semibold text-slate-500">No conversations in this view</p>
-    </div>
+    <SharedEmptyState
+      icon={MessageCircle}
+      title="Aucune conversation"
+      description="Aucune conversation ne correspond à ce filtre pour le moment."
+      className="min-h-[260px] border-0 shadow-none bg-transparent"
+    />
   );
 }

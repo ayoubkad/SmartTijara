@@ -4,6 +4,7 @@ import com.smarttijara.security.CsrfCookieFilter;
 import com.smarttijara.security.EvolutionWebhookSecurityFilter;
 import com.smarttijara.security.GatewayAccessDeniedHandler;
 import com.smarttijara.security.GatewayAuthenticationEntryPoint;
+import com.smarttijara.security.InternalServiceAuthenticationFilter;
 import com.smarttijara.security.JwtAuthFilter;
 import com.smarttijara.security.PublicRouteMatcher;
 import com.smarttijara.security.RateLimitFilter;
@@ -43,6 +44,7 @@ public class SecurityConfig {
     private final GatewayAuthenticationEntryPoint gatewayAuthenticationEntryPoint;
     private final GatewayAccessDeniedHandler gatewayAccessDeniedHandler;
     private final EvolutionWebhookSecurityFilter evolutionWebhookSecurityFilter;
+    private final InternalServiceAuthenticationFilter internalServiceAuthenticationFilter;
     private final OnboardingStatusFilter onboardingStatusFilter;
 
     @Bean
@@ -94,10 +96,11 @@ public class SecurityConfig {
                         .requestMatchers(publicRouteMatcher.asArray()).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(requestLoggingFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterAfter(rateLimitFilter, RequestLoggingFilter.class)
-                .addFilterAfter(evolutionWebhookSecurityFilter, RateLimitFilter.class)
+                .addFilterAfter(internalServiceAuthenticationFilter, RequestLoggingFilter.class)
+                .addFilterAfter(evolutionWebhookSecurityFilter, InternalServiceAuthenticationFilter.class)
                 .addFilterAfter(jwtAuthFilter, EvolutionWebhookSecurityFilter.class)
-                .addFilterAfter(new CsrfCookieFilter(), JwtAuthFilter.class)
+                .addFilterAfter(rateLimitFilter, JwtAuthFilter.class)
+                .addFilterAfter(new CsrfCookieFilter(), RateLimitFilter.class)
                 .addFilterAfter(tenantContextEnrichmentFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(onboardingStatusFilter, TenantContextEnrichmentFilter.class);
 

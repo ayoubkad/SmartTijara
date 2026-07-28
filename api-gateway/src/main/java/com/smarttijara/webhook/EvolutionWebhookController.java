@@ -11,6 +11,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -64,7 +65,14 @@ public class EvolutionWebhookController {
         log.info("📩 Webhook received for seller [{}]. Event: {}", sellerId, LogSanitizer.sanitize(payload != null ? payload.event() : null));
 
         // Pass the full raw webhook payload so downstream code can match each message by key.id.
-        messageProcessingService.processIncomingMessage(sellerId, payload, rawNode);
+        try {
+            messageProcessingService.processIncomingMessage(sellerId, payload, rawNode);
+        } catch (TaskRejectedException rejected) {
+            // Explicit overload response lets Evolution retry instead of forcing
+            // the servlet thread to execute webhook work via CallerRunsPolicy.
+            log.warn("Webhook worker pool saturated sellerId={}", sellerId);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
         return ResponseEntity.ok().build();
     }
 

@@ -83,3 +83,21 @@ groups:
         annotations:
           summary: "High Host Memory Usage"
           description: "Host Memory utilization is above 80% (current: {{ printf \"%.2f\" $value }}%)."
+
+      - alert: WhatsAppHealthCheckJobDead
+        expr: sum(increase(smarttijara_healthcheck_runs_total[35m])) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WhatsApp Health Check Job Stale"
+          description: "The safety-net health check job has not executed any run in over 35 minutes."
+
+      - alert: HighWhatsAppHealthCheckErrors
+        expr: sum(rate(smarttijara_healthcheck_errors_total[15m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High WhatsApp Health Check Error Rate"
+          description: "WhatsApp safety-net health check is failing due to Evolution API or network errors."

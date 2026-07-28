@@ -45,6 +45,8 @@ class AuthServiceOnboardingStateTest {
     @Mock
     private WhatsAppProvisioningService whatsAppProvisioningService;
     @Mock
+    private EvolutionOnboardingClient evolutionOnboardingClient;
+    @Mock
     private WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
     @Mock
     private StringRedisTemplate redisTemplate;
@@ -66,6 +68,7 @@ class AuthServiceOnboardingStateTest {
                 passwordEncoder,
                 jwtUtils,
                 whatsAppProvisioningService,
+                evolutionOnboardingClient,
                 whatsAppRedisStatePublisher,
                 redisTemplate,
                 rateLimitProperties
@@ -78,9 +81,9 @@ class AuthServiceOnboardingStateTest {
 
         AuthDTOs.WhatsAppOnboardingResponse response = authService.getWhatsAppOnboarding(sellerId);
 
-        assertThat(response.status()).isEqualTo(AuthDTOs.WhatsAppProvisioningStatus.READY);
+        assertThat(response.status()).isEqualTo(AuthDTOs.WhatsAppOnboardingStatus.CONNECTED);
         assertThat(response.qrCodeBase64()).isNull();
-        assertThat(response.detail()).isNull();
+        assertThat(response.errorMessage()).isNull();
     }
 
     @Test
@@ -90,19 +93,46 @@ class AuthServiceOnboardingStateTest {
 
         AuthDTOs.WhatsAppOnboardingResponse response = authService.retryWhatsAppProvisioning(sellerId);
 
-        assertThat(response.status()).isEqualTo(AuthDTOs.WhatsAppProvisioningStatus.READY);
+        assertThat(response.status()).isEqualTo(AuthDTOs.WhatsAppOnboardingStatus.CONNECTED);
         verify(whatsAppProvisioningService, never()).provisionSellerInstance(sellerId, "smarttijara-" + sellerId);
+    }
+
+    @Test
+    void updateProfileRequiresCurrentPasswordWhenClearingAnExistingPhoneNumber() {
+        Seller seller = createSeller(AuthDTOs.WhatsAppProvisioningStatus.READY, Instant.now());
+        seller.setPersonalPhone("212600000000");
+        when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
+
+        assertThatThrownBy(() -> authService.updateProfile(
+                sellerId,
+                new AuthDTOs.UpdateProfileRequest("Test Seller", null, null)
+        )).isInstanceOf(InvalidLoginPasswordException.class);
+
+        verify(sellerRepository, never()).save(any(Seller.class));
     }
 
     @Test
     void awaitingScanWithoutQrIsReportedAsExpiredRetryState() {
         when(valueOperations.get("smarttijara:wa:status:" + sellerId)).thenReturn("AWAITING_SCAN");
+        when(sellerPersistenceService.markOnboardingExpired(sellerId)).thenReturn(true);
 
         AuthDTOs.WhatsAppOnboardingResponse response = authService.getWhatsAppOnboarding(sellerId);
 
-        assertThat(response.status()).isEqualTo(AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING);
+        assertThat(response.status()).isEqualTo(AuthDTOs.WhatsAppOnboardingStatus.EXPIRED);
         assertThat(response.qrCodeBase64()).isNull();
-        assertThat(response.detail()).isEqualTo("Refreshing WhatsApp QR code...");
+        assertThat(response.errorMessage()).isEqualTo(
+                "Le code QR a expiré. Veuillez en générer un nouveau pour poursuivre la connexion.");
+    }
+
+    @Test
+    void failedOnboardingDoesNotExposeCachedProviderError() {
+        when(valueOperations.get("smarttijara:wa:status:" + sellerId)).thenReturn("FAILED");
+
+        AuthDTOs.WhatsAppOnboardingResponse response = authService.getWhatsAppOnboarding(sellerId);
+
+        assertThat(response.status()).isEqualTo(AuthDTOs.WhatsAppOnboardingStatus.FAILED);
+        assertThat(response.errorMessage()).isEqualTo("We couldn't set up WhatsApp right now. Please try again.");
+        verify(valueOperations, never()).get("smarttijara:wa:error:" + sellerId);
     }
 
     @Test

@@ -52,6 +52,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [sellerName, setSellerName] = useState<string | null>(null);
+  const [sellerPlan, setSellerPlan] = useState<'FREE' | 'STARTER' | 'PRO'>('FREE');
   const [whatsappStatus, setWhatsappStatus] = useState<WhatsAppProvisioningStatus | null>(null);
   const [mounted, setMounted] = useState(false);
   const [onboardingChecked, setOnboardingChecked] = useState(false);
@@ -108,6 +109,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       if (profile.name) {
         setSellerName(profile.name);
+      }
+      if (profile.plan) {
+        setSellerPlan(profile.plan);
       }
 
       setOnboardingChecked(true);
@@ -247,7 +251,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 ) : (
                   <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
                 )}
-                <p className="truncate text-[10px] font-bold uppercase text-secondary">Pro Plan</p>
+                <p className={`truncate text-[10px] font-bold uppercase ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-blue-400' : 'text-slate-400'}`}>
+                  {sellerPlan} Plan
+                </p>
               </div>
             )}
           </div>
@@ -321,7 +327,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               ) : (
                 <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
               )}
-              <p className="text-xs text-secondary">Pro Plan Member</p>
+              <p className={`text-xs font-semibold ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-blue-400' : 'text-slate-400'}`}>
+                {sellerPlan === 'PRO' ? 'Pro Plan Member' : sellerPlan === 'STARTER' ? 'Starter Plan Member' : 'Free Plan Member'}
+              </p>
             </div>
           </div>
         </div>

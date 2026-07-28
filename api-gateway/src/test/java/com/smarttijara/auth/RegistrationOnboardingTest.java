@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.restassured.response.Response;
 import java.time.Duration;
 import java.util.Map;
@@ -162,8 +163,8 @@ class RegistrationOnboardingTest {
                     .get("/api/auth/whatsapp/onboarding");
 
             assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
-            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("AWAITING_SCAN");
-            assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("iVBORw0KGgo");
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("QR_READY");
+            assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("data:image/png;base64,iVBORw0KGgo");
 
             Response sellerScopedOnboardingResponse = given()
                     .baseUri("http://localhost")
@@ -173,9 +174,9 @@ class RegistrationOnboardingTest {
                     .get("/api/whatsapp/onboarding/{sellerId}", sellerId);
 
             assertThat(sellerScopedOnboardingResponse.getStatusCode()).isEqualTo(200);
-            assertThat(sellerScopedOnboardingResponse.jsonPath().getString("status")).isEqualTo("AWAITING_SCAN");
+            assertThat(sellerScopedOnboardingResponse.jsonPath().getString("status")).isEqualTo("QR_READY");
             assertThat(sellerScopedOnboardingResponse.jsonPath().getString("qrCodeBase64"))
-                    .startsWith("iVBORw0KGgo");
+                    .startsWith("data:image/png;base64,iVBORw0KGgo");
         });
     }
 
@@ -184,7 +185,9 @@ class RegistrationOnboardingTest {
     void registerDoesNotRollbackSellerWhenProvisioningFails() {
         WireMock.reset();
         stubFor(post(urlEqualTo("/instance/create"))
-                .willReturn(aResponse().withStatus(500)));
+                .willReturn(aResponse()
+                        .withStatus(500)
+                        .withBody("I/O error on POST request for http://evolution:8080/instance/create: request timed out")));
 
         String email = "wa-fail-" + UUID.randomUUID() + "@test.com";
         Response registerResponse = givenWithCsrf(port)
@@ -215,10 +218,75 @@ class RegistrationOnboardingTest {
 
             assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
             assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("FAILED");
-            assertThat(onboardingResponse.jsonPath().getString("detail")).isNotBlank();
+            assertThat(onboardingResponse.jsonPath().getString("errorMessage"))
+                    .isEqualTo("We couldn't set up WhatsApp right now. Please try again.");
         });
 
         WireMock.verify(0, WireMock.deleteRequestedFor(WireMock.urlMatching("/instance/delete/.*")));
+    }
+
+    @Test
+    @DisplayName("Provisioning retries a timed-out instance creation and continues with its QR code")
+    void provisioningRetriesTimedOutInstanceCreation() {
+        WireMock.reset();
+        String scenario = "create-instance-timeout";
+        stubFor(post(urlEqualTo("/instance/create"))
+                .inScenario(scenario)
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("retry")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withFixedDelay(6_000)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {"instance":{"instanceName":"smarttijara-test","status":"created"}}
+                                """)));
+        stubFor(post(urlEqualTo("/instance/create"))
+                .inScenario(scenario)
+                .whenScenarioStateIs("retry")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {"instance":{"instanceName":"smarttijara-test","status":"created"}}
+                                """)));
+        stubFor(get(WireMock.urlMatching("/instance/connect/.*"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {"code":"2@test-qr-code-payload","count":1}
+                                """)));
+
+        Response registerResponse = givenWithCsrf(port)
+                .contentType(JSON)
+                .body(Map.of(
+                        "email", "timeout-retry-" + UUID.randomUUID() + "@test.com",
+                        "name", "Timeout Retry Seller",
+                        "password", "password123"
+                ))
+                .when()
+                .post("/api/auth/register");
+
+        assertThat(registerResponse.getStatusCode()).isEqualTo(201);
+        String token = registerResponse.jsonPath().getString("token");
+        String sellerId = registerResponse.jsonPath().getString("sellerId");
+        createdSellerId = UUID.fromString(sellerId);
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            Response onboardingResponse = given()
+                    .baseUri("http://localhost")
+                    .port(port)
+                    .header("Authorization", "Bearer " + token)
+                    .when()
+                    .get("/api/auth/whatsapp/onboarding");
+
+            assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("QR_READY");
+            assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("data:image/png;base64,iVBORw0KGgo");
+        });
+
+        WireMock.verify(WireMock.exactly(2), WireMock.postRequestedFor(urlEqualTo("/instance/create")));
     }
 
     @Test
@@ -292,8 +360,8 @@ class RegistrationOnboardingTest {
                     .get("/api/auth/whatsapp/onboarding");
 
             assertThat(onboardingResponse.getStatusCode()).isEqualTo(200);
-            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("AWAITING_SCAN");
-            assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("iVBORw0KGgo");
+            assertThat(onboardingResponse.jsonPath().getString("status")).isEqualTo("QR_READY");
+            assertThat(onboardingResponse.jsonPath().getString("qrCodeBase64")).startsWith("data:image/png;base64,iVBORw0KGgo");
         });
 
         // Verify that the instance creation was attempted during both initial registration and retry.

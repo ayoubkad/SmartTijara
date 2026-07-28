@@ -36,6 +36,7 @@ class AuthServiceRegisterConflictTest {
     @Mock private org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     @Mock private JwtUtils jwtUtils;
     @Mock private WhatsAppProvisioningService whatsAppProvisioningService;
+    @Mock private EvolutionOnboardingClient evolutionOnboardingClient;
     @Mock private WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
     @Mock private StringRedisTemplate redisTemplate;
     @Mock private RateLimitProperties rateLimitProperties;
@@ -51,6 +52,7 @@ class AuthServiceRegisterConflictTest {
                 passwordEncoder,
                 jwtUtils,
                 whatsAppProvisioningService,
+                evolutionOnboardingClient,
                 whatsAppRedisStatePublisher,
                 redisTemplate,
                 rateLimitProperties

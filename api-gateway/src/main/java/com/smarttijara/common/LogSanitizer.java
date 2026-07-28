@@ -19,4 +19,18 @@ public final class LogSanitizer {
         }
         return input.replace('\r', ' ').replace('\n', ' ');
     }
+
+    /**
+     * Preserves only the final four characters of a phone-like identifier for
+     * operational correlation. Do not log customer or seller phone numbers in
+     * full: application logs routinely outlive the transactional data store.
+     */
+    public static String maskPhone(String phone) {
+        if (phone == null) {
+            return null;
+        }
+        String normalized = sanitize(phone);
+        int visibleStart = Math.max(0, normalized.length() - 4);
+        return "****" + normalized.substring(visibleStart);
+    }
 }

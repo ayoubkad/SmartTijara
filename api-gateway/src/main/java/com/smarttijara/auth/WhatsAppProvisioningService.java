@@ -24,7 +24,11 @@ public class WhatsAppProvisioningService {
 
     private static final String INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
     private static final String PROVISIONING_LOCK_KEY_PREFIX = "smarttijara:wa:provisioning:lock:";
-    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(240);
+    private static final String PROVISIONING_FAILURE_MESSAGE =
+            "We couldn't set up WhatsApp right now. Please try again.";
+    /** Evolution QR payloads are intentionally short lived; the UI exposes a
+     * deterministic regeneration CTA after this deadline. */
+    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(60);
     // Lock TTL must exceed the worst-case total provisioning time (instance creation +
     // webhook sync + QR fetch retries). 10 minutes provides a generous safety margin over
     // the ~30-90 second typical flow, preventing lock expiry from allowing concurrent
@@ -56,6 +60,38 @@ public class WhatsAppProvisioningService {
 
     @Async
     public void provisionSellerInstance(UUID sellerId, String defaultInstanceName) {
+        provisionSellerInstanceInternal(sellerId, defaultInstanceName);
+    }
+
+    /**
+     * Used by the retry endpoint. Unlike initial registration this executes in
+     * the request thread so the endpoint can return the freshly generated QR
+     * payload instead of making the browser wait for a later polling cycle.
+     */
+    public void retrySellerInstance(UUID sellerId, String defaultInstanceName) {
+        purgeExistingInstance(sellerId, defaultInstanceName);
+        provisionSellerInstanceInternal(sellerId, defaultInstanceName);
+    }
+
+    private void purgeExistingInstance(UUID sellerId, String defaultInstanceName) {
+        String instanceName = resolveInstanceName(sellerId, defaultInstanceName);
+        log.info("Purging Evolution instance and clearing stale Redis keys for sellerId={} instance={}", sellerId, instanceName);
+        try {
+            evolutionOnboardingClient.deleteInstanceSynchronous(instanceName);
+        } catch (Exception ex) {
+            log.warn("Failed to delete Evolution instance during purge sellerId={} instance={} error={}",
+                    sellerId, instanceName, ex.getMessage());
+        }
+
+        try {
+            redisTemplate.delete("smarttijara:wa:qr:" + sellerId);
+            redisTemplate.delete("smarttijara:wa:error:" + sellerId);
+        } catch (Exception ex) {
+            log.warn("Failed to clear stale Redis keys during purge sellerId={} error={}", sellerId, ex.getMessage());
+        }
+    }
+
+    private void provisionSellerInstanceInternal(UUID sellerId, String defaultInstanceName) {
         if (whatsAppRedisStatePublisher.isReady(sellerId)) {
             log.info("Skipping WhatsApp provisioning because seller is already connected sellerId={}", sellerId);
             return;
@@ -74,13 +110,23 @@ public class WhatsAppProvisioningService {
                 return;
             }
 
+            Seller seller = sellerRepository.findById(sellerId).orElse(null);
+            if (seller != null) {
+                AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
+                if (status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED
+                        || status == AuthDTOs.WhatsAppProvisioningStatus.FAILED
+                        || status == AuthDTOs.WhatsAppProvisioningStatus.EXPIRED) {
+                    purgeExistingInstance(sellerId, defaultInstanceName);
+                }
+            }
+
             String qrCode = provisionAndFetchQr(sellerId, defaultInstanceName);
-            boolean stored = whatsAppRedisStatePublisher.storeQrCodeUnlessReady(sellerId, qrCode, WHATSAPP_QRCODE_TTL);
+            boolean stored = sellerPersistenceService.markOnboardingQrReady(sellerId, qrCode, WHATSAPP_QRCODE_TTL);
             if (!stored) {
                 log.info("Discarded WhatsApp QR because seller connected before provisioning completed sellerId={}", sellerId);
             }
         } catch (EvolutionInstanceAlreadyConnectedException exception) {
-            whatsAppRedisStatePublisher.markConnected(sellerId);
+            markSellerConnected(sellerId, defaultInstanceName);
             log.info("Marked WhatsApp connected from Evolution connect response sellerId={} error={}",
                     sellerId,
                     exception.getMessage());
@@ -89,7 +135,7 @@ public class WhatsAppProvisioningService {
                 String existingInstanceName = redisTemplate.opsForValue().get(INSTANCE_KEY_PREFIX + sellerId);
                 String instanceName = StringUtils.hasText(existingInstanceName) ? existingInstanceName : defaultInstanceName;
                 if (evolutionOnboardingClient.isInstanceConnected(instanceName)) {
-                    whatsAppRedisStatePublisher.markConnected(sellerId);
+                    markSellerConnected(sellerId, instanceName);
                     log.info("Provisioning failed but instance is connected in Evolution API; marked as READY. sellerId={}", sellerId);
                     return;
                 }
@@ -111,6 +157,12 @@ public class WhatsAppProvisioningService {
             }
         } finally {
             releaseProvisioningLock(lockKey, lockToken);
+        }
+    }
+
+    private void markSellerConnected(UUID sellerId, String instanceName) {
+        if (sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName)) {
+            whatsAppRedisStatePublisher.markConnected(sellerId);
         }
     }
 
@@ -136,11 +188,11 @@ public class WhatsAppProvisioningService {
         // before creating the new one to prevent memory leaks in the Evolution container.
         cleanupOrphanedInstance(sellerId, instanceName);
 
-        // Idempotent reuse: if an instance already exists and is alive in Evolution,
-        // reuse it instead of creating a new one. This synchronizes all open tabs
-        // to the exact same QR state and prevents orphaned session leaks.
-        if (isExistingInstanceAlive(sellerId, instanceName)) {
-            log.info("Reusing existing alive Evolution instance sellerId={} instance={}", sellerId, instanceName);
+        // Idempotent reuse: if an instance already exists in Evolution API,
+        // reuse it instead of creating a new one. This handles seller onboarding retries
+        // after disconnection without attempting a fresh /instance/create call.
+        if (isExistingInstanceInEvolution(sellerId, instanceName)) {
+            log.info("Reusing existing Evolution instance sellerId={} instance={}", sellerId, instanceName);
             evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhook(instanceName, sellerId);
             if (whatsAppRedisStatePublisher.isReady(sellerId)) {
                 return null;
@@ -163,14 +215,15 @@ public class WhatsAppProvisioningService {
         try {
             immediateQrCode = evolutionOnboardingClient.createInstance(instanceName);
         } catch (EvolutionApiException exception) {
-            if (exception.status().value() != HttpStatus.CONFLICT.value()) {
+            int statusValue = exception.status().value();
+            if (statusValue != HttpStatus.CONFLICT.value() && statusValue != HttpStatus.FORBIDDEN.value()) {
                 throw exception;
             }
             // Layer 2 safety net: Evolution already has this instance (created by another thread
-            // after lock TTL expiry). Fall through to fetchQrCodeWithRetry — both tabs converge
+            // or lingering session). Fall through to fetchQrCodeWithRetry — both tabs converge
             // on the SAME QR code from the same Evolution session.
-            log.info("Evolution instance already exists (409 CONFLICT — multi-tab convergence), "
-                    + "fetching QR sellerId={} instance={}", sellerId, instanceName);
+            log.info("Evolution instance already exists (status {} — multi-tab/reconnection convergence), "
+                    + "fetching QR sellerId={} instance={}", statusValue, sellerId, instanceName);
         }
 
         evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhook(instanceName, sellerId);
@@ -188,24 +241,16 @@ public class WhatsAppProvisioningService {
     }
 
     /**
-     * Checks if an existing Evolution instance is still alive and usable.
-     * This is the idempotency guard: prevents creating redundant parallel sessions
-     * when multiple tabs or retry requests arrive for the same seller.
+     * Checks if an Evolution instance already exists in Evolution API (whether connected or disconnected).
+     * Prevents calling /instance/create when retrying onboarding for a seller who disconnected.
      */
-    private boolean isExistingInstanceAlive(UUID sellerId, String instanceName) {
+    private boolean isExistingInstanceInEvolution(UUID sellerId, String instanceName) {
         try {
-            // Only check reuse for sellers still in PENDING_ONBOARDING
-            boolean isPending = sellerRepository.findById(sellerId)
-                    .map(s -> s.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING)
-                    .orElse(false);
-            if (!isPending) {
-                return false;
-            }
-            return evolutionOnboardingClient.isInstanceConnected(instanceName);
+            return evolutionOnboardingClient.doesInstanceExist(instanceName);
         } catch (Exception ex) {
-            log.warn("Instance health check failed sellerId={} instance={} error={}",
+            log.warn("Instance existence check failed sellerId={} instance={} error={}",
                     sellerId, instanceName, ex.getMessage());
-            return false; // Fail-safe: create a new instance if health check is inconclusive
+            return false; // Fail-safe: create a new instance if existence check is inconclusive
         }
     }
 
@@ -269,13 +314,9 @@ public class WhatsAppProvisioningService {
     }
 
     private static String resolveErrorDetail(RuntimeException exception) {
-        if (exception instanceof EvolutionApiException evolutionApiException
-                && StringUtils.hasText(evolutionApiException.detail())) {
-            return evolutionApiException.detail();
-        }
-        if (StringUtils.hasText(exception.getMessage())) {
-            return exception.getMessage();
-        }
-        return "WhatsApp provisioning failed.";
+        // Exception messages can include Evolution's URL, request path, or transport
+        // details. They remain in the server log above, but must never enter the
+        // onboarding response that is sent to a merchant.
+        return PROVISIONING_FAILURE_MESSAGE;
     }
 }

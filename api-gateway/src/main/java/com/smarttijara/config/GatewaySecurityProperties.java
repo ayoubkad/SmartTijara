@@ -19,9 +19,16 @@ public record GatewaySecurityProperties(
         @NotBlank String tenantHeaderName,
         @NotBlank String sellerHeaderName,
         @NotBlank String requestIdHeaderName,
+        @Valid InternalApiProperties internalApi,
         @Valid JwtProperties jwt,
         @Valid CorsProperties cors
 ) {
+
+    public record InternalApiProperties(
+            @NotBlank String headerName,
+            @NotBlank String secret
+    ) {
+    }
 
     public record JwtProperties(
             @NotBlank String secret,

@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useState, useEffect, useRef } from 'react';
+import { FormEvent, useState, useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useDashboardOverview, type DashboardSummary } from '@/hooks/useDashboardOverview';
 import api, { authStorage } from '@/lib/api';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getQrStatusMessage, toQrImageSrc } from '@/lib/whatsappConnectivity';
 import { fetchSellerProfile, isWhatsAppReady } from '@/lib/sellerProfile';
 
@@ -28,6 +28,7 @@ type MetricTone = 'danger' | 'warning' | 'ai' | 'success';
 interface MetricCardConfig {
   label: string;
   value: number;
+  period: string;
   tone: MetricTone;
   icon: typeof AlertTriangle;
 }
@@ -59,23 +60,7 @@ const toneClasses: Record<MetricTone, {
   },
 };
 
-function formatRelativeTime(value: string | null | undefined, now = new Date()): string {
-  if (!value) {
-    return 'Aucun message';
-  }
-  const timestamp = new Date(value).getTime();
-  if (isNaN(timestamp)) {
-    return 'Aucun message';
-  }
-  const minutes = Math.max(1, Math.round((now.getTime() - timestamp) / 60_000));
-
-  if (minutes < 60) {
-    return `il y a ${minutes} min`;
-  }
-
-  const hours = Math.round(minutes / 60);
-  return `il y a ${hours} h`;
-}
+import { formatRelativeTime } from '@/lib/formatRelativeTime';
 
 function getInitials(customerName: string): string {
   const cleanName = customerName.split('•')[0].trim();
@@ -96,116 +81,153 @@ function formatRate(value: number, total: number): string {
   return `${Math.round((value / total) * 100)}%`;
 }
 
-function MetricCard({ label, value, tone, icon: Icon }: MetricCardConfig) {
+function MetricCard({ label, value, period, tone, icon: Icon }: MetricCardConfig) {
   const classes = toneClasses[tone];
 
   return (
-    <section className={`rounded-lg border p-4 shadow-sm flex flex-col justify-between min-h-[100px] ${classes.card}`}>
+    <section className={`rounded-xl border p-4 shadow-sm flex flex-col justify-between min-h-[110px] ${classes.card}`}>
       <div className="flex items-center justify-between gap-3">
-        <p className="truncate text-sm font-semibold text-slate-600">{label}</p>
+        <div>
+          <p className="truncate text-xs font-bold uppercase tracking-wider text-slate-600">{label}</p>
+          <p className="text-[11px] font-semibold text-slate-400 mt-0.5">{period}</p>
+        </div>
         <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${classes.icon}`}>
           <Icon className="h-5 w-5" />
         </div>
       </div>
-      <p className={`mt-2 text-4xl font-bold leading-none ${classes.value}`}>{value}</p>
+      <p className={`mt-3 text-4xl font-bold leading-none ${classes.value}`}>{value}</p>
     </section>
   );
 }
 
 function StatusBar({ summary }: { summary: DashboardSummary }) {
   const isWhatsappDisconnected = !summary.whatsappConnected;
-  const statusClasses = isWhatsappDisconnected
-    ? 'border-red-200 bg-red-50 text-red-700'
-    : 'border-green-200 bg-green-50 text-green-700';
-  const lastMessageClasses = isWhatsappDisconnected ? 'text-red-800' : 'text-green-800';
-  const statusMessage = isWhatsappDisconnected
-    ? '🔴 WhatsApp déconnecté • L\'agent IA est en pause. Action requise.'
-    : `${summary.agentOnline ? 'Agent en ligne' : 'Agent hors ligne'} • ${summary.whatsappConnected ? 'WhatsApp connecté' : 'WhatsApp déconnecté'}`;
+
+  if (isWhatsappDisconnected) {
+    return (
+      <section className="rounded-xl border border-red-300 bg-red-50 p-4 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-600 text-white shadow-sm">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-red-950">⚠️ WhatsApp déconnecté — Tes clients ne reçoivent plus de réponses</h3>
+              <p className="text-xs text-red-700 mt-0.5">L&apos;agent IA est actuellement en pause. Reconnecte immédiatement ton téléphone pour réactiver le service.</p>
+            </div>
+          </div>
+          <Link
+            href="/dashboard/settings"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-red-700 px-4 py-2 text-xs font-bold text-white shadow-sm transition-all hover:bg-red-800"
+          >
+            Reconnecter maintenant
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      </section>
+    );
+  }
 
   return (
-    <section className={`flex flex-col gap-3 rounded-lg border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${statusClasses}`}>
+    <section className="flex flex-col gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between text-emerald-900">
       <div className="inline-flex min-w-0 items-center gap-2 text-sm font-bold">
         <div className="relative flex h-3 w-3 shrink-0 items-center justify-center">
-          {summary.agentOnline && summary.whatsappConnected ? (
-            <>
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-500 opacity-75"></span>
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-green-500"></span>
-            </>
-          ) : (
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500"></span>
-          )}
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75"></span>
+          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
         </div>
-        <span className="truncate">{statusMessage}</span>
+        <span className="truncate">{summary.agentOnline ? 'Agent en ligne' : 'Agent hors ligne'} • WhatsApp connecté</span>
       </div>
-      <p className={`shrink-0 text-sm font-semibold ${lastMessageClasses}`}>
-        Dernier message: {formatRelativeTime(summary.lastMessageAt)}
+      <p className="shrink-0 text-xs font-medium text-slate-500">
+        Dernier message: <span className="font-semibold text-slate-700">{formatRelativeTime(summary.lastMessageAt)}</span>
       </p>
     </section>
   );
 }
 
-function ActionRequiredPanel({ conversations }: { conversations: DashboardSummary['urgentConversations'] }) {
+import { EmptyState } from '@/components/EmptyState';
+
+function ActionRequiredPanel({
+  conversations,
+  onOpenTestModal,
+}: {
+  conversations: DashboardSummary['urgentConversations'];
+  onOpenTestModal: () => void;
+}) {
   return (
-    <section className="rounded-lg border border-slate-200 bg-white shadow-premium">
+    <section className="rounded-lg border border-slate-200 bg-white shadow-premium overflow-hidden">
       <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
         <div className="min-w-0">
           <h2 className="text-base font-bold text-slate-950">Action Required</h2>
-          <p className="mt-0.5 text-sm text-red-600">{conversations.length} conversations en attente</p>
+          <p className="mt-0.5 text-sm font-medium text-slate-500">{conversations.length} conversation{conversations.length > 1 ? 's' : ''} en attente</p>
         </div>
         <Link
           href="/dashboard/customers?status=REQUIRES_ATTENTION"
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700 transition-colors hover:bg-red-100"
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-bold text-slate-700 transition-colors hover:bg-slate-100"
         >
           Voir tout
           <ArrowRight className="h-4 w-4" />
         </Link>
       </div>
 
-      <div className="divide-y divide-slate-100">
-        {conversations.map((conversation) => {
-          let badgeClass = 'bg-slate-50 text-slate-700 border-slate-200';
-          if (conversation.classification === 'Demande Humaine') {
-            badgeClass = 'bg-red-50 text-red-700 border-red-200';
-          } else if (conversation.classification === 'Livraison') {
-            badgeClass = 'bg-blue-50 text-blue-700 border-blue-200';
-          }
+      {conversations.length === 0 ? (
+        <EmptyState
+          icon={CheckCircle2}
+          title="Tout est sous contrôle"
+          description="Aucune conversation ne nécessite ton attention pour le moment."
+          action={{
+            label: "Tester l'agent",
+            onClick: onOpenTestModal,
+            icon: Bot,
+          }}
+          className="border-0 shadow-none py-8 rounded-none"
+        />
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {conversations.map((conversation) => {
+            let badgeClass = 'bg-slate-50 text-slate-700 border-slate-200';
+            if (conversation.classification === 'Demande Humaine') {
+              badgeClass = 'bg-red-50 text-red-700 border-red-200';
+            } else if (conversation.classification === 'Livraison') {
+              badgeClass = 'bg-blue-50 text-blue-700 border-blue-200';
+            }
 
-          return (
-            <Link
-              key={conversation.id}
-              href="/dashboard/customers?status=REQUIRES_ATTENTION"
-              className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-slate-50 cursor-pointer"
-            >
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-600 text-sm font-bold text-white">
-                {getInitials(conversation.customerName)}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="truncate text-sm font-bold text-slate-950">{conversation.customerName}</p>
-                  <span className="shrink-0 text-xs font-semibold text-slate-500">
-                    {formatRelativeTime(conversation.updatedAt)}
-                  </span>
+            return (
+              <Link
+                key={conversation.id}
+                href="/dashboard/customers?status=REQUIRES_ATTENTION"
+                className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-slate-50 cursor-pointer"
+              >
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-600 text-sm font-bold text-white">
+                  {getInitials(conversation.customerName)}
                 </div>
-                <div className="mt-1 flex items-center gap-2">
-                  <p className="truncate text-sm font-normal text-slate-500" dir="auto">
-                    {conversation.lastMessageContent}
-                  </p>
-                  {conversation.classification && (
-                    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide ${badgeClass}`}>
-                      {conversation.classification}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="truncate text-sm font-bold text-slate-950">{conversation.customerName}</p>
+                    <span className="shrink-0 text-xs font-semibold text-slate-500">
+                      {formatRelativeTime(conversation.updatedAt)}
                     </span>
-                  )}
+                  </div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <p className="truncate text-sm font-normal text-slate-500" dir="auto">
+                      {conversation.lastMessageContent}
+                    </p>
+                    {conversation.classification && (
+                      <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide ${badgeClass}`}>
+                        {conversation.classification}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white border border-slate-200 text-slate-400 hover:text-brand-600 hover:border-brand-200 hover:bg-brand-50 shadow-sm transition-colors">
-                  <MessageSquareText className="h-4 w-4" />
+                <div className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white border border-slate-200 text-slate-400 hover:text-brand-600 hover:border-brand-200 hover:bg-brand-50 shadow-sm transition-colors">
+                    <MessageSquareText className="h-4 w-4" />
+                  </div>
                 </div>
-              </div>
-            </Link>
-          );
-        })}
-      </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
@@ -303,21 +325,37 @@ function QRCodeScannerCard({ summary }: { summary: DashboardSummary }) {
 function PerformanceSummary({ summary }: { summary: DashboardSummary['performanceWeekly'] }) {
   const conversationsCount = summary.conversationsCount;
   const items = [
-    { label: 'Conversations', value: summary.conversationsCount, meta: '7 jours' },
-    { label: 'Hot Leads', value: summary.hotLeadsCount, meta: formatRate(summary.hotLeadsCount, conversationsCount) },
-    { label: 'Resolved', value: summary.resolvedCount, meta: formatRate(summary.resolvedCount, conversationsCount) },
+    {
+      label: 'Conversations reçues',
+      value: summary.conversationsCount.toLocaleString(),
+      subtext: 'Total 7 derniers jours',
+    },
+    {
+      label: 'Hot Leads',
+      value: summary.hotLeadsCount.toLocaleString(),
+      subtext: `${summary.hotLeadsCount} sur ${conversationsCount} (${formatRate(summary.hotLeadsCount, conversationsCount)})`,
+    },
+    {
+      label: 'Conversations résolues',
+      value: summary.resolvedCount.toLocaleString(),
+      subtext: `${summary.resolvedCount} sur ${conversationsCount} (${formatRate(summary.resolvedCount, conversationsCount)})`,
+    },
   ];
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-premium">
-      <h2 className="text-base font-bold text-slate-950">Performance Summary</h2>
-      <div className="mt-4 divide-y divide-slate-100">
+      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <h2 className="text-base font-bold text-slate-950">Performance</h2>
+        <span className="text-xs font-semibold text-slate-500">7 derniers jours</span>
+      </div>
+      <div className="mt-3 divide-y divide-slate-100">
         {items.map((item) => (
           <div key={item.label} className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
-            <p className="text-sm font-semibold text-slate-600">{item.label}</p>
-            <p className="text-lg font-bold text-slate-950">
-              {item.value.toLocaleString()} <span className="text-sm text-emerald-700">({item.meta})</span>
-            </p>
+            <div>
+              <p className="text-sm font-semibold text-slate-700">{item.label}</p>
+              <p className="text-[11px] font-medium text-slate-400">{item.subtext}</p>
+            </div>
+            <p className="text-lg font-bold text-slate-950">{item.value}</p>
           </div>
         ))}
       </div>
@@ -325,7 +363,7 @@ function PerformanceSummary({ summary }: { summary: DashboardSummary['performanc
   );
 }
 
-function QuickActions({ onOpenAgentTest }: { onOpenAgentTest: () => void }) {
+function QuickActions({ onOpenTestModal }: { onOpenTestModal: () => void }) {
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-premium">
       <h2 className="text-base font-bold text-slate-950">Quick Actions</h2>
@@ -338,7 +376,7 @@ function QuickActions({ onOpenAgentTest }: { onOpenAgentTest: () => void }) {
           <ClipboardList className="h-4 w-4 text-orange-600" />
           Voir Hot Leads
         </Link>
-        <button type="button" onClick={onOpenAgentTest} className="btn-premium justify-start px-3 py-2">
+        <button type="button" onClick={onOpenTestModal} className="btn-premium justify-start px-3 py-2">
           <Bot className="h-4 w-4 text-blue-700" />
           Tester l&apos;agent
         </button>
@@ -347,7 +385,92 @@ function QuickActions({ onOpenAgentTest }: { onOpenAgentTest: () => void }) {
   );
 }
 
-function AgentTestModal({ onClose }: { onClose: () => void }) {
+interface ProductCountResponse {
+  totalElements: number;
+}
+
+interface AgentTestResponse {
+  agent_reply: string;
+}
+
+interface AgentTestMessage {
+  id: string;
+  author: 'merchant' | 'agent';
+  content: string;
+}
+
+const TEST_CONVERSATION_PHONE = '212000000000';
+
+async function fetchProductCount(): Promise<number> {
+  const response = await api.get<ProductCountResponse>('/api/products', {
+    params: { page: 0, size: 1 },
+  });
+  return response.data.totalElements;
+}
+
+function AgentTestModal({
+  onClose,
+  onTestCompleted,
+}: {
+  onClose: () => void;
+  onTestCompleted: () => void;
+}) {
+  const [message, setMessage] = useState('');
+  const [messages, setMessages] = useState<AgentTestMessage[]>([]);
+  const [isSending, setIsSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const content = message.trim();
+    const sellerId = authStorage.getSellerId();
+
+    if (!content || isSending) {
+      return;
+    }
+    if (!sellerId) {
+      setError('Votre session a expiré. Veuillez vous reconnecter.');
+      return;
+    }
+
+    setError(null);
+    setMessage('');
+    setMessages((current) => [
+      ...current,
+      { id: `merchant-${Date.now()}`, author: 'merchant', content },
+    ]);
+    setIsSending(true);
+
+    try {
+      const response = await api.post<AgentTestResponse>(
+        '/chat',
+        {
+          seller_id: sellerId,
+          user_id: TEST_CONVERSATION_PHONE,
+          message: content,
+          // A test conversation must not alter a real customer's chat history.
+          persist_history: false,
+        },
+        { baseURL: process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001' }
+      );
+      const reply = response.data.agent_reply?.trim();
+
+      if (!reply) {
+        throw new Error('Réponse vide de l\'agent.');
+      }
+
+      setMessages((current) => [
+        ...current,
+        { id: `agent-${Date.now()}`, author: 'agent', content: reply },
+      ]);
+      onTestCompleted();
+    } catch {
+      setError('Impossible d’obtenir une réponse de l’agent. Réessaie dans un instant.');
+    } finally {
+      setIsSending(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/45 px-4 py-6 backdrop-blur-sm">
       <section className="w-full max-w-lg rounded-lg border border-slate-200 bg-white shadow-2xl">
@@ -368,36 +491,76 @@ function AgentTestModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div className="space-y-4 px-5 py-5">
-          <div className="rounded-lg bg-slate-50 p-4 text-sm text-slate-700">
-            Client: Salam, wach had produit kayn daba?
+          <div className="max-h-72 space-y-3 overflow-y-auto rounded-lg bg-slate-50 p-4" aria-live="polite">
+            {messages.length === 0 ? (
+              <p className="text-sm text-slate-600">
+                Écris comme un client pour vérifier comment ton agent répond à ton catalogue.
+              </p>
+            ) : (
+              messages.map((chatMessage) => (
+                <div
+                  key={chatMessage.id}
+                  className={`rounded-lg p-3 text-sm ${
+                    chatMessage.author === 'agent'
+                      ? 'bg-blue-50 font-medium text-blue-800'
+                      : 'bg-white text-slate-700 shadow-sm'
+                  }`}
+                >
+                  <p className="mb-1 text-[11px] font-bold uppercase tracking-wide opacity-70">
+                    {chatMessage.author === 'agent' ? 'Agent' : 'Client test'}
+                  </p>
+                  <p className="whitespace-pre-wrap">{chatMessage.content}</p>
+                </div>
+              ))
+            )}
           </div>
-          <div className="rounded-lg bg-blue-50 p-4 text-sm font-medium text-blue-800">
-            Agent: Oui, il est disponible. Je peux vous confirmer la livraison selon votre ville.
-          </div>
-          <textarea
-            className="input-premium min-h-24 resize-none"
-            placeholder="Écrire un message de test"
-            aria-label="Message de test"
-          />
-          <button type="button" className="btn-brand w-full">
-            <MessageSquareText className="h-4 w-4" />
-            Envoyer test
-          </button>
+          <form onSubmit={handleSubmit} className="space-y-3">
+            <textarea
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              className="input-premium min-h-24 resize-none"
+              placeholder="Écrire un message de test"
+              aria-label="Message de test"
+              maxLength={1000}
+              disabled={isSending}
+            />
+            {error && <p className="text-sm font-medium text-red-700">{error}</p>}
+            <button type="submit" disabled={!message.trim() || isSending} className="btn-brand w-full">
+              {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquareText className="h-4 w-4" />}
+              {isSending ? 'Test en cours…' : 'Envoyer test'}
+            </button>
+          </form>
         </div>
       </section>
     </div>
   );
 }
 
+import { OnboardingChecklist } from '@/app/dashboard/components/OnboardingChecklist';
+
 export default function DashboardPage() {
   const { dashboardSummary, isLoading } = useDashboardOverview();
-  const [isAgentTestOpen, setIsAgentTestOpen] = useState(false);
+  const [isTestModalOpen, setIsTestModalOpen] = useState(false);
+  const [hasCompletedTest, setHasCompletedTest] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(true);
   const queryClient = useQueryClient();
   const reconciledRef = useRef(false);
+  const { data: productsCount = 0 } = useQuery({
+    queryKey: ['products', 'onboarding-count'],
+    queryFn: fetchProductCount,
+    staleTime: 60_000,
+  });
+
+  const openTestModal = () => setIsTestModalOpen(true);
 
   useEffect(() => {
     setMounted(true);
+    void fetchSellerProfile().then((profile) => {
+      if (profile) {
+        setOnboardingDismissed(Boolean(profile.onboardingDismissed));
+      }
+    });
   }, []);
 
   // ── Cross-service cache reconciliation ───────────────────────────────────
@@ -449,26 +612,30 @@ export default function DashboardPage() {
 
   const metrics: MetricCardConfig[] = [
     {
-      label: 'Requires Attention',
+      label: 'Action Requise',
       value: dashboardSummary.metrics.requiresAttentionCount,
+      period: 'En ce moment',
       tone: 'danger',
       icon: AlertTriangle,
     },
     {
-      label: 'Hot Leads Today',
+      label: 'Hot Leads',
       value: dashboardSummary.metrics.hotLeadsCount,
+      period: 'Aujourd\'hui',
       tone: 'warning',
       icon: Flame,
     },
     {
-      label: 'AI Handling',
+      label: 'Pris en charge par IA',
       value: dashboardSummary.metrics.aiHandlingCount,
+      period: 'Aujourd\'hui',
       tone: 'ai',
       icon: Bot,
     },
     {
-      label: 'Resolved Today',
+      label: 'Conversations Résolues',
       value: dashboardSummary.metrics.resolvedTodayCount,
+      period: 'Aujourd\'hui',
       tone: 'success',
       icon: CheckCircle2,
     },
@@ -489,6 +656,16 @@ export default function DashboardPage() {
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
       <StatusBar summary={dashboardSummary} />
 
+      {!onboardingDismissed && (
+        <OnboardingChecklist
+          productsCount={productsCount}
+          whatsappConnected={dashboardSummary.whatsappConnected}
+          hasCompletedTest={hasCompletedTest}
+          onOpenTestModal={openTestModal}
+          onDismiss={() => setOnboardingDismissed(true)}
+        />
+      )}
+
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-bold text-slate-950">Overview</h1>
         <p className="text-sm font-medium text-slate-500">Aujourd&apos;hui</p>
@@ -502,17 +679,25 @@ export default function DashboardPage() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         {dashboardSummary.whatsappConnected ? (
-          <ActionRequiredPanel conversations={dashboardSummary.urgentConversations} />
+          <ActionRequiredPanel
+            conversations={dashboardSummary.urgentConversations}
+            onOpenTestModal={openTestModal}
+          />
         ) : (
           <QRCodeScannerCard summary={dashboardSummary} />
         )}
         <div className="grid gap-5">
           <PerformanceSummary summary={dashboardSummary.performanceWeekly} />
-          <QuickActions onOpenAgentTest={() => setIsAgentTestOpen(true)} />
+          <QuickActions onOpenTestModal={openTestModal} />
         </div>
       </div>
 
-      {isAgentTestOpen && <AgentTestModal onClose={() => setIsAgentTestOpen(false)} />}
+      {isTestModalOpen && (
+        <AgentTestModal
+          onClose={() => setIsTestModalOpen(false)}
+          onTestCompleted={() => setHasCompletedTest(true)}
+        />
+      )}
     </div>
   );
 }

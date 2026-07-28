@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useTransition } from 'react';
 import api, { ProfileResponse, UpdateProfileRequest, ProblemDetail } from '@/lib/api';
 import { AxiosError } from 'axios';
+import { WhatsAppConnexionCard } from '@/components/WhatsAppConnexionCard';
 import { 
   User, 
   Mail, 
@@ -14,7 +15,7 @@ import {
   AlertCircle,
   CreditCard
 } from 'lucide-react';
-import { WhatsAppConnexionCard } from '@/components/WhatsAppConnexionCard';
+
 
 export default function SettingsPage() {
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
@@ -131,8 +132,6 @@ export default function SettingsPage() {
 
         {/* Main Content Area */}
         <div className="lg:col-span-2 space-y-8">
-          <WhatsAppConnexionCard />
-
           {/* Profile Form Card */}
           <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
             <div className="mb-8 flex items-center justify-between">
@@ -213,24 +212,30 @@ export default function SettingsPage() {
                   )}
                 </div>
 
-                <div className="space-y-2 sm:col-span-2 pt-4">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="currentPassword" className="text-sm font-bold uppercase tracking-wider text-slate-500">
-                      Current Password
-                    </label>
-                    <span className="text-[10px] text-brand-600 font-bold bg-brand-50 px-2 py-0.5 rounded uppercase">Security Check</span>
+                {formData.personalPhone.replace(/\D/g, '') !== (profile?.personalPhone || '').replace(/\D/g, '') && (
+                  <div className="space-y-2 sm:col-span-2 pt-2 animate-fade-in-up">
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-semibold text-amber-800 flex items-center gap-2 mb-2">
+                      <Shield className="h-4 w-4 shrink-0 text-amber-600" />
+                      Confirmation requise car tu modifies ton numéro WhatsApp.
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="currentPassword" className="text-sm font-bold uppercase tracking-wider text-slate-500">
+                        Current Password
+                      </label>
+                      <span className="text-[10px] text-amber-700 font-bold bg-amber-100 px-2 py-0.5 rounded uppercase">Security Check</span>
+                    </div>
+                    <input
+                      id="currentPassword"
+                      name="currentPassword"
+                      type="password"
+                      required
+                      value={formData.currentPassword}
+                      onChange={handleInputChange}
+                      className="input-premium w-full border-slate-200 bg-slate-50 focus:bg-white focus:ring-4 focus:ring-amber-100 focus:border-amber-500 transition-all"
+                      placeholder="Entrez votre mot de passe actuel pour confirmer"
+                    />
                   </div>
-                  <input
-                    id="currentPassword"
-                    name="currentPassword"
-                    type="password"
-                    value={formData.currentPassword}
-                    onChange={handleInputChange}
-                    className="input-premium w-full border-slate-200 bg-slate-50 focus:bg-white focus:ring-4 focus:ring-brand-100 focus:border-brand-500 transition-all"
-                    placeholder="Enter your password to confirm changes"
-                  />
-                  <p className="text-[11px] text-slate-400">Required only for sensitive profile updates.</p>
-                </div>
+                )}
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex justify-end">
@@ -254,6 +259,8 @@ export default function SettingsPage() {
               </div>
             </form>
           </div>
+
+          <WhatsAppConnexionCard />
 
           {/* Subscription Info Card */}
           <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm overflow-hidden relative">

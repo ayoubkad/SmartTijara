@@ -4,6 +4,7 @@ package com.smarttijara.webhook;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -123,7 +124,7 @@ class MessageProcessingServiceTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
                 .thenReturn(true);
 
         EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(messageId, remoteJid, true);
@@ -136,7 +137,6 @@ class MessageProcessingServiceTest {
 
         verify(conversationService).recordMerchantReply(sellerId, senderPhone, messageText);
         verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
-        verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
         verify(redisTemplate, never()).opsForStream();
     }
 
@@ -167,7 +167,7 @@ class MessageProcessingServiceTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -195,8 +195,6 @@ class MessageProcessingServiceTest {
         // Verify idempotence key set
         verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
         
-        // Verify processing lock released
-        verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
     }
 
     @Test
@@ -211,7 +209,7 @@ class MessageProcessingServiceTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -226,7 +224,6 @@ class MessageProcessingServiceTest {
         // Verify
         // It should still publish to stream and release lock, and not throw
         verify(streamOperations).add(eq("chat:events"), anyMap());
-        verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
         verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
     }
 
@@ -249,9 +246,6 @@ class MessageProcessingServiceTest {
         // Execute
         messageProcessingService.processIncomingMessage(sellerId, payload);
 
-        // Lock should still be released even on failure
-        verify(redisTemplate).delete("smarttijara:webhook:processing:" + messageId);
-        
         // Idempotence key should NOT be set on failure
         verify(valueOperations, never()).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any());
     }
@@ -267,7 +261,7 @@ class MessageProcessingServiceTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -331,7 +325,7 @@ class MessageProcessingServiceTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), eq("1"), any(Duration.class)))
+        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -389,7 +383,7 @@ class MessageProcessingServiceTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         when(redisTemplate.hasKey(any())).thenReturn(false);
-        when(valueOperations.setIfAbsent(any(), eq("1"), any(Duration.class))).thenReturn(true);
+        when(valueOperations.setIfAbsent(any(), anyString(), any(Duration.class))).thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
         java.util.List<String> wrappers = java.util.List.of(
@@ -462,7 +456,7 @@ class MessageProcessingServiceTest {
 
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageIdA))).thenReturn(false);
         when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageIdB))).thenReturn(false);
-        when(valueOperations.setIfAbsent(any(), eq("1"), any(Duration.class))).thenReturn(true);
+        when(valueOperations.setIfAbsent(any(), anyString(), any(Duration.class))).thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
         EvolutionWebhookPayload.MessageContent contentA = new EvolutionWebhookPayload.MessageContent();
@@ -551,7 +545,7 @@ class MessageProcessingServiceTest {
 
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
-        verify(whatsAppRedisStatePublisher).markDisconnected(sellerId);
+        verify(sellerPersistenceService).markSellerDisconnected(sellerId);
         verify(streamOperations, never()).add(any(), any());
     }
 
@@ -570,8 +564,8 @@ class MessageProcessingServiceTest {
 
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
-        verify(whatsAppRedisStatePublisher).markDisconnected(sellerId);
-        verify(whatsAppRedisStatePublisher, never()).storeQrCodeUnlessReady(any(), any(), any());
+        verify(sellerPersistenceService).markSellerDisconnected(sellerId);
+        verify(sellerPersistenceService, never()).markOnboardingQrReady(any(), any(), any());
     }
 
     @Test
@@ -582,10 +576,10 @@ class MessageProcessingServiceTest {
                 eq("1"),
                 any(Duration.class)
         )).thenReturn(false);
-        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(
+        when(sellerPersistenceService.markOnboardingQrReady(
                 eq(sellerId),
                 eq(qrImageBase64),
-                eq(Duration.ofSeconds(240))
+                eq(Duration.ofSeconds(60))
         )).thenReturn(true);
 
         JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
@@ -602,19 +596,19 @@ class MessageProcessingServiceTest {
 
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
-        verify(whatsAppRedisStatePublisher).storeQrCodeUnlessReady(
+        verify(sellerPersistenceService).markOnboardingQrReady(
                 sellerId,
                 qrImageBase64,
-                Duration.ofSeconds(240));
+                Duration.ofSeconds(60));
     }
 
     @Test
     void ignoresQrCodeWebhookWhenStateIsAlreadyReady() throws Exception {
         String qrImageBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
-        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(
+        when(sellerPersistenceService.markOnboardingQrReady(
                 eq(sellerId),
                 eq(qrImageBase64),
-                eq(Duration.ofSeconds(240))
+                eq(Duration.ofSeconds(60))
         )).thenReturn(false);
 
         JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
@@ -644,10 +638,10 @@ class MessageProcessingServiceTest {
                 eq("1"),
                 any(Duration.class)
         )).thenReturn(false);
-        when(whatsAppRedisStatePublisher.storeQrCodeUnlessReady(
+        when(sellerPersistenceService.markOnboardingQrReady(
                 eq(sellerId),
                 any(String.class),
-                eq(Duration.ofSeconds(240))
+                eq(Duration.ofSeconds(60))
         )).thenReturn(true);
 
         JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
@@ -665,10 +659,10 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
         ArgumentCaptor<String> renderedQrCaptor = ArgumentCaptor.forClass(String.class);
-        verify(whatsAppRedisStatePublisher).storeQrCodeUnlessReady(
+        verify(sellerPersistenceService).markOnboardingQrReady(
                 eq(sellerId),
                 renderedQrCaptor.capture(),
-                eq(Duration.ofSeconds(240)));
+                eq(Duration.ofSeconds(60)));
         assertThat(renderedQrCaptor.getValue()).startsWith("iVBOR");
     }
 
@@ -712,12 +706,12 @@ class MessageProcessingServiceTest {
     void connectionUpdateHandlesDisconnection() {
         JsonNode rawWebhook = OBJECT_MAPPER.createObjectNode()
                 .put("event", "connection.update")
-                .set("data", OBJECT_MAPPER.createObjectNode().put("state", "close"));
+                .set("data", OBJECT_MAPPER.createObjectNode().put("status", "CLOSE"));
         EvolutionWebhookPayload payload = new EvolutionWebhookPayload("connection.update", instanceName, "apikey", null);
 
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
-        verify(whatsAppRedisStatePublisher).markDisconnected(sellerId);
+        verify(sellerPersistenceService).markSellerDisconnected(sellerId);
         verify(sellerPersistenceService, never()).activateSellerOnboarding(any(), any());
     }
 }

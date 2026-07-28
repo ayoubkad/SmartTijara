@@ -9,7 +9,8 @@ spring:
     hikari:
       maximum-pool-size: 100
       minimum-idle: 20
-      connection-timeout: 30000
+      connection-timeout: ${HIKARI_CONNECTION_TIMEOUT_MS:3000}
+      validation-timeout: ${HIKARI_VALIDATION_TIMEOUT_MS:1000}
       idle-timeout: 600000
       max-lifetime: 1800000
   jpa:
@@ -22,6 +23,11 @@ spring:
   threads:
     virtual:
       enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: scheduler-
   mvc:
     problemdetails:
       enabled: true
@@ -90,6 +96,10 @@ resilience4j:
         failureRateThreshold: 60
         slowCallDurationThreshold: 45s
         waitDurationInOpenState: 1m
+      evolutionApi:
+        baseConfig: default
+        slowCallDurationThreshold: 10s
+        waitDurationInOpenState: 30s
 
 # 🚨 SECURITY WARNING: /actuator/prometheus is public for local Prometheus scraping.
 # IN PRODUCTION, this endpoint MUST be locked down via Firewall, VPC, or Basic Auth.
@@ -114,6 +124,9 @@ smarttijara:
     tenant-header-name: X-Tenant-ID
     seller-header-name: X-Seller-ID
     request-id-header-name: X-Request-ID
+    internal-api:
+      header-name: X-SmartTijara-Internal-Secret
+      secret: ${SMARTTIJARA_INTERNAL_API_SECRET}
     jwt:
       secret: ${SMARTTIJARA_SECURITY_JWT_SECRET}
       issuer: ${SMARTTIJARA_SECURITY_JWT_ISSUER:smarttijara}
@@ -147,7 +160,7 @@ smarttijara:
         - tenant-id: 00000000-0000-0000-0000-000000000000
           origin: http://localhost:3000
   ratelimit:
-    enabled: false          # ⚠️ DÉSACTIVÉ TEMPORAIREMENT — remettre `true` pour réactiver
+    enabled: ${SMARTTIJARA_RATELIMIT_ENABLED:true}
     redis:
       plan-key-prefix: smarttijara:ratelimit:plan
       counter-key-prefix: smarttijara:ratelimit:counter
@@ -176,6 +189,8 @@ smarttijara:
       - /health
       - /api/internal/**
       - /api/webhook/notify-seller
+      - /api/whatsapp/onboarding/**
+      - /api/auth/whatsapp/onboarding/**
   ai-service:
     base-url: ${AI_SERVICE_URL:http://localhost:8000}
     connect-timeout: 2s
@@ -220,6 +235,15 @@ smarttijara:
         max-pool-size: 4
         queue-capacity: 100
         await-termination-seconds: 5  # graceful shutdown (pool D)
+
+  # Safety-net only: webhooks remain the primary near-real-time source of truth.
+  # The bounded target count protects Evolution API and Redis/PostgreSQL during outages.
+  healthcheck:
+    batch-size: ${SMARTTIJARA_HEALTHCHECK_BATCH_SIZE:250}
+    max-sellers-per-run: ${SMARTTIJARA_HEALTHCHECK_MAX_SELLERS_PER_RUN:1000}
+    max-concurrent-checks: ${SMARTTIJARA_HEALTHCHECK_MAX_CONCURRENT_CHECKS:32}
+    max-jitter: ${SMARTTIJARA_HEALTHCHECK_MAX_JITTER:1s}
+    lock-at-most-for: ${SMARTTIJARA_HEALTHCHECK_LOCK_AT_MOST_FOR:10m}
 
     # Redis Stream Outbox Configuration
     stream:

@@ -12,7 +12,10 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -42,6 +45,9 @@ public class LiveChatDebouncer {
     private final ConversationService conversationService;
     private final SellerRepository sellerRepository;
     private final ThreadPoolTaskExecutor aiCallExecutor;
+    private final ScheduledExecutorService debounceScheduler;
+    /** One local wake-up per conversation; Redis remains the cross-replica source of truth. */
+    private final ConcurrentMap<DebounceKey, Boolean> scheduledFlushes = new ConcurrentHashMap<>();
 
     public LiveChatDebouncer(
             StringRedisTemplate redisTemplate,
@@ -49,7 +55,8 @@ public class LiveChatDebouncer {
             AiServiceClient aiServiceClient,
             ConversationService conversationService,
             SellerRepository sellerRepository,
-            @Qualifier("aiCallExecutor") ThreadPoolTaskExecutor aiCallExecutor
+            @Qualifier("aiCallExecutor") ThreadPoolTaskExecutor aiCallExecutor,
+            @Qualifier("liveChatDebounceScheduler") ScheduledExecutorService debounceScheduler
     ) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
@@ -57,6 +64,7 @@ public class LiveChatDebouncer {
         this.conversationService = conversationService;
         this.sellerRepository = sellerRepository;
         this.aiCallExecutor = aiCallExecutor;
+        this.debounceScheduler = debounceScheduler;
     }
 
     private static final String PUSH_AND_TOUCH_DEADLINE_LUA =
@@ -120,8 +128,20 @@ public class LiveChatDebouncer {
 
     private void scheduleFlush(UUID sellerId, String phone, long delayMs) {
         long safeDelayMs = Math.max(1, delayMs);
-        CompletableFuture.delayedExecutor(safeDelayMs, TimeUnit.MILLISECONDS)
-                .execute(() -> flushIfDue(sellerId, phone));
+        DebounceKey key = new DebounceKey(sellerId, phone);
+        if (scheduledFlushes.putIfAbsent(key, Boolean.TRUE) != null) {
+            return;
+        }
+        try {
+            debounceScheduler.schedule(() -> {
+                scheduledFlushes.remove(key);
+                flushIfDue(sellerId, phone);
+            }, safeDelayMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException rejected) {
+            scheduledFlushes.remove(key);
+            log.warn("Debounce scheduler saturated sellerId={} phone={}",
+                    sellerId, LogSanitizer.sanitize(phone));
+        }
     }
 
     private void flushIfDue(UUID sellerId, String phone) {
@@ -262,6 +282,9 @@ public class LiveChatDebouncer {
         private static FlushResult retryAfter(long retryAfterMs) {
             return new FlushResult(List.of(), retryAfterMs);
         }
+    }
+
+    private record DebounceKey(UUID sellerId, String phone) {
     }
 
     private void triggerAiInference(UUID sellerId, String phone, String message) {

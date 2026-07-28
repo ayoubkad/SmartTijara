@@ -13,8 +13,9 @@ import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 
 @Slf4j
@@ -27,9 +28,11 @@ public class AsyncConfig implements AsyncConfigurer {
     private final AsyncProperties properties;
     private final MeterRegistry meterRegistry;
 
-    // ✅ Dedicated pool for WhatsApp webhooks.
-    // Uses CallerRunsPolicy as a last resort because webhook arrival is unpredictable,
-    // but the low maxPoolSize prevents complete system saturation.
+    /**
+     * Dedicated pool for WhatsApp webhooks. Rejection is surfaced to the
+     * controller/upstream retry path instead of executing untrusted webhook
+     * work on a request thread during saturation.
+     */
     @Bean(name = "webhookExecutor")
     public ThreadPoolTaskExecutor webhookExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -37,9 +40,10 @@ public class AsyncConfig implements AsyncConfigurer {
         executor.setMaxPoolSize(properties.webhook().maxPoolSize());
         executor.setQueueCapacity(properties.webhook().queueCapacity());
         executor.setThreadNamePrefix("webhook-");
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);
+        executor.setTaskDecorator(new MdcTaskDecorator());
         executor.initialize();
 
         // ✅ FIX: monitor() after initialize()
@@ -103,6 +107,7 @@ public class AsyncConfig implements AsyncConfigurer {
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);
+        executor.setTaskDecorator(new MdcTaskDecorator());
         executor.initialize();
 
         ExecutorServiceMetrics.monitor(
@@ -132,9 +137,10 @@ public class AsyncConfig implements AsyncConfigurer {
         executor.setMaxPoolSize(props.maxPoolSize());
         executor.setQueueCapacity(props.queueCapacity());
         executor.setThreadNamePrefix("escalation-notify-");
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(props.awaitTerminationSeconds());
+        executor.setTaskDecorator(new MdcTaskDecorator());
         executor.initialize();
 
         ExecutorServiceMetrics.monitor(
@@ -152,31 +158,64 @@ public class AsyncConfig implements AsyncConfigurer {
     }
 
     /**
-     * Dedicated pool for @Async methods without a qualifier.
-     * Uses AbortPolicy to avoid strangling Tomcat threads (Bomb 1 fix).
-     * This overrides the default AsyncConfigurer executor.
+     * Java 21 Virtual Thread executor for non-blocking I/O operations (e.g. WhatsApp health check safety-net).
      */
-    @Override
-    public Executor getAsyncExecutor() {
+    @Bean(name = "virtualThreadExecutor", destroyMethod = "close")
+    public ExecutorService virtualThreadExecutor() {
+        log.info("virtualThreadExecutor initialized with Java 21 virtual threads");
+        return java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    /**
+     * Runs durable debounce wake-ups outside the JDK common pool. The debouncer
+     * coalesces these wake-ups to at most one scheduled task per conversation.
+     */
+    @Bean(name = "liveChatDebounceScheduler", destroyMethod = "shutdown")
+    public ScheduledThreadPoolExecutor liveChatDebounceScheduler() {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(
+                4,
+                Thread.ofPlatform().name("livechat-debounce-", 0).factory()
+        );
+        executor.setRemoveOnCancelPolicy(true);
+        executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        executor.setContinueExistingPeriodicTasksAfterShutdownPolicy(false);
+        ExecutorServiceMetrics.monitor(meterRegistry, executor, "livechat_debounce_scheduler");
+        return executor;
+    }
+
+    /** Dedicated and lifecycle-managed fallback for unqualified {@code @Async} methods. */
+    @Bean(name = "defaultAsyncExecutor")
+    public ThreadPoolTaskExecutor defaultAsyncExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(properties.defaultCorePoolSize());
         executor.setMaxPoolSize(properties.defaultMaxPoolSize());
         executor.setQueueCapacity(properties.defaultQueueCapacity());
         executor.setThreadNamePrefix("default-async-");
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(30);
+        executor.setTaskDecorator(new MdcTaskDecorator());
         executor.initialize();
+
+        ExecutorServiceMetrics.monitor(
+                meterRegistry,
+                executor.getThreadPoolExecutor(),
+                "default_async_executor"
+        );
         return executor;
+    }
+
+    @Override
+    public Executor getAsyncExecutor() {
+        return defaultAsyncExecutor();
     }
 
     @Override
     public AsyncUncaughtExceptionHandler getAsyncUncaughtExceptionHandler() {
         return (Throwable ex, Method method, Object... params) ->
-                log.error("Async exception in {}.{}() params={} error={}",
+                log.error("Async exception in {}.{}() errorType={}",
                         method.getDeclaringClass().getSimpleName(),
                         method.getName(),
-                        Arrays.toString(params),
-                        ex.getMessage(),
-                        ex
-                );
+                        ex.getClass().getSimpleName());
     }
 }

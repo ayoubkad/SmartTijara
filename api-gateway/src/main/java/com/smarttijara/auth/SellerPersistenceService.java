@@ -54,7 +54,7 @@ public class SellerPersistenceService {
                         existingSeller.getId(), existingSeller.getCreatedAt());
                 sellerRepository.deleteById(existingSeller.getId());
                 sellerRepository.flush();
-                cleanupRedisForSeller(existingSeller.getId());
+                afterCommit(() -> cleanupRedisForSeller(existingSeller.getId()));
             } else {
                 log.warn("Registration blocked: email already exists email={}", normalizedEmail);
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "EMAIL_ALREADY_EXISTS");
@@ -101,6 +101,53 @@ public class SellerPersistenceService {
             sellerRepository.saveAndFlush(seller);
             log.info("Marked onboarding status as FAILED in database for sellerId={}", sellerId);
         }
+    }
+
+    /**
+     * Persists the QR-ready state before publishing it to Redis. Keeping the
+     * publication in an after-commit callback ensures a poller never observes
+     * a QR that PostgreSQL would subsequently roll back.
+     */
+    @Transactional
+    public boolean markOnboardingQrReady(UUID sellerId, String qrCodeBase64, Duration qrTtl) {
+        Seller seller = sellerRepository.findById(sellerId).orElse(null);
+        if (seller == null || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+            return false;
+        }
+
+        seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN);
+        seller.setWhatsAppSetupAt(null);
+        sellerRepository.saveAndFlush(seller);
+        afterCommit(() -> whatsAppRedisStatePublisher.storeQrCodeUnlessReady(sellerId, qrCodeBase64, qrTtl));
+        return true;
+    }
+
+    /**
+     * Atomically transitions an unscanned onboarding session to EXPIRED. A
+     * concurrent connection webhook wins because READY is never overwritten.
+     */
+    @Transactional
+    public boolean markOnboardingExpired(UUID sellerId) {
+        Seller seller = sellerRepository.findById(sellerId).orElse(null);
+        if (seller == null || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+            return false;
+        }
+
+        AuthDTOs.WhatsAppProvisioningStatus currentStatus = seller.getWhatsAppStatus();
+        if (currentStatus != AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING
+                && currentStatus != AuthDTOs.WhatsAppProvisioningStatus.PENDING
+                && currentStatus != AuthDTOs.WhatsAppProvisioningStatus.PROVISIONING
+                && currentStatus != AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
+                && currentStatus != AuthDTOs.WhatsAppProvisioningStatus.EXPIRED) {
+            return false;
+        }
+
+        seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.EXPIRED);
+        seller.setWhatsAppSetupAt(null);
+        sellerRepository.saveAndFlush(seller);
+        afterCommit(() -> whatsAppRedisStatePublisher.markExpiredUnlessReady(sellerId));
+        log.info("Marked onboarding QR as expired sellerId={}", sellerId);
+        return true;
     }
 
     @Transactional
@@ -154,6 +201,7 @@ public class SellerPersistenceService {
         AuthDTOs.WhatsAppProvisioningStatus currentStatus = seller.getWhatsAppStatus();
         if (currentStatus != AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING
                 && currentStatus != AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
+                && currentStatus != AuthDTOs.WhatsAppProvisioningStatus.EXPIRED
                 && currentStatus != AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED) {
             log.warn("Rejecting activation from ineligible status sellerId={} currentStatus={}",
                     sellerId, currentStatus);
@@ -164,18 +212,18 @@ public class SellerPersistenceService {
         seller.setWhatsAppSetupAt(java.time.Instant.now());
         sellerRepository.saveAndFlush(seller);
 
-        // Evict the Redis status cache so the API Gateway immediately reads
-        // the authoritative READY state from PostgreSQL on the next request,
-        // rather than serving a stale DISCONNECTED filter.
-        setStatusCacheToReady(sellerId);
-
-        // Evict the Redis plan cache so the gateway immediately re-evaluates the plan
-        try {
-            redisTemplate.delete("plan:" + sellerId);
-        } catch (Exception e) {
-            log.warn("Failed to evict Redis plan cache during activation sellerId={} error={}",
-                    sellerId, e.getMessage());
-        }
+        afterCommit(() -> {
+            setStatusCacheToReady(sellerId);
+            // Keep this legacy key eviction while older gateway nodes may still
+            // use it during a rolling deployment. The canonical key is cleared
+            // by the plan resolver on the next plan change.
+            try {
+                redisTemplate.delete("plan:" + sellerId);
+                redisTemplate.delete("smarttijara:ratelimit:plan:" + sellerId);
+            } catch (Exception e) {
+                log.warn("Failed to evict Redis plan cache during activation sellerId={}", sellerId);
+            }
+        });
 
         log.info("Seller WhatsApp onboarding activated sellerId={} previousStatus={}", sellerId, currentStatus);
         return true;
@@ -213,7 +261,7 @@ public class SellerPersistenceService {
     @Transactional
     public void resetOnboarding(UUID sellerId) {
         Seller seller = sellerRepository.findById(sellerId).orElse(null);
-        if (seller == null) {
+        if (seller == null || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY) {
             return;
         }
         seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING);
@@ -254,9 +302,41 @@ public class SellerPersistenceService {
         // filters and gateways immediately read the authoritative AWAITING_SCAN.
         // We DELETE (not SET to READY) because the actual AWAITING_SCAN status
         // will be populated by storeQrCodeUnlessReady during provisioning.
-        whatsAppRedisStatePublisher.evictStatusCache(sellerId);
+        afterCommit(() -> whatsAppRedisStatePublisher.evictStatusCache(sellerId));
 
         log.info("Reconnected disconnected seller for QR regeneration sellerId={}", sellerId);
         return true;
+    }
+
+    @Transactional
+    public boolean markSellerDisconnected(UUID sellerId) {
+        int updated = sellerRepository.markWhatsAppDisconnectedIfNeeded(
+                sellerId,
+                AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED
+        );
+        if (updated == 0) {
+            return false;
+        }
+
+        // This write is intentionally performed after the database transaction
+        // commits. Publishing the Redis state first could expose DISCONNECTED
+        // even when the database update later rolls back.
+        afterCommit(() -> whatsAppRedisStatePublisher.markDisconnected(sellerId));
+        log.info("Marked seller WhatsApp status as DISCONNECTED sellerId={}", sellerId);
+        return true;
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        org.springframework.transaction.support.TransactionSynchronizationManager
+                .registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        action.run();
+                    }
+                });
     }
 }

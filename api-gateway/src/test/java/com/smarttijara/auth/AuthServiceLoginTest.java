@@ -34,6 +34,7 @@ class AuthServiceLoginTest {
     @Mock private PasswordEncoder passwordEncoder;
     @Mock private JwtUtils jwtUtils;
     @Mock private WhatsAppProvisioningService whatsAppProvisioningService;
+    @Mock private EvolutionOnboardingClient evolutionOnboardingClient;
     @Mock private WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
     @Mock private StringRedisTemplate redisTemplate;
     @Mock private RateLimitProperties rateLimitProperties;
@@ -52,6 +53,7 @@ class AuthServiceLoginTest {
                 passwordEncoder,
                 jwtUtils,
                 whatsAppProvisioningService,
+                evolutionOnboardingClient,
                 whatsAppRedisStatePublisher,
                 redisTemplate,
                 rateLimitProperties

@@ -74,13 +74,20 @@ public class GlobalExceptionHandler {
             log.error("Unhandled gateway error for text/prometheus endpoint requestId={}", RequestLoggingFilter.getRequestId(request), exception);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .contentType(org.springframework.http.MediaType.TEXT_PLAIN)
-                    .body("Internal server error: " + exception.getMessage());
+                    .body("Internal server error.");
         }
 
         ErrorMapping mapping = mapException(exception);
 
         if (mapping.logLevel() == LogLevel.ERROR) {
-            log.error("Unhandled gateway error requestId={}", RequestLoggingFilter.getRequestId(request), exception);
+            if (exception instanceof EvolutionApiException evolutionException) {
+                log.error("Evolution downstream request failed requestId={} status={} errorType={}",
+                        RequestLoggingFilter.getRequestId(request),
+                        evolutionException.status(),
+                        exception.getClass().getSimpleName());
+            } else {
+                log.error("Unhandled gateway error requestId={}", RequestLoggingFilter.getRequestId(request), exception);
+            }
         } else if (mapping.logLevel() == LogLevel.WARN) {
             log.warn("Client error requestId={}: {}", RequestLoggingFilter.getRequestId(request), LogSanitizer.sanitize(mapping.detail()));
         }
@@ -148,7 +155,7 @@ public class GlobalExceptionHandler {
             return new ErrorMapping(
                     status,
                     ApiErrorCode.INTERNAL_ERROR,
-                    evolutionException.getMessage(),
+                    safeEvolutionDetail(status),
                     LogLevel.ERROR
             );
         } else {
@@ -159,6 +166,15 @@ public class GlobalExceptionHandler {
                     LogLevel.ERROR
             );
         }
+    }
+
+    private static String safeEvolutionDetail(HttpStatus status) {
+        return switch (status) {
+            case BAD_REQUEST -> "The WhatsApp request could not be completed.";
+            case NOT_FOUND -> "The WhatsApp session is not available.";
+            case TOO_MANY_REQUESTS -> "The WhatsApp service is busy. Please retry shortly.";
+            default -> "The WhatsApp service is temporarily unavailable.";
+        };
     }
 
     private record ErrorMapping(HttpStatus status, ApiErrorCode code, String detail, LogLevel logLevel) {

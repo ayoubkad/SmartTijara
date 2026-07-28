@@ -33,7 +33,9 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Recover;
+import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
@@ -48,7 +50,6 @@ public class EvolutionOnboardingClient {
     private static final String CREATE_INSTANCE_PATH = "/instance/create";
     private static final String CONNECT_INSTANCE_PATH = "/instance/connect/{instanceName}";
     private static final String DELETE_INSTANCE_PATH = "/instance/delete/{instanceName}";
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
     private static final int QR_FETCH_MAX_ATTEMPTS = 3;
     private static final Duration QR_FETCH_RETRY_DELAY = Duration.ofSeconds(5);
     private static final int QR_IMAGE_SIZE = 320;
@@ -56,6 +57,8 @@ public class EvolutionOnboardingClient {
     private static final int DELETE_MAX_ATTEMPTS = 3;
     private static final Duration DELETE_INITIAL_RETRY_DELAY = Duration.ofSeconds(2);
     private static final double DELETE_RETRY_MULTIPLIER = 2.0;
+    private static final String SAFE_UPSTREAM_FAILURE_MESSAGE =
+            "WhatsApp connection service is temporarily unavailable. Please try again.";
     private static final AtomicInteger DELETE_THREAD_COUNTER = new AtomicInteger();
 
     private final EvolutionApiProperties properties;
@@ -68,12 +71,12 @@ public class EvolutionOnboardingClient {
     @PostConstruct
     void initRestClient() {
         HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(REQUEST_TIMEOUT)
+                .connectTimeout(properties.connectTimeout())
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();
 
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(REQUEST_TIMEOUT);
+        requestFactory.setReadTimeout(properties.readTimeout());
 
         this.restClient = RestClient.builder()
                 .baseUrl(properties.baseUrl())
@@ -96,6 +99,16 @@ public class EvolutionOnboardingClient {
         return fetchQrCodeWithRetry(instanceName);
     }
 
+    /**
+     * A timed-out create request is safe to retry: Evolution either did not create the
+     * instance, or the retry receives its 409 response, which the provisioning service
+     * resolves by fetching the existing instance's QR code.
+     */
+    @Retryable(
+            retryFor = {ResourceAccessException.class, RetryableEvolutionApiException.class},
+            maxAttempts = 3,
+            backoff = @Backoff(delay = 500, multiplier = 2.0, maxDelay = 2_000)
+    )
     public String createInstance(String instanceName) {
         Assert.hasText(instanceName, "Instance name must not be blank");
 
@@ -108,6 +121,45 @@ public class EvolutionOnboardingClient {
                 .body(JsonNode.class);
 
         return extractQrCodeBase64(createResponse);
+    }
+
+    @Recover
+    public String recoverCreateInstance(EvolutionApiException ex, String instanceName) {
+        if (ex.status() != null) {
+            int statusValue = ex.status().value();
+            if (statusValue == HttpStatus.CONFLICT.value() || statusValue == HttpStatus.FORBIDDEN.value()) {
+                log.info("Evolution instance creation returned status {} (existing instance convergence). Re-throwing for fallback. instance={}",
+                        statusValue, instanceName);
+                throw ex;
+            }
+        }
+        log.error(
+                "Failed to create Evolution instance after retries. instance={} status={} error={}",
+                instanceName,
+                ex.status(),
+                ex.getMessage()
+        );
+        throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, SAFE_UPSTREAM_FAILURE_MESSAGE);
+    }
+
+    @Recover
+    public String recoverCreateInstance(ResourceAccessException ex, String instanceName) {
+        log.error(
+                "Failed to create Evolution instance due to network/timeout error after retries. instance={} error={}",
+                instanceName,
+                ex.getMessage()
+        );
+        throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, SAFE_UPSTREAM_FAILURE_MESSAGE);
+    }
+
+    @Recover
+    public String recoverCreateInstance(Exception ex, String instanceName) {
+        log.error(
+                "Failed to create Evolution instance due to unexpected error after retries. instance={} error={}",
+                instanceName,
+                ex.getMessage()
+        );
+        throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, SAFE_UPSTREAM_FAILURE_MESSAGE);
     }
 
     public String fetchQrCodeWithRetry(String instanceName) {
@@ -134,6 +186,17 @@ public class EvolutionOnboardingClient {
     public void deleteInstanceSynchronous(String instanceName) {
         Assert.hasText(instanceName, "Instance name must not be blank");
         try {
+            // Attempt best-effort logout first to clear Baileys session files on disk
+            try {
+                restClient.delete()
+                        .uri("/instance/logout/{instanceName}", instanceName)
+                        .retrieve()
+                        .toBodilessEntity();
+                log.info("Evolution instance logged out synchronously. instance={}", instanceName);
+            } catch (Exception ex) {
+                log.debug("Evolution instance logout skipped/ignored. instance={} error={}", instanceName, ex.getMessage());
+            }
+
             executeDeleteInstance(instanceName);
             log.info("Evolution instance deleted synchronously. instance={}", instanceName);
         } catch (EvolutionApiException ex) {
@@ -220,7 +283,14 @@ public class EvolutionOnboardingClient {
     }
 
     private void handleCreateError(HttpRequest request, ClientHttpResponse response) throws IOException {
-        throw new EvolutionApiException(response.getStatusCode(), extractErrorDetail(response, "Failed to create WhatsApp instance."));
+        String detail = extractErrorDetail(response, "Failed to create WhatsApp instance.");
+        if (response.getStatusCode().is5xxServerError()) {
+            throw new RetryableEvolutionApiException(response.getStatusCode(), detail);
+        }
+        // 403/409 often mean a concurrent or pre-existing instance. They are
+        // handled by the provisioning service immediately and must not burn all
+        // retry attempts before the QR refresh fallback can run.
+        throw new EvolutionApiException(response.getStatusCode(), detail);
     }
 
     private void handleDeleteError(HttpRequest request, ClientHttpResponse response) throws IOException {
@@ -310,23 +380,114 @@ public class EvolutionOnboardingClient {
         return connectedNode != null && connectedNode.isBoolean() && connectedNode.asBoolean();
     }
 
-    public boolean isInstanceConnected(String instanceName) {
+    /**
+     * Checks the Evolution session state without conflating an unavailable or
+     * malformed upstream response with a confirmed session disconnect.
+     */
+    public InstanceConnectionState getInstanceConnectionState(String instanceName) {
         Assert.hasText(instanceName, "Instance name must not be blank");
         try {
             JsonNode response = restClient.get()
                     .uri("/instance/connectionState/{instanceName}", instanceName)
                     .retrieve()
                     .body(JsonNode.class);
-            return isConnectedInstance(response);
+            return extractConnectionState(response);
         } catch (Exception exception) {
             log.warn("Failed to check WhatsApp instance connection state via Evolution API. instance={} error={}",
                     instanceName, exception.getMessage());
-            return false;
+            return InstanceConnectionState.UNKNOWN;
         }
+    }
+
+    /**
+     * Retained for provisioning flows that only need a positive connected
+     * assertion. Safety-net callers must use {@link #getInstanceConnectionState(String)}.
+     */
+    public boolean isInstanceConnected(String instanceName) {
+        return getInstanceConnectionState(instanceName) == InstanceConnectionState.CONNECTED;
+    }
+
+    /**
+     * Checks if an instance already exists in Evolution API (whether connected or disconnected).
+     * Returns true if connectionState is CONNECTED or DISCONNECTED.
+     */
+    public boolean doesInstanceExist(String instanceName) {
+        InstanceConnectionState state = getInstanceConnectionState(instanceName);
+        return state == InstanceConnectionState.CONNECTED || state == InstanceConnectionState.DISCONNECTED;
+    }
+
+    private InstanceConnectionState extractConnectionState(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return InstanceConnectionState.UNKNOWN;
+        }
+
+        for (JsonNode candidate : new JsonNode[] {
+                node,
+                node.path("instance"),
+                node.path("data"),
+                node.path("data").path("instance"),
+                node.path("response"),
+                node.path("response").path("instance")
+        }) {
+            InstanceConnectionState state = extractDirectConnectionState(candidate);
+            if (state != InstanceConnectionState.UNKNOWN) {
+                return state;
+            }
+        }
+        return InstanceConnectionState.UNKNOWN;
+    }
+
+    private InstanceConnectionState extractDirectConnectionState(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return InstanceConnectionState.UNKNOWN;
+        }
+
+        for (String field : new String[] {"state", "connectionStatus", "connection_state", "status", "connection_status"}) {
+            JsonNode valueNode = node.get(field);
+            if (valueNode != null && valueNode.isTextual()) {
+                String value = valueNode.asText();
+                if (isConnectedValue(value)) {
+                    return InstanceConnectionState.CONNECTED;
+                }
+                if (isDisconnectedValue(value)) {
+                    return InstanceConnectionState.DISCONNECTED;
+                }
+            }
+        }
+
+        JsonNode connectedNode = node.get("connected");
+        if (connectedNode != null && connectedNode.isBoolean()) {
+            return connectedNode.asBoolean()
+                    ? InstanceConnectionState.CONNECTED
+                    : InstanceConnectionState.DISCONNECTED;
+        }
+
+        JsonNode messageNode = node.get("message");
+        if (messageNode != null && messageNode.isTextual()) {
+            String message = messageNode.asText().toLowerCase(java.util.Locale.ROOT);
+            if (message.contains("already connected") || message.contains("already_connected")) {
+                return InstanceConnectionState.CONNECTED;
+            }
+        }
+        return InstanceConnectionState.UNKNOWN;
     }
 
     private boolean isConnectedValue(String value) {
         return "open".equalsIgnoreCase(value) || "connected".equalsIgnoreCase(value);
+    }
+
+    private boolean isDisconnectedValue(String value) {
+        return "close".equalsIgnoreCase(value)
+                || "closed".equalsIgnoreCase(value)
+                || "disconnected".equalsIgnoreCase(value)
+                || "logout".equalsIgnoreCase(value);
+    }
+
+    public enum InstanceConnectionState {
+        CONNECTED,
+        DISCONNECTED,
+        /** The upstream could not be reached or did not provide an authoritative state. */
+        UNKNOWN
     }
 
     private void sleepBeforeQrRetry(String instanceName) {

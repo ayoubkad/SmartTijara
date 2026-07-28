@@ -1,6 +1,9 @@
 package com.smarttijara.exception;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smarttijara.security.RequestLoggingFilter;
@@ -75,5 +78,32 @@ class GlobalExceptionHandlerEmailConflictTest {
         EmailAlreadyExistsResponse body = (EmailAlreadyExistsResponse) response.getBody();
         assertThat(body.error()).isEqualTo(EmailAlreadyExistsResponse.ERROR_CODE);
         assertThat(body.redirect()).isEqualTo(EmailAlreadyExistsResponse.LOGIN_REDIRECT);
+    }
+
+    @Test
+    @DisplayName("Evolution error detail is never exposed in REST problem payloads")
+    void replacesDownstreamEvolutionDetailWithStablePublicMessage() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler(apiProblemFactory);
+        EvolutionApiException exception = new EvolutionApiException(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "upstream response contains apikey=do-not-disclose"
+        );
+        when(request.getRequestURI()).thenReturn("/api/webhook/notify-seller");
+        when(apiProblemFactory.create(
+                eq(HttpStatus.INTERNAL_SERVER_ERROR),
+                eq(ApiErrorCode.INTERNAL_ERROR),
+                anyString(),
+                eq(request)
+        )).thenReturn(org.springframework.http.ProblemDetail.forStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        ResponseEntity<?> response = handler.handleException(exception, request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        verify(apiProblemFactory).create(
+                eq(HttpStatus.INTERNAL_SERVER_ERROR),
+                eq(ApiErrorCode.INTERNAL_ERROR),
+                eq("The WhatsApp service is temporarily unavailable."),
+                eq(request)
+        );
     }
 }

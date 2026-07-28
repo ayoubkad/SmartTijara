@@ -23,6 +23,7 @@ public class WhatsAppRedisStatePublisher {
     public static final String STATUS_READY = "READY";
     public static final String STATUS_DISCONNECTED = "DISCONNECTED";
     public static final String STATUS_AWAITING_SCAN = "AWAITING_SCAN";
+    public static final String STATUS_EXPIRED = "EXPIRED";
     public static final String STATUS_FAILED = "FAILED";
 
     private static final String STATUS_KEY_PREFIX = "smarttijara:wa:status:";
@@ -33,6 +34,7 @@ public class WhatsAppRedisStatePublisher {
     private static final String WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX = "smarttijara:whatsapp:status:";
     private static final String REVISION_KEY_PREFIX = "smarttijara:wa:revision:";
     private static final String QR_UPDATED_AT_KEY_PREFIX = "smarttijara:wa:qr:updated_at:";
+    private static final String ONBOARDING_STARTED_AT_KEY_PREFIX = "smarttijara:wa:onboarding:started_at:";
     private static final String EVENTS_CHANNEL_PREFIX = "smarttijara:wa:events:";
 
     private static final RedisScript<Long> SET_STATUS_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
@@ -43,6 +45,7 @@ public class WhatsAppRedisStatePublisher {
             end
             redis.call('SET', KEYS[1], ARGV[2])
             redis.call('DEL', KEYS[2])
+            redis.call('SET', KEYS[3], ARGV[3])
             return 1
             """,
             Long.class
@@ -55,7 +58,7 @@ public class WhatsAppRedisStatePublisher {
                 return 0
             end
             redis.call('SET', KEYS[1], ARGV[2])
-            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6])
+            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8])
             return 1
             """,
             Long.class
@@ -70,6 +73,7 @@ public class WhatsAppRedisStatePublisher {
             redis.call('SET', KEYS[1], ARGV[2])
             redis.call('SET', KEYS[2], ARGV[3], 'EX', tonumber(ARGV[4]))
             redis.call('SET', KEYS[7], ARGV[5])
+            redis.call('SET', KEYS[8], ARGV[5])
             redis.call('DEL', KEYS[3], KEYS[4], KEYS[5], KEYS[6])
             return 1
             """,
@@ -84,7 +88,7 @@ public class WhatsAppRedisStatePublisher {
             end
             redis.call('SET', KEYS[1], ARGV[2])
             redis.call('SET', KEYS[2], ARGV[3])
-            redis.call('DEL', KEYS[3], KEYS[4], KEYS[5])
+            redis.call('DEL', KEYS[3], KEYS[4], KEYS[5], KEYS[6], KEYS[7])
             return 1
             """,
             Long.class
@@ -93,7 +97,7 @@ public class WhatsAppRedisStatePublisher {
     private static final RedisScript<Long> MARK_CONNECTED_SCRIPT = new DefaultRedisScript<>(
             """
             redis.call('SET', KEYS[1], ARGV[1])
-            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6])
+            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8])
             return 1
             """,
             Long.class
@@ -103,6 +107,19 @@ public class WhatsAppRedisStatePublisher {
             """
             redis.call('SET', KEYS[1], ARGV[1])
             redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5])
+            return 1
+            """,
+            Long.class
+    );
+
+    private static final RedisScript<Long> MARK_EXPIRED_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
+            """
+            local current = redis.call('GET', KEYS[1])
+            if current == ARGV[1] then
+                return 0
+            end
+            redis.call('SET', KEYS[1], ARGV[2])
+            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8])
             return 1
             """,
             Long.class
@@ -130,9 +147,10 @@ public class WhatsAppRedisStatePublisher {
     public boolean beginProvisioningUnlessReady(UUID sellerId) {
         Long updated = redisTemplate.execute(
                 SET_STATUS_UNLESS_READY_SCRIPT,
-                List.of(statusKey(sellerId), errorKey(sellerId)),
+                List.of(statusKey(sellerId), errorKey(sellerId), onboardingStartedAtKey(sellerId)),
                 STATUS_READY,
-                STATUS_PROVISIONING
+                STATUS_PROVISIONING,
+                Instant.now().toString()
         );
         boolean changed = changed(updated);
         if (changed) {
@@ -150,7 +168,9 @@ public class WhatsAppRedisStatePublisher {
                         errorKey(sellerId),
                         legacyQrKey(sellerId),
                         dashboardOverviewCacheKey(sellerId),
-                        whatsappSettingsStatusCacheKey(sellerId)
+                        whatsappSettingsStatusCacheKey(sellerId),
+                        qrUpdatedAtKey(sellerId),
+                        onboardingStartedAtKey(sellerId)
                 ),
                 STATUS_READY,
                 STATUS_PENDING
@@ -176,7 +196,8 @@ public class WhatsAppRedisStatePublisher {
                         legacyQrKey(sellerId),
                         dashboardOverviewCacheKey(sellerId),
                         whatsappSettingsStatusCacheKey(sellerId),
-                        qrUpdatedAtKey(sellerId)
+                        qrUpdatedAtKey(sellerId),
+                        onboardingStartedAtKey(sellerId)
                 ),
                 STATUS_READY,
                 STATUS_AWAITING_SCAN,
@@ -200,7 +221,9 @@ public class WhatsAppRedisStatePublisher {
                         errorKey(sellerId),
                         qrKey(sellerId),
                         dashboardOverviewCacheKey(sellerId),
-                        whatsappSettingsStatusCacheKey(sellerId)
+                        whatsappSettingsStatusCacheKey(sellerId),
+                        qrUpdatedAtKey(sellerId),
+                        onboardingStartedAtKey(sellerId)
                 ),
                 STATUS_READY,
                 STATUS_FAILED,
@@ -225,7 +248,8 @@ public class WhatsAppRedisStatePublisher {
                 errorKey(sellerId),
                 dashboardOverviewCacheKey(sellerId),
                 whatsappSettingsStatusCacheKey(sellerId),
-                qrUpdatedAtKey(sellerId)
+                qrUpdatedAtKey(sellerId),
+                onboardingStartedAtKey(sellerId)
         ));
         publishStateChange(sellerId, "connection.connected");
     }
@@ -249,7 +273,9 @@ public class WhatsAppRedisStatePublisher {
                         legacyQrKey(sellerId),
                         errorKey(sellerId),
                         dashboardOverviewCacheKey(sellerId),
-                        whatsappSettingsStatusCacheKey(sellerId)
+                        whatsappSettingsStatusCacheKey(sellerId),
+                        qrUpdatedAtKey(sellerId),
+                        onboardingStartedAtKey(sellerId)
                 ),
                 STATUS_READY
         );
@@ -269,6 +295,46 @@ public class WhatsAppRedisStatePublisher {
                 STATUS_DISCONNECTED
         );
         publishStateChange(sellerId, "connection.disconnected");
+    }
+
+    /**
+     * Atomically invalidates a QR code unless a concurrent webhook already
+     * marked the instance connected. The database transition is performed by
+     * {@code SellerPersistenceService} before this post-commit cache update.
+     */
+    public boolean markExpiredUnlessReady(UUID sellerId) {
+        Long updated = redisTemplate.execute(
+                MARK_EXPIRED_UNLESS_READY_SCRIPT,
+                List.of(
+                        statusKey(sellerId),
+                        qrKey(sellerId),
+                        legacyQrKey(sellerId),
+                        errorKey(sellerId),
+                        dashboardOverviewCacheKey(sellerId),
+                        whatsappSettingsStatusCacheKey(sellerId),
+                        qrUpdatedAtKey(sellerId),
+                        onboardingStartedAtKey(sellerId)
+                ),
+                STATUS_READY,
+                STATUS_EXPIRED
+        );
+        boolean changed = changed(updated);
+        if (changed) {
+            publishStateChange(sellerId, "onboarding.expired");
+        }
+        return changed;
+    }
+
+    public java.util.Optional<Instant> getOnboardingStartedAt(UUID sellerId) {
+        String value = redisTemplate.opsForValue().get(onboardingStartedAtKey(sellerId));
+        if (!StringUtils.hasText(value)) {
+            return java.util.Optional.empty();
+        }
+        try {
+            return java.util.Optional.of(Instant.parse(value));
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return java.util.Optional.empty();
+        }
     }
 
     public void publishStateChange(UUID sellerId, String eventType) {
@@ -307,6 +373,10 @@ public class WhatsAppRedisStatePublisher {
 
     private static String qrUpdatedAtKey(UUID sellerId) {
         return QR_UPDATED_AT_KEY_PREFIX + sellerId;
+    }
+
+    private static String onboardingStartedAtKey(UUID sellerId) {
+        return ONBOARDING_STARTED_AT_KEY_PREFIX + sellerId;
     }
 
     private static boolean changed(Long value) {

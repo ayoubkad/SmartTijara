@@ -40,6 +40,14 @@ public class AuthController {
         return authService.updateProfile(requireSellerId(authenticatedSeller), request);
     }
 
+    @PostMapping("/onboarding/dismiss")
+    public ResponseEntity<Void> dismissOnboarding(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+    ) {
+        authService.dismissOnboarding(requireSellerId(authenticatedSeller));
+        return ResponseEntity.ok().build();
+    }
+
     @GetMapping("/prompt")
     public PromptResponse getPrompt(
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller

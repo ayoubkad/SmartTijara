@@ -95,6 +95,14 @@ export type WhatsAppProvisioningStatus =
     | 'DISCONNECTED'
     | 'FAILED';
 
+/** Public state machine returned by /api/whatsapp/onboarding/{sellerId}. */
+export type WhatsAppOnboardingStatus =
+    | 'INITIALIZING'
+    | 'QR_READY'
+    | 'CONNECTED'
+    | 'EXPIRED'
+    | 'FAILED';
+
 export interface RegisterRequest {
   name: string;       // required
   email: string;
@@ -130,9 +138,9 @@ export interface OnboardingRequiredError {
 }
 
 export interface WhatsAppOnboardingResponse {
-  status: WhatsAppProvisioningStatus;
+  status: WhatsAppOnboardingStatus;
   qrCodeBase64: string | null;
-  detail: string | null;
+  errorMessage: string | null;
 }
 
 export interface ProfileResponse {
@@ -142,6 +150,7 @@ export interface ProfileResponse {
   personalPhone: string;
   plan: 'FREE' | 'STARTER' | 'PRO';
   whatsappStatus: WhatsAppProvisioningStatus | null;
+  onboardingDismissed?: boolean;
 }
 
 export const ONBOARDING_REASON_PARAM = 'reason';

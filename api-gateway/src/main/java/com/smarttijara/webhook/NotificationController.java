@@ -2,6 +2,12 @@ package com.smarttijara.webhook;
 
 import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
+import com.smarttijara.common.LogSanitizer;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -37,7 +43,7 @@ public class NotificationController {
     private final StringRedisTemplate redisTemplate;
 
     @PostMapping("/notify-seller")
-    public ResponseEntity<Void> notifySeller(@RequestBody NotifySellerRequest request) {
+    public ResponseEntity<Void> notifySeller(@Valid @RequestBody NotifySellerRequest request) {
         log.info("Received notify-seller request for sellerId={}", request.sellerId());
 
         // Idempotency: AI agent retries (Gemini double-tool-call, Spring retry,
@@ -74,7 +80,8 @@ public class NotificationController {
 
         try {
             evolutionApiService.sendTextMessage(seller.getId(), phone, message);
-            log.info("Sent WhatsApp notification to seller {} on phone {}", seller.getId(), phone);
+            log.info("Sent WhatsApp notification to seller {} on phone {}",
+                    seller.getId(), LogSanitizer.maskPhone(phone));
         } catch (Exception e) {
             // On send failure, drop the idempotency key so a legitimate retry
             // from upstream actually reaches the seller.
@@ -121,12 +128,11 @@ public class NotificationController {
     }
 
     public record NotifySellerRequest(
-            UUID sellerId,
-            String customerName,
-            String city,
-            String address,
-            String productName,
-            String idempotencyKey
+            @NotNull UUID sellerId,
+            @NotBlank @Size(max = 256) String customerName,
+            @NotBlank @Size(max = 256) String city,
+            @NotBlank @Size(max = 1_000) String address,
+            @NotBlank @Size(max = 256) String productName,
+            @Size(max = 128) @Pattern(regexp = "[A-Za-z0-9._:-]*") String idempotencyKey
     ) {}
 }
-

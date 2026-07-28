@@ -1,6 +1,7 @@
 package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.config.EvolutionApiProperties;
 import com.smarttijara.exception.EvolutionApiException;
 import com.smarttijara.exception.EvolutionInstanceNotFoundException;
@@ -60,6 +61,10 @@ public class EvolutionApiService {
                 .build();
     }
 
+    @io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker(
+            name = "evolutionApi",
+            fallbackMethod = "sendTextCircuitFallback"
+    )
     @Retryable(
             value = {EvolutionApiException.class, ResourceAccessException.class},
             maxAttempts = 2,
@@ -68,7 +73,8 @@ public class EvolutionApiService {
     public void sendTextMessage(UUID sellerId, String userId, String text) {
         String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
         if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
-            log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp dispatch for sellerId={}, phone={}. Skipping outbound HTTP call entirely to save resources.", sellerId, userId);
+            log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp dispatch sellerId={} phone={}",
+                    sellerId, LogSanitizer.maskPhone(userId));
             return;
         }
 
@@ -109,25 +115,32 @@ public class EvolutionApiService {
         }
     }
 
+    @SuppressWarnings("unused")
+    private void sendTextCircuitFallback(UUID sellerId, String userId, String text, Throwable cause) {
+        meterRegistry.counter("gateway.evolution.circuit_open").increment();
+        throw new EvolutionApiException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "WhatsApp delivery is temporarily unavailable."
+        );
+    }
+
     @Recover
     public void recoverSendText(Exception exception, UUID sellerId, String userId, String text) {
         meterRegistry.counter("gateway.evolution.send_failed").increment();
         if (exception instanceof EvolutionApiException evolutionException) {
             log.error(
-                    "Final failure sending WhatsApp message via Evolution sellerId={} userId={} status={} detail={}",
+                    "Final failure sending WhatsApp message via Evolution sellerId={} userId={} status={} errorType={}",
                     sellerId,
-                    userId,
+                    LogSanitizer.maskPhone(userId),
                     evolutionException.status(),
-                    evolutionException.detail(),
-                    evolutionException
+                    exception.getClass().getSimpleName()
             );
         } else {
             log.error(
-                    "Final failure sending WhatsApp message via Evolution due to connection/system issue. sellerId={} userId={} error={}",
+                    "Final failure sending WhatsApp message via Evolution due to connection/system issue sellerId={} userId={} errorType={}",
                     sellerId,
-                    userId,
-                    exception.getMessage(),
-                    exception
+                    LogSanitizer.maskPhone(userId),
+                    exception.getClass().getSimpleName()
             );
         }
         throw new EvolutionApiException(

@@ -55,10 +55,22 @@ public interface AuthDTOs {
     }
 
     record WhatsAppOnboardingResponse(
-            WhatsAppProvisioningStatus status,
+            WhatsAppOnboardingStatus status,
             String qrCodeBase64,
-            String detail
+            String errorMessage
     ) {
+    }
+
+    /**
+     * Public onboarding contract.  This intentionally does not expose the more
+     * granular persistence states used by the gateway internally.
+     */
+    enum WhatsAppOnboardingStatus {
+        INITIALIZING,
+        QR_READY,
+        CONNECTED,
+        EXPIRED,
+        FAILED
     }
 
     record ProfileResponse(
@@ -67,7 +79,8 @@ public interface AuthDTOs {
             String email,
             String personalPhone,
             SellerPlan plan,
-            WhatsAppProvisioningStatus whatsappStatus
+            WhatsAppProvisioningStatus whatsappStatus,
+            boolean onboardingDismissed
     ) {
         public static ProfileResponse fromEntity(Seller seller) {
             return new ProfileResponse(
@@ -76,7 +89,8 @@ public interface AuthDTOs {
                     seller.getEmail(),
                     seller.getPersonalPhone(),
                     seller.getPlan(),
-                    seller.getWhatsAppStatus()
+                    seller.getWhatsAppStatus(),
+                    seller.getOnboardingDismissedAt() != null
             );
         }
     }
@@ -96,6 +110,8 @@ public interface AuthDTOs {
         READY,
         /** QR is available and waiting for a phone scan. */
         AWAITING_SCAN,
+        /** The QR was not scanned before its onboarding deadline. */
+        EXPIRED,
         DISCONNECTED,
         FAILED
     }

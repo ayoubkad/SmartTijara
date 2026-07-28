@@ -35,6 +35,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -47,7 +49,7 @@ public class MessageProcessingService {
     private static final Duration WEBHOOK_IDEMPOTENCE_TTL = Duration.ofHours(24);
     private static final Duration WEBHOOK_PROCESSING_TTL = Duration.ofMinutes(5);
     /** Covers several Evolution QR rotations (~20s each) before Redis expiry. */
-    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(240);
+    private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(60);
     private static final Duration WHATSAPP_QRCODE_ALERT_TTL = Duration.ofMinutes(30);
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
     private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:";
@@ -64,6 +66,10 @@ public class MessageProcessingService {
     private static final String FALLBACK_SMS_MESSAGE =
             "Alerte SmartTijara : Votre assistant IA est en pause suite à une déconnexion WhatsApp. "
                     + "Rendez-vous sur votre tableau de bord pour scanner le nouveau QR code.";
+    private static final RedisScript<Long> RELEASE_PROCESSING_LOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+            Long.class
+    );
 
     /**
      * Async non-blocking retry scheduler for webhook activation.
@@ -189,11 +195,12 @@ public class MessageProcessingService {
                 }
 
                 String processingKey = "smarttijara:webhook:processing:" + messageId;
+                String processingToken = UUID.randomUUID().toString();
 
                 try {
                     Boolean acquiredProcessingLock = redisTemplate
                             .opsForValue()
-                            .setIfAbsent(processingKey, "1", WEBHOOK_PROCESSING_TTL);
+                            .setIfAbsent(processingKey, processingToken, WEBHOOK_PROCESSING_TTL);
 
                     if (!Boolean.TRUE.equals(acquiredProcessingLock)) {
                         continue;
@@ -293,7 +300,7 @@ public class MessageProcessingService {
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
                     } finally {
-                        redisTemplate.delete(processingKey);
+                        releaseProcessingLock(processingKey, processingToken);
                     }
                 } catch (Exception exception) {
                     log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
@@ -312,6 +319,14 @@ public class MessageProcessingService {
             log.warn("Failed to invalidate dashboard overview cache sellerId={} error={}",
                     sellerId,
                     logSafe(exception.getMessage()));
+        }
+    }
+
+    private void releaseProcessingLock(String processingKey, String processingToken) {
+        try {
+            redisTemplate.execute(RELEASE_PROCESSING_LOCK_SCRIPT, List.of(processingKey), processingToken);
+        } catch (Exception exception) {
+            log.warn("Failed to release webhook processing lease");
         }
     }
 
@@ -472,7 +487,7 @@ public class MessageProcessingService {
 
     private void markWhatsappDisconnected(UUID sellerId) {
         try {
-            whatsAppRedisStatePublisher.markDisconnected(sellerId);
+            sellerPersistenceService.markSellerDisconnected(sellerId);
             log.info("WhatsApp disconnected (manual or forced logout) sellerId={}", sellerId);
         } catch (Exception exception) {
             log.warn("Failed to mark WhatsApp disconnected sellerId={} error={}",
@@ -593,7 +608,7 @@ public class MessageProcessingService {
     }
 
     private boolean storeQrCodeUnlessConnected(UUID sellerId, String qrCodeBase64) {
-        return whatsAppRedisStatePublisher.storeQrCodeUnlessReady(sellerId, qrCodeBase64, WHATSAPP_QRCODE_TTL);
+        return sellerPersistenceService.markOnboardingQrReady(sellerId, qrCodeBase64, WHATSAPP_QRCODE_TTL);
     }
 
     private void triggerFallbackSmsIfNeeded(UUID sellerId) {

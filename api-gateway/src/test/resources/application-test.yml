@@ -17,6 +17,8 @@ spring:
 
 smarttijara:
   security:
+    internal-api:
+      secret: smarttijara-test-internal-secret-at-least-32-bytes
     jwt:
       secret: smarttijara-test-jwt-secret-at-least-32-bytes
       issuer: smarttijara

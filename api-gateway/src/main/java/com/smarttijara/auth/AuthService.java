@@ -5,6 +5,7 @@ import com.smarttijara.security.JwtUtils;
 import com.smarttijara.webhook.WhatsAppRedisStatePublisher;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -32,9 +33,10 @@ public class AuthService {
     private static final String WHATSAPP_ERROR_KEY_PREFIX = "smarttijara:wa:error:";
     private static final String INSTANCE_PREFIX = "smarttijara-";
     private static final String DEFAULT_ROLE = "SELLER";
-    private static final String PROVISIONING_START_FAILED_MESSAGE = "Failed to start WhatsApp provisioning.";
-    private static final String QR_EXPIRED_MESSAGE = "Your WhatsApp QR code has expired. Please retry.";
-    private static final String WHATSAPP_DISCONNECTED_MESSAGE = "WhatsApp is disconnected. Please retry setup.";
+    private static final String WHATSAPP_PROVISIONING_FAILED_MESSAGE =
+            "We couldn't set up WhatsApp right now. Please try again.";
+    private static final String QR_EXPIRED_MESSAGE =
+            "Le code QR a expiré. Veuillez en générer un nouveau pour poursuivre la connexion.";
     private static final String REGISTRATION_ACCEPTED_MESSAGE =
             "Registration completed successfully. The QR code will be generated later.";
     private static final String LOGIN_BAD_CREDENTIALS_MESSAGE = "Invalid email or password.";
@@ -47,6 +49,7 @@ public class AuthService {
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final WhatsAppProvisioningService whatsAppProvisioningService;
+    private final EvolutionOnboardingClient evolutionOnboardingClient;
     private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties rateLimitProperties;
@@ -128,20 +131,36 @@ public class AuthService {
         return AuthDTOs.ProfileResponse.fromEntity(seller);
     }
 
+    public void dismissOnboarding(UUID sellerId) {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seller not found."));
+        seller.setOnboardingDismissedAt(java.time.Instant.now());
+        sellerRepository.save(seller);
+    }
+
     public AuthDTOs.ProfileResponse updateProfile(UUID sellerId, AuthDTOs.UpdateProfileRequest request) {
         Seller seller = sellerRepository.findById(sellerId)
                 .orElseThrow(() -> new RuntimeException("Seller not found"));
 
-        if (StringUtils.hasText(request.currentPassword())
+        String newNormalizedPhone = PhoneNumberUtils.normalize(request.personalPhone());
+        String currentPhone = seller.getPersonalPhone();
+        // A missing value is still a modification when a number already exists.
+        // Otherwise an attacker with a stolen session could clear the phone number
+        // without supplying the current password.
+        boolean isPhoneModified = !Objects.equals(newNormalizedPhone, currentPhone);
+
+        if (isPhoneModified) {
+            if (!StringUtils.hasText(request.currentPassword())
+                    || !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+                throw new InvalidLoginPasswordException();
+            }
+        } else if (StringUtils.hasText(request.currentPassword())
                 && !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
             throw new InvalidLoginPasswordException();
         }
 
         seller.setName(request.name().trim());
-        
-        // Robustness: Normalize phone number before saving
-        String normalizedPhone = PhoneNumberUtils.normalize(request.personalPhone());
-        seller.setPersonalPhone(normalizedPhone);
+        seller.setPersonalPhone(newNormalizedPhone);
 
         Seller saved = sellerRepository.save(seller);
 
@@ -167,28 +186,67 @@ public class AuthService {
         }
 
         String qrCodeBase64 = redisTemplate.opsForValue().get(WHATSAPP_QR_KEY_PREFIX + sellerId);
-
-        String detail = null;
-        if (status == AuthDTOs.WhatsAppProvisioningStatus.READY) {
-            qrCodeBase64 = null;
-        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
-                && !StringUtils.hasText(qrCodeBase64)) {
-            // Fallback: if status is awaiting scan but QR expired in Redis,
-            // we revert to PENDING_ONBOARDING to allow the next provisioning task or webhook to recover
-            // without showing a terminal error to the user.
-            status = AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
-            detail = "Refreshing WhatsApp QR code...";
-        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED) {
-            detail = WHATSAPP_DISCONNECTED_MESSAGE;
-        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.FAILED) {
-            detail = redisTemplate.opsForValue().get(WHATSAPP_ERROR_KEY_PREFIX + sellerId);
+        if (isOnboardingAwaitingScan(status) && isOnboardingTimedOut(sellerId, status, qrCodeBase64)) {
+            // The persistence service only expires non-connected rows. This is
+            // important when a connection.update webhook wins the race at the
+            // same instant as the timeout check.
+            if (sellerPersistenceService.markOnboardingExpired(sellerId)) {
+                status = AuthDTOs.WhatsAppProvisioningStatus.EXPIRED;
+                qrCodeBase64 = null;
+            } else {
+                status = sellerRepository.findById(sellerId)
+                        .map(Seller::getWhatsAppStatus)
+                        .orElse(status);
+                if (status == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+                    qrCodeBase64 = null;
+                }
+            }
         }
 
-        return new AuthDTOs.WhatsAppOnboardingResponse(status, qrCodeBase64, detail);
+        String errorMessage = null;
+        if (status == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+            qrCodeBase64 = null;
+        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.EXPIRED) {
+            qrCodeBase64 = null;
+            errorMessage = QR_EXPIRED_MESSAGE;
+        } else if (status == AuthDTOs.WhatsAppProvisioningStatus.FAILED) {
+            // Do not surface provider / transport values retained by older Redis
+            // entries. The public contract only ever receives this safe text.
+            errorMessage = WHATSAPP_PROVISIONING_FAILED_MESSAGE;
+        }
+
+        return new AuthDTOs.WhatsAppOnboardingResponse(
+                toPublicOnboardingStatus(status),
+                toDataUri(qrCodeBase64),
+                errorMessage
+        );
     }
 
     public AuthDTOs.WhatsAppOnboardingResponse retryWhatsAppProvisioning(UUID sellerId) {
-        // ── Handle explicit reconnection from DISCONNECTED ──
+        // ── 1. Check DB onboarding status first ──
+        Seller seller = sellerRepository.findById(sellerId).orElse(null);
+        if (seller != null && seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+            log.info("Seller is already CONNECTED/READY in DB, returning CONNECTED for retry sellerId={}", sellerId);
+            return new AuthDTOs.WhatsAppOnboardingResponse(
+                    AuthDTOs.WhatsAppOnboardingStatus.CONNECTED,
+                    null,
+                    null
+            );
+        }
+
+        // ── 2. Fallback: Query Evolution API directly ──
+        String instanceName = INSTANCE_PREFIX + sellerId;
+        if (evolutionOnboardingClient.isInstanceConnected(instanceName)) {
+            log.info("Evolution API reports instance is CONNECTED. Syncing DB to READY sellerId={}", sellerId);
+            sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
+            return new AuthDTOs.WhatsAppOnboardingResponse(
+                    AuthDTOs.WhatsAppOnboardingStatus.CONNECTED,
+                    null,
+                    null
+            );
+        }
+
+        // ── 3. Handle explicit reconnection from DISCONNECTED ──
         // When a previously-connected seller drops their WhatsApp session,
         // the DB still holds DISCONNECTED. Transition to AWAITING_SCAN so the
         // onboarding page can display a fresh QR code and the OnboardingStatusFilter
@@ -203,10 +261,14 @@ public class AuthService {
         }
 
         try {
-            whatsAppProvisioningService.provisionSellerInstance(sellerId, INSTANCE_PREFIX + sellerId);
+            sellerPersistenceService.resetOnboarding(sellerId);
+            // A retry must return the new QR in this response when Evolution is
+            // reachable. Running it synchronously avoids a stale-code race in
+            // the browser while preserving the distributed provisioning lock.
+            whatsAppProvisioningService.retrySellerInstance(sellerId, instanceName);
         } catch (RuntimeException provisioningStartError) {
             log.error("Could not start WhatsApp provisioning retry sellerId={}", sellerId, provisioningStartError);
-            whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, PROVISIONING_START_FAILED_MESSAGE);
+            whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, WHATSAPP_PROVISIONING_FAILED_MESSAGE);
         }
 
         return getWhatsAppOnboarding(sellerId);
@@ -258,6 +320,53 @@ public class AuthService {
         } catch (IllegalArgumentException exception) {
             return AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING;
         }
+    }
+
+    private boolean isOnboardingTimedOut(
+            UUID sellerId,
+            AuthDTOs.WhatsAppProvisioningStatus status,
+            String qrCodeBase64
+    ) {
+        java.util.Optional<java.time.Instant> startedAt = whatsAppRedisStatePublisher.getOnboardingStartedAt(sellerId);
+        if (startedAt.isPresent()) {
+            return java.time.Duration.between(startedAt.get(), java.time.Instant.now()).compareTo(java.time.Duration.ofSeconds(60)) >= 0;
+        }
+
+        // A QR-ready state without its payload cannot be scanned. Treat it as
+        // expired so the merchant gets a single explicit recovery action rather
+        // than an infinite loading spinner after Redis eviction/restart.
+        return status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
+                && !StringUtils.hasText(qrCodeBase64);
+    }
+
+    private static boolean isOnboardingAwaitingScan(AuthDTOs.WhatsAppProvisioningStatus status) {
+        return status == AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING
+                || status == AuthDTOs.WhatsAppProvisioningStatus.PENDING
+                || status == AuthDTOs.WhatsAppProvisioningStatus.PROVISIONING
+                || status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN;
+    }
+
+    private static AuthDTOs.WhatsAppOnboardingStatus toPublicOnboardingStatus(
+            AuthDTOs.WhatsAppProvisioningStatus status
+    ) {
+        if (status == null) {
+            return AuthDTOs.WhatsAppOnboardingStatus.INITIALIZING;
+        }
+        return switch (status) {
+            case READY -> AuthDTOs.WhatsAppOnboardingStatus.CONNECTED;
+            case AWAITING_SCAN -> AuthDTOs.WhatsAppOnboardingStatus.QR_READY;
+            case EXPIRED, DISCONNECTED -> AuthDTOs.WhatsAppOnboardingStatus.EXPIRED;
+            case FAILED -> AuthDTOs.WhatsAppOnboardingStatus.FAILED;
+            case PENDING_ONBOARDING, PENDING, PROVISIONING -> AuthDTOs.WhatsAppOnboardingStatus.INITIALIZING;
+        };
+    }
+
+    private static String toDataUri(String qrCodeBase64) {
+        if (!StringUtils.hasText(qrCodeBase64)) {
+            return null;
+        }
+        String trimmed = qrCodeBase64.trim();
+        return trimmed.startsWith("data:image/") ? trimmed : "data:image/png;base64," + trimmed;
     }
 
     private static String normalizeEmail(String email) {
