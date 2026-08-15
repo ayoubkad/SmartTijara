@@ -26,7 +26,7 @@ jobs:
           - component: api-gateway
             runtime: java
             project-dir: api-gateway
-            image: jetbrains/qodana-jvm:2026.1
+            image: jetbrains/qodana-jvm-community:2026.1
           - component: web-widget
             runtime: node
             project-dir: web-widget
