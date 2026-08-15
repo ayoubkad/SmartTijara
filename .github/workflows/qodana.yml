@@ -26,7 +26,7 @@ jobs:
           - component: api-gateway
             runtime: java
             project-dir: api-gateway
-            image: jetbrains/qodana-jvm-community:2026.1
+            image: jetbrains/qodana-jvm:2026.1
           - component: web-widget
             runtime: node
             project-dir: web-widget
@@ -81,7 +81,7 @@ jobs:
         if: matrix.runtime == 'python'
         run: pip install -r ai-service/requirements.txt
 
-      # ─── Scan Qodana (Mode local / sans Qodana Cloud) ───────────────────
+      # ─── Scan Qodana ─────────────────────────────────────────────────────
       - name: Qodana Scan
         id: qodana
         uses: JetBrains/qodana-action@v2026.1
@@ -92,7 +92,10 @@ jobs:
             --project-dir ${{ matrix.project-dir }}
             --within-docker false
             --fail-threshold 100
-          upload-result: false
+          upload-result: true
+          artifact-name: qodana-${{ matrix.component }}-report
+        env:
+          QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
 
       # ─── Diagnostic en cas d'échec ──────────────────────────────────────
       - name: Check Qodana scan results
@@ -123,12 +126,3 @@ jobs:
         with:
           sarif_file: ${{ steps.sarif.outputs.sarif_path }}
           category: qodana-${{ matrix.component }}
-
-      # ─── Upload du rapport HTML comme artefact GitHub ──────────────────
-      - name: Upload HTML report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: qodana-${{ matrix.component }}-report
-          path: ${{ github.workspace }}/qodana-results
-          if-no-files-found: ignore
