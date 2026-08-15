@@ -96,6 +96,7 @@ jobs:
           artifact-name: qodana-${{ matrix.component }}-report
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
+          QODANA_SKIP_PUSH: true
 
       # ─── Diagnostic en cas d'échec ──────────────────────────────────────
       - name: Check Qodana scan results
