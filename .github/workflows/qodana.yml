@@ -92,10 +92,6 @@ jobs:
             --project-dir ${{ matrix.project-dir }}
             --within-docker false
             --fail-threshold 100
-          upload-result: true
-          artifact-name: qodana-${{ matrix.component }}-report
-        env:
-          QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
 
       # ─── Diagnostic en cas d'échec ──────────────────────────────────────
       - name: Check Qodana scan results
