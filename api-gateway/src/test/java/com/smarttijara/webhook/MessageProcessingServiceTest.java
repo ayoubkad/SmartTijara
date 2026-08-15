@@ -569,6 +569,24 @@ class MessageProcessingServiceTest {
     }
 
     @Test
+    void marksOnboardingExpiredWhenEvolutionReportsExpiredQr() throws Exception {
+        JsonNode rawWebhook = OBJECT_MAPPER.readTree("""
+                {
+                  "event": "qrcode.updated",
+                  "data": {
+                    "status": "qrcode_expired"
+                  }
+                }
+                """);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("qrcode.updated", instanceName, "apikey", null);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        verify(sellerPersistenceService).markOnboardingExpired(sellerId);
+        verify(sellerPersistenceService, never()).markOnboardingQrReady(any(), any(), any());
+    }
+
+    @Test
     void storesQrCodeWebhookPayloadUnderCanonicalFastApiKey() throws Exception {
         String qrImageBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
         when(valueOperations.setIfAbsent(

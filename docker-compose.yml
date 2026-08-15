@@ -319,7 +319,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1024M # عطيوه ميݣا محترمة باش يشد العبار تحت الضغط
+          memory: 1024M
 
   firecrawl-gateway:
     image: nginx:1.27-alpine
@@ -549,7 +549,6 @@ services:
     networks:
       - smarttijara_network
 
-  # 🟢 صمام أمان: كونتـينر تّـلقائي كايـصاوب الـ Bucket "langfuse" لداخل د الـ MinIO عند الـ Startup ويـخرج
   langfuse-minio-init:
     image: minio/mc:latest
     container_name: smarttijara_langfuse_s3_init
@@ -564,7 +563,6 @@ services:
       exit 0;
       "
 
-  # 🟢 4. خادم الـ Langfuse الـرئيسي (مصلّح بـالـمتغيّرات الـمخصصة د الـ v3)
   langfuse-server:
     image: langfuse/langfuse:3
     container_name: smarttijara_langfuse_web
@@ -586,7 +584,6 @@ services:
       - CLICKHOUSE_MIGRATION_URL=clickhouse://default:ClickHouseSecurePass2026@clickhouse:9000/default
       - REDIS_CONNECTION_STRING=redis://:SecretRedis_2026@redis:6379/2
 
-      # 🚨 الـتّـقاد الـجديد والـمبلـيند د الـ S3 المخصصة لـ Langfuse v3
       - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
       - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://langfuse-minio:9000
       - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1
@@ -601,9 +598,8 @@ services:
       clickhouse:
         condition: service_healthy
       langfuse-minio-init:
-        condition: service_completed_successfully # مـا يـقْـلّـع الـ سّيرفر تال يـصاوب الـ كونتـينر الـ Bucket بـنـجاح!
+        condition: service_completed_successfully
 
-  # 🟢 5. الـ معالج الـموزّع د الـ الـ Worker (مصلّح تّـاهو بـنفس الـتّقاد)
   langfuse-worker:
     image: langfuse/langfuse-worker:3
     container_name: smarttijara_langfuse_worker
@@ -618,7 +614,6 @@ services:
       - REDIS_CONNECTION_STRING=redis://:SecretRedis_2026@redis:6379/2
       - ENCRYPTION_KEY=6618ced139a0b85ef8875ab6a70dafc3961af6e18ef3be244e6b77fd5c752f93
 
-      # 🚨 نفس صمام الأمان للـ Worker
       - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
       - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://langfuse-minio:9000
       - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1

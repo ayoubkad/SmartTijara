@@ -385,10 +385,6 @@ function QuickActions({ onOpenTestModal }: { onOpenTestModal: () => void }) {
   );
 }
 
-interface ProductCountResponse {
-  totalElements: number;
-}
-
 interface AgentTestResponse {
   agent_reply: string;
 }
@@ -401,19 +397,10 @@ interface AgentTestMessage {
 
 const TEST_CONVERSATION_PHONE = '212000000000';
 
-async function fetchProductCount(): Promise<number> {
-  const response = await api.get<ProductCountResponse>('/api/products', {
-    params: { page: 0, size: 1 },
-  });
-  return response.data.totalElements;
-}
-
 function AgentTestModal({
   onClose,
-  onTestCompleted,
 }: {
   onClose: () => void;
-  onTestCompleted: () => void;
 }) {
   const [message, setMessage] = useState('');
   const [messages, setMessages] = useState<AgentTestMessage[]>([]);
@@ -463,7 +450,6 @@ function AgentTestModal({
         ...current,
         { id: `agent-${Date.now()}`, author: 'agent', content: reply },
       ]);
-      onTestCompleted();
     } catch {
       setError('Impossible d’obtenir une réponse de l’agent. Réessaie dans un instant.');
     } finally {
@@ -536,31 +522,17 @@ function AgentTestModal({
   );
 }
 
-import { OnboardingChecklist } from '@/app/dashboard/components/OnboardingChecklist';
-
 export default function DashboardPage() {
   const { dashboardSummary, isLoading } = useDashboardOverview();
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
-  const [hasCompletedTest, setHasCompletedTest] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(true);
   const queryClient = useQueryClient();
   const reconciledRef = useRef(false);
-  const { data: productsCount = 0 } = useQuery({
-    queryKey: ['products', 'onboarding-count'],
-    queryFn: fetchProductCount,
-    staleTime: 60_000,
-  });
 
   const openTestModal = () => setIsTestModalOpen(true);
 
   useEffect(() => {
     setMounted(true);
-    void fetchSellerProfile().then((profile) => {
-      if (profile) {
-        setOnboardingDismissed(Boolean(profile.onboardingDismissed));
-      }
-    });
   }, []);
 
   // ── Cross-service cache reconciliation ───────────────────────────────────
@@ -656,16 +628,6 @@ export default function DashboardPage() {
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
       <StatusBar summary={dashboardSummary} />
 
-      {!onboardingDismissed && (
-        <OnboardingChecklist
-          productsCount={productsCount}
-          whatsappConnected={dashboardSummary.whatsappConnected}
-          hasCompletedTest={hasCompletedTest}
-          onOpenTestModal={openTestModal}
-          onDismiss={() => setOnboardingDismissed(true)}
-        />
-      )}
-
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-bold text-slate-950">Overview</h1>
         <p className="text-sm font-medium text-slate-500">Aujourd&apos;hui</p>
@@ -695,7 +657,6 @@ export default function DashboardPage() {
       {isTestModalOpen && (
         <AgentTestModal
           onClose={() => setIsTestModalOpen(false)}
-          onTestCompleted={() => setHasCompletedTest(true)}
         />
       )}
     </div>

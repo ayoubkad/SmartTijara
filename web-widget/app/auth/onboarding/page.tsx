@@ -6,7 +6,7 @@ import {
   ONBOARDING_REASON_PARAM,
   resolveOnboardingBannerMessage,
 } from '@/lib/api';
-import { AlertCircle, CheckCircle2, Clock, Loader2, RotateCcw, ShieldCheck, Smartphone, Store } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, RotateCcw, ShieldCheck, Smartphone, Store } from 'lucide-react';
 import { useWhatsAppOnboarding } from '@/hooks/useWhatsAppOnboarding';
 
 const QR_EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau pour poursuivre la connexion.';
@@ -20,7 +20,7 @@ function OnboardingPageContent() {
   const searchParams = useSearchParams();
   const banner = resolveOnboardingBannerMessage(searchParams.get(ONBOARDING_REASON_PARAM));
 
-  const { onboarding, isRetrying, retry, countdownSeconds } = useWhatsAppOnboarding({
+  const { onboarding, isRetrying, retry } = useWhatsAppOnboarding({
     autoRedirect: true,
   });
 
@@ -45,20 +45,6 @@ function OnboardingPageContent() {
             <div className="relative h-52 w-52 overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={qrImageSrc(onboarding.qrCodeBase64)} alt="Code QR WhatsApp" className="h-full w-full object-contain" />
-            </div>
-            <div className="mt-3 w-52 space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-                <span className="flex items-center gap-1.5"><Clock className="h-3.5 w-3.5 animate-pulse text-brand-600" /> Expire dans</span>
-                <span className={`font-mono font-bold ${countdownSeconds <= 10 ? 'text-red-600' : 'text-slate-900'}`}>
-                  00:{String(countdownSeconds).padStart(2, '0')}
-                </span>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                <div
-                  className={`h-full transition-all duration-1000 ease-linear ${countdownSeconds <= 10 ? 'bg-red-500' : 'bg-brand-600'}`}
-                  style={{ width: `${(countdownSeconds / 60) * 100}%` }}
-                />
-              </div>
             </div>
           </div>
         ) : <div className="flex h-52 w-52 flex-col items-center justify-center gap-3 rounded-lg border border-slate-200 bg-white text-slate-500">{showRetry ? <AlertCircle className="h-9 w-9 text-amber-600" /> : <Loader2 className="h-9 w-9 animate-spin text-brand-600" />}<span className="text-xs font-bold uppercase">{showRetry ? 'QR expiré' : 'Génération du QR…'}</span></div>}</div>

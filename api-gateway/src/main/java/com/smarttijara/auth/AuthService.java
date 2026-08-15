@@ -238,7 +238,9 @@ public class AuthService {
         String instanceName = INSTANCE_PREFIX + sellerId;
         if (evolutionOnboardingClient.isInstanceConnected(instanceName)) {
             log.info("Evolution API reports instance is CONNECTED. Syncing DB to READY sellerId={}", sellerId);
-            sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
+            if (sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName)) {
+                whatsAppRedisStatePublisher.markConnected(sellerId);
+            }
             return new AuthDTOs.WhatsAppOnboardingResponse(
                     AuthDTOs.WhatsAppOnboardingStatus.CONNECTED,
                     null,

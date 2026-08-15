@@ -3,6 +3,7 @@ package com.smarttijara.product;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -58,6 +59,7 @@ public final class ProductDTOs {
             );
         }
     }
-    
-    public record BulkImportResponse(int importedCount, List<String> importErrors) {}
+
+    public record BulkImportResponse(int importedCount, List<String> importErrors) {
+    }
 }

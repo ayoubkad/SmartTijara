@@ -6,8 +6,6 @@ import api, { authStorage, WhatsAppOnboardingResponse } from '@/lib/api';
 import { toastSuccess } from '@/lib/appToast';
 
 const REGULAR_POLL_INTERVAL_MS = 1_500;
-const GRACE_POLL_INTERVAL_MS = 3_000;
-const MAX_GRACE_POLLS = 7; // ~21 seconds total grace period after EXPIRED
 const MAX_CONSECUTIVE_FAILURES = 5;
 const QR_LIFETIME_SECONDS = 60;
 const QR_EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau pour poursuivre la connexion.';
@@ -37,8 +35,6 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
   const isMountedRef = useRef(false);
   const hasRedirectedRef = useRef(false);
   const consecutiveFailuresRef = useRef(0);
-  const gracePollCountRef = useRef(0);
-  const isGracePeriodRef = useRef(false);
 
   const clearPolling = useCallback(() => {
     if (pollingTimerRef.current !== null) {
@@ -76,10 +72,6 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
       qrCodeBase64: null,
       errorMessage: QR_EXPIRED_MESSAGE,
     });
-    if (!isGracePeriodRef.current) {
-      isGracePeriodRef.current = true;
-      gracePollCountRef.current = 0;
-    }
   }, [clearCountdown, clearPolling]);
 
   const fetchStatus = useCallback(async (): Promise<WhatsAppOnboardingResponse | null> => {
@@ -163,9 +155,8 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
   useEffect(() => {
     const handleVisibilityChange = async () => {
       if (document.visibilityState === 'visible' && isMountedRef.current && !hasRedirectedRef.current) {
+        if (onboarding.status === 'EXPIRED') return;
         consecutiveFailuresRef.current = 0;
-        isGracePeriodRef.current = false;
-        gracePollCountRef.current = 0;
         if (onboarding.status === 'QR_READY' && qrReceivedAtRef.current !== null) {
           const elapsedSeconds = Math.floor((Date.now() - qrReceivedAtRef.current) / 1000);
           setCountdownSeconds(Math.max(0, QR_LIFETIME_SECONDS - elapsedSeconds));
@@ -182,9 +173,12 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
     };
   }, [completeConnection, fetchStatus, onboarding.status]);
 
-  // Main polling effect supporting regular & grace period rates
+  // Poll only while a usable QR is being initialized or displayed. Expiration
+  // is terminal until the merchant explicitly requests a new QR code.
   useEffect(() => {
-    if (onboarding.status === 'CONNECTED' || onboarding.status === 'FAILED') {
+    if (onboarding.status === 'CONNECTED'
+      || onboarding.status === 'FAILED'
+      || onboarding.status === 'EXPIRED') {
       clearPolling();
       return;
     }
@@ -194,18 +188,10 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
 
     const poll = async () => {
       if (document.visibilityState !== 'visible') return;
-      if (isGracePeriodRef.current) {
-        gracePollCountRef.current += 1;
-        if (gracePollCountRef.current > MAX_GRACE_POLLS) {
-          clearPolling();
-          return;
-        }
-      }
       await fetchStatus();
     };
 
-    const intervalMs = isGracePeriodRef.current ? GRACE_POLL_INTERVAL_MS : REGULAR_POLL_INTERVAL_MS;
-    pollingTimerRef.current = window.setInterval(() => void poll(), intervalMs);
+    pollingTimerRef.current = window.setInterval(() => void poll(), REGULAR_POLL_INTERVAL_MS);
 
     return clearPolling;
   }, [clearPolling, fetchStatus, onboarding.status]);
@@ -216,8 +202,6 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
 
     setIsRetrying(true);
     consecutiveFailuresRef.current = 0;
-    isGracePeriodRef.current = false;
-    gracePollCountRef.current = 0;
     qrReceivedAtRef.current = null;
     setCountdownSeconds(QR_LIFETIME_SECONDS);
 

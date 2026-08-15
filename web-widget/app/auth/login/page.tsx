@@ -77,17 +77,26 @@ export default function LoginPage() {
           router.replace(normalizePostLoginRedirect(redirectTo ?? '/dashboard/products'));
         }
       } catch (err) {
-        const axiosError = err as AxiosError<ProblemDetail>;
-        const raw = axiosError.response?.data?.detail;
-        const detail = typeof raw === 'string' ? raw : '';
+        const axiosError = err as AxiosError<ProblemDetail & { message?: string }>;
+        const data = axiosError.response?.data;
+        const detail = (typeof data?.detail === 'string' && data.detail) ||
+                       (typeof data?.message === 'string' && data.message) ||
+                       '';
+
+        if (axiosError.response?.status === 401) {
+          setFieldErrors(EMPTY_FIELD_ERRORS);
+          setError('Email ou mot de passe incorrect.');
+          return;
+        }
+
         if (!detail) {
           setFieldErrors(EMPTY_FIELD_ERRORS);
-          setError('Something went wrong. Please try again.');
+          setError('Une erreur est survenue. Veuillez réessayer.');
           return;
         }
         const { fieldErrors: nextField, general } = parseLoginErrorDetail(detail);
         setFieldErrors(nextField);
-        setError(general);
+        setError(general ?? 'Une erreur est survenue.');
       }
     });
   }

@@ -69,26 +69,7 @@ public class WhatsAppProvisioningService {
      * payload instead of making the browser wait for a later polling cycle.
      */
     public void retrySellerInstance(UUID sellerId, String defaultInstanceName) {
-        purgeExistingInstance(sellerId, defaultInstanceName);
         provisionSellerInstanceInternal(sellerId, defaultInstanceName);
-    }
-
-    private void purgeExistingInstance(UUID sellerId, String defaultInstanceName) {
-        String instanceName = resolveInstanceName(sellerId, defaultInstanceName);
-        log.info("Purging Evolution instance and clearing stale Redis keys for sellerId={} instance={}", sellerId, instanceName);
-        try {
-            evolutionOnboardingClient.deleteInstanceSynchronous(instanceName);
-        } catch (Exception ex) {
-            log.warn("Failed to delete Evolution instance during purge sellerId={} instance={} error={}",
-                    sellerId, instanceName, ex.getMessage());
-        }
-
-        try {
-            redisTemplate.delete("smarttijara:wa:qr:" + sellerId);
-            redisTemplate.delete("smarttijara:wa:error:" + sellerId);
-        } catch (Exception ex) {
-            log.warn("Failed to clear stale Redis keys during purge sellerId={} error={}", sellerId, ex.getMessage());
-        }
     }
 
     private void provisionSellerInstanceInternal(UUID sellerId, String defaultInstanceName) {
@@ -108,16 +89,6 @@ public class WhatsAppProvisioningService {
             if (!whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)) {
                 log.info("Skipping WhatsApp provisioning after lock because seller is already connected sellerId={}", sellerId);
                 return;
-            }
-
-            Seller seller = sellerRepository.findById(sellerId).orElse(null);
-            if (seller != null) {
-                AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
-                if (status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED
-                        || status == AuthDTOs.WhatsAppProvisioningStatus.FAILED
-                        || status == AuthDTOs.WhatsAppProvisioningStatus.EXPIRED) {
-                    purgeExistingInstance(sellerId, defaultInstanceName);
-                }
             }
 
             String qrCode = provisionAndFetchQr(sellerId, defaultInstanceName);

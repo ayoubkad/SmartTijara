@@ -9,7 +9,7 @@ import api, {
 } from '@/lib/api';
 import { normalizePhone } from '@/lib/phone';
 import { AxiosError } from 'axios';
-import { AlertCircle, ArrowRight, CheckCircle2, Clock, Loader2, Lock, Mail, Phone, RotateCcw, User } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Loader2, Lock, Mail, Phone, RotateCcw, User } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import AuthShell from '../_components/auth-shell';
@@ -35,7 +35,7 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [hasRegistered, setHasRegistered] = useState(false);
 
-  const { onboarding, setOnboarding, isRetrying, retry, countdownSeconds } = useWhatsAppOnboarding({
+  const { onboarding, setOnboarding, isRetrying, retry } = useWhatsAppOnboarding({
     autoRedirect: true,
   });
 
@@ -116,20 +116,6 @@ export default function RegisterPage() {
                 <div className="relative h-64 w-64 overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={toQrImageSrc(onboarding.qrCodeBase64)} alt="Code QR WhatsApp" className="h-full w-full object-contain" />
-                </div>
-                <div className="mt-3 w-64 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-                    <span className="flex items-center gap-1.5"><Clock className="h-3.5 w-3.5 animate-pulse text-brand-600" /> Expire dans</span>
-                    <span className={`font-mono font-bold ${countdownSeconds <= 10 ? 'text-red-600' : 'text-slate-900'}`}>
-                      00:{String(countdownSeconds).padStart(2, '0')}
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                    <div
-                      className={`h-full transition-all duration-1000 ease-linear ${countdownSeconds <= 10 ? 'bg-red-500' : 'bg-brand-600'}`}
-                      style={{ width: `${(countdownSeconds / 60) * 100}%` }}
-                    />
-                  </div>
                 </div>
               </div>
             ) : (

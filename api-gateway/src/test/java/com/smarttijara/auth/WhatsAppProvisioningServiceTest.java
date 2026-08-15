@@ -216,6 +216,25 @@ class WhatsAppProvisioningServiceTest {
     }
 
     @Test
+    void retryReusesExistingInstanceWithoutDeletingIt() {
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(false);
+        when(whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)).thenReturn(true);
+        when(valueOperations.get("smarttijara:wa:instance:" + sellerId)).thenReturn(null);
+        when(sellerRepository.findById(sellerId)).thenReturn(java.util.Optional.empty());
+        when(evolutionOnboardingClient.doesInstanceExist(instanceName)).thenReturn(true);
+        when(evolutionOnboardingClient.fetchQrCodeWithRetry(instanceName)).thenReturn("fresh-qr-base64");
+        when(sellerPersistenceService.markOnboardingQrReady(eq(sellerId), eq("fresh-qr-base64"), any(Duration.class)))
+                .thenReturn(true);
+
+        service.retrySellerInstance(sellerId, instanceName);
+
+        verify(evolutionOnboardingClient, never()).deleteInstanceSynchronous(anyString());
+        verify(evolutionOnboardingClient, never()).createInstance(anyString());
+        verify(evolutionOnboardingClient).fetchQrCodeWithRetry(instanceName);
+    }
+
+    @Test
     void provisioningHandles403ForbiddenWhenInstanceAlreadyExists() {
         // SCENARIO: createInstance returns 403 FORBIDDEN because instance exists in Evolution API.
         // EXPECTED: Catch 403 FORBIDDEN and fall through to fetchQrCodeWithRetry.

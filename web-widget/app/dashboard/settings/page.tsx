@@ -3,7 +3,6 @@
 import React, { useEffect, useState, useTransition } from 'react';
 import api, { ProfileResponse, UpdateProfileRequest, ProblemDetail } from '@/lib/api';
 import { AxiosError } from 'axios';
-import { WhatsAppConnexionCard } from '@/components/WhatsAppConnexionCard';
 import { 
   User, 
   Mail, 
@@ -49,8 +48,8 @@ export default function SettingsPage() {
       const response = await api.get<ProfileResponse>('/api/auth/profile');
       setProfile(response.data);
       setFormData({
-        name: response.data.name,
-        personalPhone: response.data.personalPhone || '',
+        name: response.data?.name || '',
+        personalPhone: response.data?.personalPhone || '',
         currentPassword: '',
       });
     } catch (err) {
@@ -212,7 +211,7 @@ export default function SettingsPage() {
                   )}
                 </div>
 
-                {formData.personalPhone.replace(/\D/g, '') !== (profile?.personalPhone || '').replace(/\D/g, '') && (
+                {(formData.personalPhone || '').replace(/\D/g, '') !== (profile?.personalPhone || '').replace(/\D/g, '') && (
                   <div className="space-y-2 sm:col-span-2 pt-2 animate-fade-in-up">
                     <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-semibold text-amber-800 flex items-center gap-2 mb-2">
                       <Shield className="h-4 w-4 shrink-0 text-amber-600" />
@@ -260,8 +259,6 @@ export default function SettingsPage() {
             </form>
           </div>
 
-          <WhatsAppConnexionCard />
-
           {/* Subscription Info Card */}
           <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm overflow-hidden relative">
             <div className="absolute top-0 right-0 p-1">
@@ -276,7 +273,7 @@ export default function SettingsPage() {
               </div>
               <div>
                 <h3 className="text-lg font-bold text-slate-950">Subscription Plan</h3>
-                <p className="text-slate-500">You are currently on the <span className="font-bold text-brand-600">{profile?.plan}</span> plan.</p>
+                <p className="text-slate-500">You are currently on the <span className="font-bold text-brand-600">{profile?.plan || 'FREE'}</span> plan.</p>
                 
                 <div className="mt-6 flex flex-wrap gap-3">
                    <button className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-all hover:bg-slate-50">

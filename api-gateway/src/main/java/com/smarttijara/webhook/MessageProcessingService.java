@@ -567,6 +567,12 @@ public class MessageProcessingService {
 
         JsonNode dataNode = rawWebhookNode.path("data");
 
+        if (isQrCodeExpirationEvent(rawWebhookNode, dataNode)) {
+            sellerPersistenceService.markOnboardingExpired(sellerId);
+            log.info("Evolution reported an expired WhatsApp QR code sellerId={}", sellerId);
+            return;
+        }
+
         JsonNode messageNode = dataNode.path("message");
         if (!messageNode.isMissingNode() && !messageNode.isNull()) {
             if (handlePolymorphicMessageNode(sellerId, messageNode)) {
@@ -605,6 +611,33 @@ public class MessageProcessingService {
         }
 
         triggerFallbackSmsIfNeeded(sellerId);
+    }
+
+    private static boolean isQrCodeExpirationEvent(JsonNode rawWebhookNode, JsonNode dataNode) {
+        for (JsonNode node : new JsonNode[] {rawWebhookNode, dataNode, dataNode.path("qrcode")}) {
+            if (node == null || node.isNull() || node.isMissingNode()) {
+                continue;
+            }
+            JsonNode expired = node.get("expired");
+            if (expired != null && expired.isBoolean() && expired.asBoolean()) {
+                return true;
+            }
+            for (String field : new String[] {"status", "state", "message", "reason", "statusReason"}) {
+                JsonNode value = node.get(field);
+                if (value != null && value.isTextual()) {
+                    String normalized = value.asText().toLowerCase(Locale.ROOT);
+                    if (normalized.contains("qr_expired")
+                            || normalized.contains("qrcode_expired")
+                            || normalized.contains("qr code expired")
+                            || normalized.contains("qrcode expired")
+                            || normalized.contains("qr expiration")
+                            || normalized.contains("qrcode expiration")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private boolean storeQrCodeUnlessConnected(UUID sellerId, String qrCodeBase64) {

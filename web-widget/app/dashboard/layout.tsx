@@ -347,7 +347,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
-            <div className="flex items-center gap-3 pl-2 group cursor-pointer">
+            <Link href="/dashboard/settings" className="flex items-center gap-3 pl-2 group cursor-pointer">
               <div className="hidden sm:block text-right">
                 {sellerName ? (
                   <p className="text-sm font-semibold text-slate-950 transition-colors group-hover:text-brand-700">{sellerName}</p>
@@ -359,7 +359,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition-transform group-hover:scale-105">
                 <User className="h-5 w-5" />
               </div>
-            </div>
+            </Link>
           </div>
         </header>
 
