@@ -206,7 +206,8 @@ class PostgresDB:
                               price,
                               stock_quantity            AS stock,
                               COALESCE(description, '') AS description,
-                              category
+                              category,
+                              COALESCE(cover_image_url, '') AS cover_image_url
                        FROM products
                        WHERE id = ANY ($1::uuid[])""",
                     product_ids

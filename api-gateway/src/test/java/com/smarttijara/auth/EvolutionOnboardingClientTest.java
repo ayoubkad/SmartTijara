@@ -48,6 +48,7 @@ class EvolutionOnboardingClientTest {
                     "test-global-api-key",
                     "test-webhook-secret",
                     Duration.ofSeconds(2),
+                    Duration.ofSeconds(2),
                     Duration.ofSeconds(2)
             );
         }

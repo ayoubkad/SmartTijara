@@ -126,6 +126,8 @@ services:
       # Langfuse SDK v4 auto-registers an OTLPSpanExporter pointing to
       # cloud.langfuse.com. Our Langfuse runs self-hosted → 401 in a loop.
       # Disable all OTLP exporters; Langfuse still traces via its own SDK.
+      SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:-smarttijara-internal-service-secret-at-least-32-chars-2026!}
+      SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
       OTEL_TRACES_EXPORTER: "none"
       OTEL_METRICS_EXPORTER: "none"
       OTEL_LOGS_EXPORTER: "none"
@@ -191,6 +193,8 @@ services:
       LANGFUSE_FLUSH_AT: ${LANGFUSE_FLUSH_AT:-32}
       LANGFUSE_FLUSH_INTERVAL: ${LANGFUSE_FLUSH_INTERVAL:-1.0}
       LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-false}
+      SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:-smarttijara-internal-service-secret-at-least-32-chars-2026!}
+      SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
       OTEL_TRACES_EXPORTER: "none"
       OTEL_METRICS_EXPORTER: "none"
       OTEL_LOGS_EXPORTER: "none"
@@ -233,6 +237,8 @@ services:
       SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK: ${SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK:-true}
       SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET}
       SMARTTIJARA_SECURITY_JWT_ISSUER: ${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}
+      SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:-smarttijara-internal-service-secret-at-least-32-chars-2026!}
+      SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
       MOCK_DELIVERY_MODE: ${ENABLE_MOCK_DELIVERY_MODE:-false}
       JAVA_OPTS: "-XX:MaxGCPauseMillis=50 -XX:+UseG1GC"
     ports:

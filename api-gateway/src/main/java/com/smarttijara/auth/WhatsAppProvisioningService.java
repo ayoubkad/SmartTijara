@@ -75,6 +75,8 @@ public class WhatsAppProvisioningService {
     private void provisionSellerInstanceInternal(UUID sellerId, String defaultInstanceName) {
         if (whatsAppRedisStatePublisher.isReady(sellerId)) {
             log.info("Skipping WhatsApp provisioning because seller is already connected sellerId={}", sellerId);
+            String instanceName = resolveInstanceName(sellerId, defaultInstanceName);
+            evolutionInstanceWebhookConfigurer.configureForStableConnection(instanceName, sellerId);
             return;
         }
 
@@ -134,6 +136,7 @@ public class WhatsAppProvisioningService {
     private void markSellerConnected(UUID sellerId, String instanceName) {
         if (sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName)) {
             whatsAppRedisStatePublisher.markConnected(sellerId);
+            evolutionInstanceWebhookConfigurer.configureForStableConnection(instanceName, sellerId);
         }
     }
 
@@ -164,8 +167,9 @@ public class WhatsAppProvisioningService {
         // after disconnection without attempting a fresh /instance/create call.
         if (isExistingInstanceInEvolution(sellerId, instanceName)) {
             log.info("Reusing existing Evolution instance sellerId={} instance={}", sellerId, instanceName);
-            evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhook(instanceName, sellerId);
-            if (whatsAppRedisStatePublisher.isReady(sellerId)) {
+            boolean isReady = whatsAppRedisStatePublisher.isReady(sellerId);
+            evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhook(instanceName, sellerId, !isReady);
+            if (isReady) {
                 return null;
             }
             return evolutionOnboardingClient.fetchQrCodeWithRetry(instanceName);
@@ -197,7 +201,7 @@ public class WhatsAppProvisioningService {
                     + "fetching QR sellerId={} instance={}", statusValue, sellerId, instanceName);
         }
 
-        evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhook(instanceName, sellerId);
+        evolutionInstanceWebhookConfigurer.configureForProvisioning(instanceName, sellerId);
 
         if (StringUtils.hasText(immediateQrCode)) {
             return immediateQrCode;

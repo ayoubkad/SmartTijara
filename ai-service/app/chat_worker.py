@@ -145,6 +145,44 @@ def priority_delta(status: str) -> int:
     return 0
 
 
+def get_gateway_internal_headers() -> Dict[str, str]:
+    header_name = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
+    secret = os.getenv(
+        "SMARTTIJARA_INTERNAL_API_SECRET",
+        os.getenv("INTERNAL_SERVICE_SECRET", "smarttijara-internal-service-secret-at-least-32-chars-2026!"),
+    )
+    if secret:
+        return {header_name: secret}
+    return {}
+
+
+def _inject_internal_auth_headers(url: str, kwargs: dict) -> dict:
+    gateway_base = ChatWorker._gateway_base_url()
+    is_gateway_call = (
+        url.startswith(gateway_base)
+        or "/api/internal/" in url
+        or "/api/webhook/notify-seller" in url
+    )
+    if is_gateway_call:
+        internal_headers = get_gateway_internal_headers()
+        if internal_headers:
+            headers = kwargs.get("headers")
+            if headers is None:
+                kwargs["headers"] = dict(internal_headers)
+            elif isinstance(headers, dict):
+                merged = dict(headers)
+                for k, v in internal_headers.items():
+                    merged.setdefault(k, v)
+                kwargs["headers"] = merged
+            elif isinstance(headers, list):
+                merged = list(headers)
+                for k, v in internal_headers.items():
+                    if not any(ek.lower() == k.lower() for ek, _ in merged):
+                        merged.append((k, v))
+                kwargs["headers"] = merged
+    return kwargs
+
+
 class ChatWorker:
     def __init__(self):
         from app.metrics import InstrumentedRedis
@@ -215,18 +253,21 @@ class ChatWorker:
         log.info("Chat worker stopped.")
 
     async def _post(self, url: str, **kwargs) -> httpx.Response:
+        kwargs = _inject_internal_auth_headers(url, kwargs)
         if self._http_client is not None:
             return await self._http_client.post(url, **kwargs)
         async with httpx.AsyncClient() as client:
             return await client.post(url, **kwargs)
 
     async def _put(self, url: str, **kwargs) -> httpx.Response:
+        kwargs = _inject_internal_auth_headers(url, kwargs)
         if self._http_client is not None:
             return await self._http_client.put(url, **kwargs)
         async with httpx.AsyncClient() as client:
             return await client.put(url, **kwargs)
 
     async def _get(self, url: str, **kwargs) -> httpx.Response:
+        kwargs = _inject_internal_auth_headers(url, kwargs)
         if self._http_client is not None:
             return await self._http_client.get(url, **kwargs)
         async with httpx.AsyncClient() as client:
@@ -818,6 +859,19 @@ class ChatWorker:
             if not agent_reply:
                 raise Exception("Empty reply from AI service")
 
+            media_url = ai_data.get("media_url")
+            media_type = ai_data.get("media_type")
+
+            # Fallback parsing in case mock/legacy returned stringified JSON in agent_reply
+            if not media_url and isinstance(agent_reply, str) and (agent_reply.strip().startswith("{") or agent_reply.strip().startswith("```")):
+                from app.main import parse_agent_reply
+                parsed_text, parsed_media_url, parsed_media_type = parse_agent_reply(agent_reply)
+                if parsed_text:
+                    agent_reply = parsed_text
+                if parsed_media_url:
+                    media_url = parsed_media_url
+                    media_type = parsed_media_type
+
             TAKEOVER_PHRASE = "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
             if TAKEOVER_PHRASE in agent_reply:
                 log.info(
@@ -841,7 +895,9 @@ class ChatWorker:
             reply_payload = {
                 "sellerId": seller_id,
                 "phone": sender_phone,
-                "agentReply": agent_reply
+                "agentReply": agent_reply,
+                "mediaUrl": media_url,
+                "mediaType": media_type
             }
             log.info(f"Sending batch reply to Spring Boot for user={sender_phone}")
             try:

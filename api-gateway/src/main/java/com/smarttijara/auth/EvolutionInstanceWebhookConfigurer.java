@@ -9,35 +9,79 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import lombok.RequiredArgsConstructor;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
 /**
  * Pushes Evolution instance webhook URL + outbound auth header so delivery works even when query strings
- * on the webhook URL are not preserved.
+ * on the webhook URL are not preserved. Supports dynamic event configuration to omit QR code updates
+ * once WhatsApp connection is stable, optimizing network and processor load.
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class EvolutionInstanceWebhookConfigurer {
 
-    private static final List<String> DEFAULT_EVENTS = List.of(
+    public static final List<String> PROVISIONING_EVENTS = List.of(
             "MESSAGES_UPSERT",
             "CONNECTION_UPDATE",
             "QRCODE_UPDATED");
 
+    public static final List<String> STABLE_EVENTS = List.of(
+            "MESSAGES_UPSERT",
+            "CONNECTION_UPDATE");
+
+    public static final List<String> DEFAULT_EVENTS = PROVISIONING_EVENTS;
+
     private final EvolutionApiProperties evolutionApiProperties;
     private final EvolutionWebhookGatewayProperties webhookGatewayProperties;
+    private final Executor asyncExecutor;
 
     private RestClient restClient;
 
+    @Autowired
+    public EvolutionInstanceWebhookConfigurer(
+            EvolutionApiProperties evolutionApiProperties,
+            EvolutionWebhookGatewayProperties webhookGatewayProperties,
+            @Autowired(required = false) @Qualifier("virtualThreadExecutor") Executor asyncExecutor
+    ) {
+        this.evolutionApiProperties = evolutionApiProperties;
+        this.webhookGatewayProperties = webhookGatewayProperties;
+        this.asyncExecutor = asyncExecutor;
+    }
+
+    public EvolutionInstanceWebhookConfigurer(
+            EvolutionApiProperties evolutionApiProperties,
+            EvolutionWebhookGatewayProperties webhookGatewayProperties
+    ) {
+        this(evolutionApiProperties, webhookGatewayProperties, null);
+    }
+
+    public EvolutionInstanceWebhookConfigurer(
+            EvolutionApiProperties evolutionApiProperties,
+            EvolutionWebhookGatewayProperties webhookGatewayProperties,
+            Executor asyncExecutor,
+            RestClient restClient
+    ) {
+        this.evolutionApiProperties = evolutionApiProperties;
+        this.webhookGatewayProperties = webhookGatewayProperties;
+        this.asyncExecutor = asyncExecutor;
+        this.restClient = restClient;
+    }
+
     @PostConstruct
     void initRestClient() {
+        if (this.restClient != null) {
+            return;
+        }
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(evolutionApiProperties.connectTimeout())
                 .build();
@@ -51,22 +95,50 @@ public class EvolutionInstanceWebhookConfigurer {
     }
 
     /**
-     * Configures Evolution to POST webhooks to the gateway with {@link EvolutionWebhookCredentialValidator#WEBHOOK_SECRET_HEADER}.
+     * Configures Evolution to POST webhooks to the gateway with all default provisioning events (including QR codes).
      */
     public void synchronizeInstanceWebhook(String instanceName, UUID sellerId) {
+        synchronizeInstanceWebhook(instanceName, sellerId, true);
+    }
+
+    /**
+     * Shorthand to configure Evolution webhook for a stable, active connection (omits QR code events).
+     */
+    public void configureForStableConnection(String instanceName, UUID sellerId) {
+        synchronizeInstanceWebhook(instanceName, sellerId, false);
+    }
+
+    /**
+     * Shorthand to configure Evolution webhook for provisioning / reconnection (includes QR code events).
+     */
+    public void configureForProvisioning(String instanceName, UUID sellerId) {
+        synchronizeInstanceWebhook(instanceName, sellerId, true);
+    }
+
+    /**
+     * Configures Evolution to POST webhooks to the gateway with {@link EvolutionWebhookCredentialValidator#WEBHOOK_SECRET_HEADER}.
+     * When {@code includeQrCode} is false, {@code QRCODE_UPDATED} is omitted from the registered events list.
+     */
+    public void synchronizeInstanceWebhook(String instanceName, UUID sellerId, boolean includeQrCode) {
         if (!webhookGatewayProperties.autoRegisterOnInstanceProvision()) {
+            return;
+        }
+        if (!StringUtils.hasText(instanceName) || sellerId == null) {
+            log.warn("Skipping Evolution webhook synchronization due to missing instanceName or sellerId. instance={} sellerId={}",
+                    instanceName, sellerId);
             return;
         }
         String publicBaseUrl = stripTrailingSlashes(webhookGatewayProperties.publicBaseUrl().strip());
         String webhookUrl = publicBaseUrl + "/api/chat/webhook/" + sellerId;
         String secretHeaderValue = evolutionApiProperties.webhookSecret().strip();
+        List<String> events = includeQrCode ? PROVISIONING_EVENTS : STABLE_EVENTS;
 
         Map<String, Object> webhook = new LinkedHashMap<>();
         webhook.put("enabled", true);
         webhook.put("url", webhookUrl);
         webhook.put("byEvents", false);
         webhook.put("base64", true);
-        webhook.put("events", DEFAULT_EVENTS);
+        webhook.put("events", events);
         webhook.put("headers",
                 Map.of(EvolutionWebhookCredentialValidator.WEBHOOK_SECRET_HEADER, secretHeaderValue));
 
@@ -80,8 +152,8 @@ public class EvolutionInstanceWebhookConfigurer {
                     .retrieve()
                     .toBodilessEntity();
 
-            log.info("Evolution instance webhook synchronized instance={} sellerId={} url={}",
-                    instanceName, sellerId, webhookUrl);
+            log.info("Evolution instance webhook synchronized instance={} sellerId={} includeQrCode={} events={} url={}",
+                    instanceName, sellerId, includeQrCode, events, webhookUrl);
         } catch (RestClientResponseException exception) {
             log.warn(
                     "Evolution webhook/set rejected — instance={} sellerId={} httpStatus={}",
@@ -95,6 +167,21 @@ public class EvolutionInstanceWebhookConfigurer {
                     sellerId,
                     exception);
         }
+    }
+
+    /**
+     * Asynchronously executes {@link #synchronizeInstanceWebhook(String, UUID, boolean)}.
+     */
+    public CompletableFuture<Void> synchronizeInstanceWebhookAsync(String instanceName, UUID sellerId, boolean includeQrCode) {
+        if (asyncExecutor != null) {
+            return CompletableFuture.runAsync(
+                    () -> synchronizeInstanceWebhook(instanceName, sellerId, includeQrCode),
+                    asyncExecutor
+            );
+        }
+        return CompletableFuture.runAsync(
+                () -> synchronizeInstanceWebhook(instanceName, sellerId, includeQrCode)
+        );
     }
 
     private static String stripTrailingSlashes(String value) {

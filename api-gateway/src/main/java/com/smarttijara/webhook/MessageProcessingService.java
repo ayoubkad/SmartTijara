@@ -6,6 +6,7 @@ import com.google.zxing.BarcodeFormat;
 import com.google.zxing.WriterException;
 import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.qrcode.QRCodeWriter;
+import com.smarttijara.auth.EvolutionInstanceWebhookConfigurer;
 import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerPersistenceService;
 import com.smarttijara.auth.SellerRepository;
@@ -58,6 +59,7 @@ public class MessageProcessingService {
     private static final String WHATSAPP_QRCODE_KEY_PREFIX = "smarttijara:wa:qr:";
     private static final String WHATSAPP_LEGACY_QRCODE_KEY_PREFIX = "smarttijara:whatsapp:qrcode:";
     private static final String WHATSAPP_QRCODE_ALERT_KEY_PREFIX = "smarttijara:whatsapp:qrcode:alerted:";
+    private static final String WHATSAPP_INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
     private static final int WHATSAPP_DISCONNECT_STATUS_REASON = 428;
     private static final int QR_IMAGE_SIZE = 320;
     private static final List<String> QRCODE_FIELDS = List.of(
@@ -89,6 +91,7 @@ public class MessageProcessingService {
     private final SellerPersistenceService sellerPersistenceService;
     private final SmsNotificationService smsNotificationService;
     private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
+    private final EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer;
     private final ObjectMapper objectMapper;
 
     private final ScheduledExecutorService activationRetryExecutor = Executors.newScheduledThreadPool(
@@ -122,7 +125,7 @@ public class MessageProcessingService {
 
             // Tâche 2 : Filtrer les logs inutiles - ne logger succinctement que les événements non traités
             if ("qrcode.updated".equalsIgnoreCase(payload.event())) {
-                handleQrCodeUpdated(sellerId, rawWebhookNode);
+                handleQrCodeUpdated(sellerId, rawWebhookNode, payload.instance());
                 return;
             }
             if ("connection.update".equalsIgnoreCase(payload.event())) {
@@ -139,7 +142,7 @@ public class MessageProcessingService {
             log.info("🔍 DEBUG WEBHOOK: Processing messages.upsert for sellerId={}", sellerId);
 
             if (payload.data() != null && payload.data().message() != null) {
-                if (handlePolymorphicMessageNode(sellerId, payload.data().message())) {
+                if (handlePolymorphicMessageNode(sellerId, payload.data().message(), payload.instance())) {
                     return;
                 }
             }
@@ -341,7 +344,7 @@ public class MessageProcessingService {
             return;
         }
 
-        markWhatsappDisconnected(sellerId);
+        markWhatsappDisconnected(sellerId, instanceName);
     }
 
     private void markWhatsappConnected(UUID sellerId, String instanceName) {
@@ -354,6 +357,10 @@ public class MessageProcessingService {
                 // reads "READY" immediately rather than null → DISCONNECTED.
                 whatsAppRedisStatePublisher.markConnected(sellerId);
                 log.info("WhatsApp connected successfully sellerId={}", sellerId);
+
+                // Dynamically reconfigure Evolution API webhook to drop QR code events now that connection is stable
+                String resolvedInstance = resolveInstanceNameSafe(sellerId, instanceName);
+                evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhookAsync(resolvedInstance, sellerId, false);
             } else {
                 // Seller row not yet committed (transaction race).
                 // Schedule async non-blocking retry — does NOT hold any thread.
@@ -391,6 +398,8 @@ public class MessageProcessingService {
                 if (activated) {
                     whatsAppRedisStatePublisher.markConnected(sellerId);
                     log.info("Async activation retry succeeded sellerId={} attempt={}", sellerId, attemptIndex + 1);
+                    String resolvedInstance = resolveInstanceNameSafe(sellerId, instanceName);
+                    evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhookAsync(resolvedInstance, sellerId, false);
                 } else {
                     log.info("Async activation retry: seller still not visible sellerId={} attempt={}",
                             sellerId, attemptIndex + 1);
@@ -439,7 +448,7 @@ public class MessageProcessingService {
      *
      * @return {@code true} when the node was a textual alert and downstream processing must stop
      */
-    private boolean handlePolymorphicMessageNode(UUID sellerId, JsonNode messageNode) {
+    private boolean handlePolymorphicMessageNode(UUID sellerId, JsonNode messageNode, String instanceName) {
         if (messageNode == null || messageNode.isNull() || messageNode.isMissingNode()) {
             return false;
         }
@@ -452,7 +461,7 @@ public class MessageProcessingService {
                 sellerId, logSafe(alertText));
 
         if (isTerminalSessionAlert(alertText)) {
-            markWhatsappDisconnected(sellerId);
+            markWhatsappDisconnected(sellerId, instanceName);
         }
         return true;
     }
@@ -485,10 +494,12 @@ public class MessageProcessingService {
         return normalized.contains("limit reached") || normalized.contains("please login again");
     }
 
-    private void markWhatsappDisconnected(UUID sellerId) {
+    private void markWhatsappDisconnected(UUID sellerId, String instanceName) {
         try {
             sellerPersistenceService.markSellerDisconnected(sellerId);
             log.info("WhatsApp disconnected (manual or forced logout) sellerId={}", sellerId);
+            String resolvedInstance = resolveInstanceNameSafe(sellerId, instanceName);
+            evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhookAsync(resolvedInstance, sellerId, true);
         } catch (Exception exception) {
             log.warn("Failed to mark WhatsApp disconnected sellerId={} error={}",
                     sellerId,
@@ -559,7 +570,14 @@ public class MessageProcessingService {
         return false;
     }
 
-    private void handleQrCodeUpdated(UUID sellerId, JsonNode rawWebhookNode) {
+    private void handleQrCodeUpdated(UUID sellerId, JsonNode rawWebhookNode, String instanceName) {
+        if (whatsAppRedisStatePublisher.isReady(sellerId)) {
+            log.info("Ignoring qrcode.updated because WhatsApp is already connected sellerId={}", sellerId);
+            String resolvedInstance = resolveInstanceNameSafe(sellerId, instanceName);
+            evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhookAsync(resolvedInstance, sellerId, false);
+            return;
+        }
+
         if (rawWebhookNode == null || rawWebhookNode.isNull() || rawWebhookNode.isMissingNode()) {
             log.warn("qrcode.updated received without raw payload sellerId={}", sellerId);
             return;
@@ -575,7 +593,7 @@ public class MessageProcessingService {
 
         JsonNode messageNode = dataNode.path("message");
         if (!messageNode.isMissingNode() && !messageNode.isNull()) {
-            if (handlePolymorphicMessageNode(sellerId, messageNode)) {
+            if (handlePolymorphicMessageNode(sellerId, messageNode, instanceName)) {
                 return;
             }
         }
@@ -680,6 +698,24 @@ public class MessageProcessingService {
                     sellerId,
                     logSafe(exception.getMessage()));
             return null;
+        }
+    }
+
+    private String resolveInstanceNameSafe(UUID sellerId, String candidateInstanceName) {
+        if (StringUtils.hasText(candidateInstanceName)) {
+            return candidateInstanceName;
+        }
+        try {
+            String redisName = redisTemplate.opsForValue().get(WHATSAPP_INSTANCE_KEY_PREFIX + sellerId);
+            if (StringUtils.hasText(redisName)) {
+                return redisName;
+            }
+            return sellerRepository.findById(sellerId)
+                    .map(Seller::getWhatsAppInstanceName)
+                    .filter(StringUtils::hasText)
+                    .orElse("smarttijara-" + sellerId);
+        } catch (Exception e) {
+            return "smarttijara-" + sellerId;
         }
     }
 

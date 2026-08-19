@@ -15,6 +15,7 @@ import org.mockito.Mockito;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.auth.EvolutionInstanceWebhookConfigurer;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.auth.SellerPersistenceService;
 import com.smarttijara.auth.SellerRepository;
@@ -54,6 +55,8 @@ class MessageProcessingServiceTest {
     private SmsNotificationService smsNotificationService;
     @Mock
     private WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
+    @Mock
+    private EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer;
 
     @Mock
     private ValueOperations<String, String> valueOperations;
@@ -78,6 +81,7 @@ class MessageProcessingServiceTest {
                 sellerPersistenceService,
                 smsNotificationService,
                 whatsAppRedisStatePublisher,
+                evolutionInstanceWebhookConfigurer,
                 OBJECT_MAPPER);
 
         lenient().when(redisTemplate.execute(any(SessionCallback.class))).thenAnswer(invocation -> {
@@ -700,6 +704,22 @@ class MessageProcessingServiceTest {
         verify(sellerPersistenceService).activateSellerOnboarding(sellerId, instanceName);
         verify(whatsAppRedisStatePublisher).markConnected(sellerId);
         verify(whatsAppRedisStatePublisher, never()).evictStatusCache(sellerId);
+        verify(evolutionInstanceWebhookConfigurer).synchronizeInstanceWebhookAsync(instanceName, sellerId, false);
+    }
+
+    @Test
+    void qrCodeUpdatedIgnoredWhenSellerAlreadyConnected() {
+        when(whatsAppRedisStatePublisher.isReady(sellerId)).thenReturn(true);
+
+        JsonNode rawWebhook = OBJECT_MAPPER.createObjectNode()
+                .put("event", "qrcode.updated")
+                .set("data", OBJECT_MAPPER.createObjectNode().put("qrcode", "some-unneeded-qr-data"));
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("qrcode.updated", instanceName, "apikey", null);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        verify(sellerPersistenceService, never()).markOnboardingQrReady(any(), any(), any());
+        verify(evolutionInstanceWebhookConfigurer).synchronizeInstanceWebhookAsync(instanceName, sellerId, false);
     }
 
     @Test
@@ -731,5 +751,6 @@ class MessageProcessingServiceTest {
 
         verify(sellerPersistenceService).markSellerDisconnected(sellerId);
         verify(sellerPersistenceService, never()).activateSellerOnboarding(any(), any());
+        verify(evolutionInstanceWebhookConfigurer).synchronizeInstanceWebhookAsync(instanceName, sellerId, true);
     }
 }

@@ -44,6 +44,7 @@ class EvolutionApiServiceTest {
                     "test-api-key",
                     "test-webhook-secret",
                     java.time.Duration.ofSeconds(1),
+                    java.time.Duration.ofSeconds(1),
                     java.time.Duration.ofSeconds(1)
             );
         }
@@ -93,8 +94,9 @@ class EvolutionApiServiceTest {
         when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.get(anyString())).thenReturn("test-instance");
 
-        // Overwrite the restClient that was constructed in @PostConstruct
+        // Overwrite the restClient and mediaRestClient that were constructed in @PostConstruct
         ReflectionTestUtils.setField(evolutionApiService, "restClient", restClient);
+        ReflectionTestUtils.setField(evolutionApiService, "mediaRestClient", restClient);
     }
 
     @Test
@@ -165,6 +167,95 @@ class EvolutionApiServiceTest {
 
         verify(restClient, times(2)).post();
         verify(failureCounter, never()).increment();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sendMediaMessageSucceedsWithSafeUrl() {
+        RestClient.RequestBodyUriSpec postSpec = mock(RestClient.RequestBodyUriSpec.class);
+        RestClient.RequestBodySpec bodySpec = mock(RestClient.RequestBodySpec.class);
+        RestClient.ResponseSpec responseSpec = mock(RestClient.ResponseSpec.class);
+
+        when(restClient.post()).thenReturn(postSpec);
+        when(postSpec.uri(eq("/message/sendMedia/{instanceName}"), anyString())).thenReturn(bodySpec);
+        when(bodySpec.contentType(any(MediaType.class))).thenReturn(bodySpec);
+        when(bodySpec.body(any(Object.class))).thenReturn(bodySpec);
+        when(bodySpec.retrieve()).thenReturn(responseSpec);
+        when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
+        when(responseSpec.body(JsonNode.class)).thenReturn(null);
+
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String mediaUrl = "https://images.unsplash.com/photo-123.jpg";
+        String caption = "Here is your product photo";
+
+        evolutionApiService.sendMediaMessage(sellerId, phone, mediaUrl, "image", caption);
+
+        verify(restClient, times(1)).post();
+        verify(postSpec).uri("/message/sendMedia/{instanceName}", "test-instance");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sendMediaMessageWithUnsafeUrlFallsBackToTextMessage() {
+        RestClient.RequestBodyUriSpec postSpec = mock(RestClient.RequestBodyUriSpec.class);
+        RestClient.RequestBodySpec bodySpec = mock(RestClient.RequestBodySpec.class);
+        RestClient.ResponseSpec responseSpec = mock(RestClient.ResponseSpec.class);
+
+        when(restClient.post()).thenReturn(postSpec);
+        when(postSpec.uri(eq("/message/sendText/{instanceName}"), anyString())).thenReturn(bodySpec);
+        when(bodySpec.contentType(any(MediaType.class))).thenReturn(bodySpec);
+        when(bodySpec.body(any(Object.class))).thenReturn(bodySpec);
+        when(bodySpec.retrieve()).thenReturn(responseSpec);
+        when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
+        when(responseSpec.body(JsonNode.class)).thenReturn(null);
+
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String unsafeUrl = "http://localhost:8080/secret.jpg";
+        String caption = "Here is your product photo";
+
+        evolutionApiService.sendMediaMessage(sellerId, phone, unsafeUrl, "image", caption);
+
+        // Dispatches text message instead
+        verify(postSpec).uri("/message/sendText/{instanceName}", "test-instance");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sendMediaMessageWhenMediaFailsFallsBackToTextMessage() {
+        RestClient.RequestBodyUriSpec postSpecMedia = mock(RestClient.RequestBodyUriSpec.class);
+        RestClient.RequestBodySpec bodySpecMedia = mock(RestClient.RequestBodySpec.class);
+        RestClient.ResponseSpec responseSpecMedia = mock(RestClient.ResponseSpec.class);
+
+        RestClient.RequestBodyUriSpec postSpecText = mock(RestClient.RequestBodyUriSpec.class);
+        RestClient.RequestBodySpec bodySpecText = mock(RestClient.RequestBodySpec.class);
+        RestClient.ResponseSpec responseSpecText = mock(RestClient.ResponseSpec.class);
+
+        when(restClient.post()).thenReturn(postSpecMedia, postSpecText);
+        when(postSpecMedia.uri(eq("/message/sendMedia/{instanceName}"), anyString())).thenReturn(bodySpecMedia);
+        when(bodySpecMedia.contentType(any(MediaType.class))).thenReturn(bodySpecMedia);
+        when(bodySpecMedia.body(any(Object.class))).thenReturn(bodySpecMedia);
+        when(bodySpecMedia.retrieve()).thenReturn(responseSpecMedia);
+        when(responseSpecMedia.onStatus(any(), any())).thenReturn(responseSpecMedia);
+        when(responseSpecMedia.body(JsonNode.class)).thenThrow(new EvolutionApiException(HttpStatus.BAD_REQUEST, "Media download error"));
+
+        when(postSpecText.uri(eq("/message/sendText/{instanceName}"), anyString())).thenReturn(bodySpecText);
+        when(bodySpecText.contentType(any(MediaType.class))).thenReturn(bodySpecText);
+        when(bodySpecText.body(any(Object.class))).thenReturn(bodySpecText);
+        when(bodySpecText.retrieve()).thenReturn(responseSpecText);
+        when(responseSpecText.onStatus(any(), any())).thenReturn(responseSpecText);
+        when(responseSpecText.body(JsonNode.class)).thenReturn(null);
+
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String mediaUrl = "https://images.unsplash.com/photo-broken.jpg";
+        String caption = "Fallback caption";
+
+        evolutionApiService.sendMediaMessage(sellerId, phone, mediaUrl, "image", caption);
+
+        verify(postSpecMedia).uri("/message/sendMedia/{instanceName}", "test-instance");
+        verify(postSpecText).uri("/message/sendText/{instanceName}", "test-instance");
     }
 
     @SuppressWarnings("unchecked")

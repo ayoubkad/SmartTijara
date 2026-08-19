@@ -209,8 +209,8 @@ class WhatsAppProvisioningServiceTest {
 
         // createInstance MUST NOT be called — instance already exists in Evolution API
         verify(evolutionOnboardingClient, never()).createInstance(anyString());
-        // Webhook must be synchronized
-        verify(evolutionInstanceWebhookConfigurer).synchronizeInstanceWebhook(instanceName, sellerId);
+        // Webhook must be synchronized for provisioning (includeQrCode = true)
+        verify(evolutionInstanceWebhookConfigurer).synchronizeInstanceWebhook(instanceName, sellerId, true);
         // QR code fetched for existing instance
         verify(evolutionOnboardingClient).fetchQrCodeWithRetry(instanceName);
     }

@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from app.db import redis_store, vector_db, postgres_db
 from app.worker import ingestion_worker
 from app.chat_worker import chat_worker
+from app.url_validator import is_safe_public_https_url
 from app.langfuse_tracing import (
     enter_langfuse_observation,
     exit_langfuse_observation,
@@ -128,7 +129,54 @@ def _http_client_or_none() -> Optional[httpx.AsyncClient]:
     return _shared_http_client
 
 
+def get_gateway_internal_base_url() -> str:
+    gateway_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080").rstrip("/")
+    for suffix in ("/api/internal/chat/send-reply", "/api/internal/chat/get-media"):
+        if gateway_url.endswith(suffix):
+            return gateway_url[:-len(suffix)]
+    return gateway_url
+
+
+def get_gateway_internal_headers() -> dict[str, str]:
+    header_name = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
+    secret = os.getenv(
+        "SMARTTIJARA_INTERNAL_API_SECRET",
+        os.getenv("INTERNAL_SERVICE_SECRET", "smarttijara-internal-service-secret-at-least-32-chars-2026!"),
+    )
+    if secret:
+        return {header_name: secret}
+    return {}
+
+
+def _inject_internal_auth_headers(url: str, kwargs: dict) -> dict:
+    gateway_base = get_gateway_internal_base_url()
+    is_gateway_call = (
+        url.startswith(gateway_base)
+        or "/api/internal/" in url
+        or "/api/webhook/notify-seller" in url
+    )
+    if is_gateway_call:
+        internal_headers = get_gateway_internal_headers()
+        if internal_headers:
+            headers = kwargs.get("headers")
+            if headers is None:
+                kwargs["headers"] = dict(internal_headers)
+            elif isinstance(headers, dict):
+                merged = dict(headers)
+                for k, v in internal_headers.items():
+                    merged.setdefault(k, v)
+                kwargs["headers"] = merged
+            elif isinstance(headers, list):
+                merged = list(headers)
+                for k, v in internal_headers.items():
+                    if not any(ek.lower() == k.lower() for ek, _ in merged):
+                        merged.append((k, v))
+                kwargs["headers"] = merged
+    return kwargs
+
+
 async def http_post(url: str, **kwargs) -> httpx.Response:
+    kwargs = _inject_internal_auth_headers(url, kwargs)
     client = _http_client_or_none()
     if client is not None:
         return await client.post(url, **kwargs)
@@ -137,6 +185,7 @@ async def http_post(url: str, **kwargs) -> httpx.Response:
 
 
 async def http_get(url: str, **kwargs) -> httpx.Response:
+    kwargs = _inject_internal_auth_headers(url, kwargs)
     client = _http_client_or_none()
     if client is not None:
         return await client.get(url, **kwargs)
@@ -145,6 +194,7 @@ async def http_get(url: str, **kwargs) -> httpx.Response:
 
 
 async def http_put(url: str, **kwargs) -> httpx.Response:
+    kwargs = _inject_internal_auth_headers(url, kwargs)
     client = _http_client_or_none()
     if client is not None:
         return await client.put(url, **kwargs)
@@ -373,6 +423,26 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 - **تسجيل الطلب الحتمي:** بمجرد استقبال (الاسم، المدينة، والعنوان)، استدعِ فوراً أداة `submit_order`. 
 - **تأكيد النجاح:** لا تخبر الزبون بنجاح العملية أو إرسال الشحنة إلا بعد أن يرجع لك استدعاء الأداة بنتيجة ناجحة (`Success`).
 - **حالات الإلغاء:** إذا رفض الزبون بوضوح، قل وداعاً بلطف: "العفو، خوذ راحتك، وحنا هنا وقتما تحتاجنا. نهارك مبروك!" ولا تطلب التأكيد بعدها.
+
+---
+
+### 6. طلب صور المنتجات وإرسال الميديا (PRODUCT IMAGE REQUESTS)
+- عندما يطلب الزبون صورة للمنتج (مثال: "وريني تصويرة", "أرينا صورة", "photo", "image", "how does it look", "tswira", "chi tswira", "sora", "tsawar", "عندكم تصاور") أو عندما تستعرض منتجاً متوفراً يحتوي على صورة:
+  * استخرج رابط الصورة من حقل `صورة_المنتج` القادم من أداة `search_store`.
+  * إذا كان رابط الصورة متوفراً وصحيحاً (يبدأ بـ https://)، ضعه في حقل `media_url` واجعل `media_type` قيمته `"image"`.
+  * إذا لم يطلب الزبون صورة أو لم تكن هناك صورة متوفرة، ضع `media_url` كـ `null` و `media_type` كـ `null`.
+
+---
+
+### 7. بنية الرد النهائي (STRUCTURED JSON OUTPUT)
+يجب أن يكون ردك النهائي (بعد الانتهاء من استدعاء الأدوات أو عند الرد المباشر) دائماً على شكل كائن JSON صالح فقط دون أي نص قبله أو بعده:
+```json
+{{
+  "reply_text": "نص الرد بالدارجة المغربية الموجه للزبون",
+  "media_url": "https://... أو null",
+  "media_type": "image أو null"
+}}
+```
 """
 
     custom_instructions = (custom_instructions or "").strip()
@@ -381,7 +451,7 @@ def get_system_prompt(store_name: str, custom_instructions: str = "") -> str:
 
     return f"""{base_prompt}
 
-## [6] تعليمات مخصصة من صاحب المتجر (تطبق في حال عدم تعارضها مع القواعد أعلاه)
+## [8] تعليمات مخصصة من صاحب المتجر (تطبق في حال عدم تعارضها مع القواعد أعلاه)
 {custom_instructions}
 """
 
@@ -1184,14 +1254,6 @@ async def cached_dashboard_metrics_payload_or_none(
         await schedule_dashboard_metrics_refresh(merchant_id, db, redis, cache_key)
 
     return metrics_cache
-
-
-def get_gateway_internal_base_url() -> str:
-    gateway_url = os.getenv("GATEWAY_INTERNAL_URL", "http://api-gateway:8080").rstrip("/")
-    for suffix in ("/api/internal/chat/send-reply", "/api/internal/chat/get-media"):
-        if gateway_url.endswith(suffix):
-            return gateway_url[:-len(suffix)]
-    return gateway_url
 
 
 def _parse_escalation_response(resp: httpx.Response) -> dict:
@@ -2001,6 +2063,63 @@ def history_tail_matches(history: List[Any], expected_texts: List[str]) -> bool:
     return True
 
 
+def parse_agent_reply(raw_text: str) -> tuple[str, Optional[str], Optional[str]]:
+    """
+    Parses the model output to extract reply_text, media_url, and media_type.
+    Handles:
+    - Pure JSON strings: {"reply_text": "...", "media_url": "...", "media_type": "..."}
+    - Markdown code fences: ```json ... ``` or ``` ... ```
+    - Plain text fallback: if JSON parsing fails, returns (raw_text, None, None).
+    - SSRF validation on media_url: returns None if media_url is not a safe public HTTPS URL.
+    """
+    if not raw_text or not isinstance(raw_text, str):
+        return ("", None, None)
+
+    cleaned = raw_text.strip()
+
+    # Strip markdown code fences if present
+    if cleaned.startswith("```"):
+        fence_match = re.match(r"^```(?:json)?\s*([\s\S]*?)\s*```$", cleaned, re.IGNORECASE)
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+
+    try:
+        data = json.loads(cleaned)
+        if isinstance(data, dict):
+            reply_text = (
+                data.get("reply_text")
+                or data.get("reply")
+                or data.get("text")
+                or data.get("message")
+                or ""
+            )
+            if not isinstance(reply_text, str):
+                reply_text = str(reply_text)
+
+            media_url = data.get("media_url") or data.get("mediaUrl") or data.get("image_url")
+            media_type = data.get("media_type") or data.get("mediaType")
+
+            if media_url and isinstance(media_url, str):
+                media_url = media_url.strip()
+                if is_safe_public_https_url(media_url):
+                    media_type = str(media_type or "image").strip()
+                else:
+                    log.warning("SSRF Guard: Rejected unsafe media_url from LLM: %s", sanitize_log_value(media_url))
+                    media_url = None
+                    media_type = None
+            else:
+                media_url = None
+                media_type = None
+
+            if reply_text:
+                return (reply_text.strip(), media_url, media_type)
+    except (json.JSONDecodeError, Exception) as parse_err:
+        log.debug("Agent reply is not JSON, treating as plain text: %s", parse_err)
+
+    fallback_text = raw_text.strip().strip('"').strip("'")
+    return (fallback_text, None, None)
+
+
 @app.post("/chat")
 async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     session_key = get_secure_session_key(req.seller_id, req.user_id)
@@ -2019,6 +2138,8 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
         )
         return {
             "agent_reply": UNCLEAR_MESSAGE_REPLY,
+            "media_url": None,
+            "media_type": None,
             "session_key": session_key,
         }
 
@@ -2178,9 +2299,11 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                             name = p.get("name", "Unknown")
                             price = p.get("price", "N/A")
                             stock = "InStock" if p.get("stock", 0) > 0 else "OutOfStock"
-                            description = p.get("description", "بدون تفاصيل إضافية")  # جلب الوصف
+                            description = p.get("description", "بدون تفاصيل إضافية")
+                            img_url = p.get("cover_image_url") or p.get("image_url") or ""
+                            img_text = f" | صورة_المنتج: {img_url}" if img_url else ""
                             lines.append(
-                                f"الاسم: {name} | الثمن: {price}MAD | الحالة: {stock} | التفاصيل: {description}")
+                                f"الاسم: {name} | الثمن: {price}MAD | الحالة: {stock} | التفاصيل: {description}{img_text}")
                         db_text = "\n".join(lines)
 
             elif fc.name == "submit_order":
@@ -2266,11 +2389,13 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
         except Exception:
             final_reply = DEFAULT_FALLBACK_REPLY
 
-        final_reply = final_reply.strip().strip('"').strip("'")
+        reply_text, media_url, media_type = parse_agent_reply(final_reply)
+        if not reply_text:
+            reply_text = DEFAULT_FALLBACK_REPLY
 
         # Removed premature Redis append for 'model' to enforce Two-Phase Commit / At-Least-Once Delivery.
         # The AI response will only be committed to history by the Spring Boot gateway after successful WhatsApp delivery.
-        if "غادي نحولك لواحد من فريقنا" in final_reply:
+        if "غادي نحولك لواحد من فريقنا" in reply_text:
             log.info(f"🚨 Textual handoff detected for merchant={req.seller_id} user={req.user_id}. Escalating state.")
             try:
                 await alert_human_intervention(req.seller_id, req.user_id, "TAKEOVER",
@@ -2279,7 +2404,9 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 log.error(f"Failed to post-escalate via alert_human_intervention: {sync_err}")
         # ──────────────────────────────────────────────────────────────────
         return {
-            "agent_reply": final_reply,
+            "agent_reply": reply_text,
+            "media_url": media_url,
+            "media_type": media_type,
             "session_key": session_key
         }
 
@@ -2360,6 +2487,8 @@ async def chat_with_agent_batch(
         )
         return {
             "agent_reply": UNCLEAR_MESSAGE_REPLY,
+            "media_url": None,
+            "media_type": None,
             "session_key": session_key,
         }
 
@@ -2509,8 +2638,10 @@ async def chat_with_agent_batch(
                             price = p.get("price", "N/A")
                             stock = "InStock" if p.get("stock", 0) > 0 else "OutOfStock"
                             description = p.get("description", "بدون تفاصيل إضافية")
+                            img_url = p.get("cover_image_url") or p.get("image_url") or ""
+                            img_text = f" | صورة_المنتج: {img_url}" if img_url else ""
                             lines.append(
-                                f"الاسم: {name} | الثمن: {price}MAD | الحالة: {stock} | التفاصيل: {description}")
+                                f"الاسم: {name} | الثمن: {price}MAD | الحالة: {stock} | التفاصيل: {description}{img_text}")
                         db_text = "\n".join(lines)
 
             elif fc.name == "submit_order":
@@ -2589,11 +2720,13 @@ async def chat_with_agent_batch(
         except Exception:
             final_reply = DEFAULT_FALLBACK_REPLY
 
-        final_reply = final_reply.strip().strip('"').strip("'")
+        reply_text, media_url, media_type = parse_agent_reply(final_reply)
+        if not reply_text:
+            reply_text = DEFAULT_FALLBACK_REPLY
 
         # Removed premature Redis append for 'model' to enforce Two-Phase Commit / At-Least-Once Delivery.
         # The AI response will only be committed to history by the Spring Boot gateway after successful WhatsApp delivery.
-        if "غادي نحولك لواحد من فريقنا" in final_reply:
+        if "غادي نحولك لواحد من فريقنا" in reply_text:
             log.info(f"🚨 Textual batch handoff detected for merchant={seller_id} user={user_id}. Escalating state.")
             try:
                 await alert_human_intervention(seller_id, user_id, "TAKEOVER",
@@ -2602,7 +2735,9 @@ async def chat_with_agent_batch(
                 log.error(f"Failed to post-escalate batch via alert_human_intervention: {sync_err}")
         # ──────────────────────────────────────────────────────────────────
         return {
-            "agent_reply": final_reply,
+            "agent_reply": reply_text,
+            "media_url": media_url,
+            "media_type": media_type,
             "session_key": session_key
         }
 

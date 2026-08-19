@@ -36,6 +36,7 @@ public class EvolutionApiService {
 
     private static final String INSTANCE_KEY_PREFIX = "smarttijara:wa:instance:";
     private static final String SEND_TEXT_PATH = "/message/sendText/{instanceName}";
+    private static final String SEND_MEDIA_PATH = "/message/sendMedia/{instanceName}";
     private static final String GET_MEDIA_PATH = "/chat/getBase64FromMediaMessage/{instanceName}";
     private static final String RATE_LIMITED_DETAIL = "RATE_LIMITED";
 
@@ -44,6 +45,7 @@ public class EvolutionApiService {
     private final StringRedisTemplate redisTemplate;
 
     private RestClient restClient;
+    private RestClient mediaRestClient;
 
     @PostConstruct
     void initRestClient() {
@@ -58,6 +60,15 @@ public class EvolutionApiService {
                 .baseUrl(properties.baseUrl())
                 .defaultHeader("apikey", properties.apiKey())
                 .requestFactory(requestFactory)
+                .build();
+
+        JdkClientHttpRequestFactory mediaRequestFactory = new JdkClientHttpRequestFactory(httpClient);
+        mediaRequestFactory.setReadTimeout(properties.mediaReadTimeout());
+
+        this.mediaRestClient = RestClient.builder()
+                .baseUrl(properties.baseUrl())
+                .defaultHeader("apikey", properties.apiKey())
+                .requestFactory(mediaRequestFactory)
                 .build();
     }
 
@@ -115,6 +126,84 @@ public class EvolutionApiService {
         }
     }
 
+    public void sendMediaMessage(UUID sellerId, String userId, String mediaUrl, String mediaType, String caption) {
+        String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
+        if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
+            log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp media dispatch sellerId={} phone={}",
+                    sellerId, LogSanitizer.maskPhone(userId));
+            return;
+        }
+
+        // 1. SSRF Guard: Validate media URL is a safe public HTTPS endpoint
+        if (!com.smarttijara.security.UrlSecurityValidator.isSafePublicHttpsUrl(mediaUrl)) {
+            log.warn("🚨 [SSRF Guard] Rejected unsafe mediaUrl={} for sellerId={}, userId={}. Falling back to text message.",
+                    LogSanitizer.sanitize(mediaUrl), sellerId, LogSanitizer.maskPhone(userId));
+            sendTextMessage(sellerId, userId, caption);
+            return;
+        }
+
+        String resolvedMediaType = StringUtils.hasText(mediaType) ? mediaType.trim().toLowerCase(java.util.Locale.ROOT) : "image";
+        String mimeType = resolveMimeType(mediaUrl, resolvedMediaType);
+
+        try {
+            String instanceName = resolveInstanceName(sellerId);
+
+            JsonNode response = mediaRestClient.post()
+                    .uri(SEND_MEDIA_PATH, instanceName)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new SendMediaRequest(userId, resolvedMediaType, mimeType, caption, mediaUrl.trim()))
+                    .retrieve()
+                    .onStatus(
+                            status -> status.value() == HttpStatus.BAD_REQUEST.value(),
+                            this::handleBadRequest
+                    )
+                    .onStatus(
+                            status -> status.value() == HttpStatus.NOT_FOUND.value(),
+                            this::handleInstanceNotFound
+                    )
+                    .onStatus(
+                            status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
+                            this::handleRateLimited
+                    )
+                    .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
+                    .body(JsonNode.class);
+
+            if (response != null) {
+                if (response.has("status") && "error".equalsIgnoreCase(response.get("status").asText())) {
+                    String errorMsg = response.has("message") ? response.get("message").asText() : "Evolution API returned 200 OK with internal error status.";
+                    throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
+                }
+                if (response.has("error")) {
+                    String errorMsg = response.get("error").isTextual() ? response.get("error").asText() : response.get("error").toString();
+                    throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
+                }
+            }
+        } catch (Exception mediaEx) {
+            log.warn("⚠️ [Media Delivery Failed - Fallback to Text] WhatsApp media dispatch failed for sellerId={}, userId={}: {}. Falling back to sendTextMessage.",
+                    sellerId, LogSanitizer.maskPhone(userId), mediaEx.getMessage());
+            sendTextMessage(sellerId, userId, caption);
+        }
+    }
+
+    private static String resolveMimeType(String mediaUrl, String mediaType) {
+        if (mediaUrl != null) {
+            String lower = mediaUrl.toLowerCase(java.util.Locale.ROOT);
+            if (lower.endsWith(".png")) {
+                return "image/png";
+            }
+            if (lower.endsWith(".webp")) {
+                return "image/webp";
+            }
+            if (lower.endsWith(".gif")) {
+                return "image/gif";
+            }
+            if (lower.endsWith(".mp4")) {
+                return "video/mp4";
+            }
+        }
+        return "image/jpeg";
+    }
+
     @SuppressWarnings("unused")
     private void sendTextCircuitFallback(UUID sellerId, String userId, String text, Throwable cause) {
         meterRegistry.counter("gateway.evolution.circuit_open").increment();
@@ -152,7 +241,7 @@ public class EvolutionApiService {
     public GetMediaResponse getBase64FromMediaMessage(UUID sellerId, JsonNode rawMessage) {
         String instanceName = resolveInstanceName(sellerId);
 
-        return restClient.post()
+        return mediaRestClient.post()
                 .uri(GET_MEDIA_PATH, instanceName)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(new GetMediaRequest(rawMessage, false))
@@ -219,6 +308,16 @@ public class EvolutionApiService {
     private record SendTextRequest(
             String number,
             String text
+    ) {
+    }
+
+    private record SendMediaRequest(
+            String number,
+            @com.fasterxml.jackson.annotation.JsonProperty("mediatype")
+            String mediatype,
+            String mimetype,
+            String caption,
+            String media
     ) {
     }
 

@@ -751,3 +751,100 @@ async def test_fallback_and_error_replies_not_suppressed():
         
         # fallback and error replies must hit the network to ensure persistency
         assert mock_post.call_count >= 2
+
+
+@pytest.mark.asyncio
+async def test_execute_batch_media_url_dispatch():
+    msg = BufferedMessage(
+        type="text",
+        content="وريني تصويرة",
+        timestamp=111111.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
+        sender_phone="212658957078",
+        customer_name="John Doe"
+    )
+    raw_msgs = [msg.model_dump_json()]
+
+    with patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
+         patch("app.main.chat_with_agent", new_callable=AsyncMock) as mock_chat_agent, \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock):
+
+        mock_upsert.return_value = {"status": "AI_HANDLING"}
+        mock_prompt.return_value = "custom instruction"
+        mock_chat_agent.return_value = {
+            "agent_reply": "هاهي الصورة ديال السروال",
+            "media_url": "https://images.unsplash.com/photo-pants.jpg",
+            "media_type": "image",
+        }
+        mock_post.return_value = MagicMock(status_code=200)
+
+        await chat_worker._execute_batch(raw_msgs)
+
+        mock_upsert.assert_called_once()
+        mock_chat_agent.assert_called_once()
+        assert mock_post.call_count == 2
+        
+        # Verify the send-reply call payload
+        send_reply_call = [call for call in mock_post.call_args_list if "send-reply" in call.args[0]][0]
+        json_payload = send_reply_call.kwargs.get("json")
+        assert json_payload["sellerId"] == "a75fb482-5acc-4c21-9086-e093666814d1"
+        assert json_payload["phone"] == "212658957078"
+        assert json_payload["agentReply"] == "هاهي الصورة ديال السروال"
+        assert json_payload["mediaUrl"] == "https://images.unsplash.com/photo-pants.jpg"
+        assert json_payload["mediaType"] == "image"
+
+
+@pytest.mark.asyncio
+async def test_internal_auth_header_injection_in_chat_worker():
+    from app.chat_worker import _inject_internal_auth_headers, get_gateway_internal_headers
+
+    headers = get_gateway_internal_headers()
+    assert "X-SmartTijara-Internal-Secret" in headers
+    assert headers["X-SmartTijara-Internal-Secret"] == "smarttijara-internal-service-secret-at-least-32-chars-2026!"
+
+    # Gateway internal endpoint
+    kwargs = _inject_internal_auth_headers("http://api-gateway:8080/api/internal/chat/log-message", {})
+    assert "headers" in kwargs
+    assert kwargs["headers"]["X-SmartTijara-Internal-Secret"] == headers["X-SmartTijara-Internal-Secret"]
+
+    # Gateway notify-seller endpoint
+    kwargs2 = _inject_internal_auth_headers("http://api-gateway:8080/api/webhook/notify-seller", {"headers": {"Content-Type": "application/json"}})
+    assert kwargs2["headers"]["Content-Type"] == "application/json"
+    assert kwargs2["headers"]["X-SmartTijara-Internal-Secret"] == headers["X-SmartTijara-Internal-Secret"]
+
+    # Non-gateway endpoint (e.g. Evolution API) should not receive the internal header
+    kwargs3 = _inject_internal_auth_headers("http://evolution:8080/instance/restart", {})
+    assert "headers" not in kwargs3 or "X-SmartTijara-Internal-Secret" not in kwargs3.get("headers", {})
+
+
+@pytest.mark.asyncio
+async def test_chat_worker_post_injects_internal_header_to_gateway():
+    from app.chat_worker import ChatWorker
+    worker = ChatWorker()
+
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = MagicMock(status_code=200)
+        await worker._post("http://api-gateway:8080/api/internal/chat/log-message", json={"test": "data"})
+
+        mock_post.assert_called_once()
+        call_kwargs = mock_post.call_args.kwargs
+        assert "headers" in call_kwargs
+        assert "X-SmartTijara-Internal-Secret" in call_kwargs["headers"]
+
+
+@pytest.mark.asyncio
+async def test_main_http_post_injects_internal_header_to_gateway():
+    from app.main import http_post, _inject_internal_auth_headers
+
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = MagicMock(status_code=200)
+        await http_post("http://api-gateway:8080/api/internal/conversations/upsert", json={"test": "data"})
+
+        mock_post.assert_called_once()
+        call_kwargs = mock_post.call_args.kwargs
+        assert "headers" in call_kwargs
+        assert "X-SmartTijara-Internal-Secret" in call_kwargs["headers"]
+
+

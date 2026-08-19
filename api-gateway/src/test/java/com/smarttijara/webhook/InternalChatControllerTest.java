@@ -79,11 +79,28 @@ class InternalChatControllerTest {
         String agentReply = "Salam! Kayn stock daba.";
 
         ResponseEntity<Void> response = internalChatController.sendReply(
-                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply)
+                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply, null, null)
         );
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
+        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+    }
+
+    @Test
+    void sendReplyWithMediaUrlDispatchesMediaMessage() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String agentReply = "Salam! Hahiya tswira.";
+        String mediaUrl = "https://images.unsplash.com/photo-123.jpg";
+        String mediaType = "image";
+
+        ResponseEntity<Void> response = internalChatController.sendReply(
+                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply, mediaUrl, mediaType)
+        );
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(evolutionApiService).sendMediaMessage(sellerId, "212600000000@s.whatsapp.net", mediaUrl, mediaType, agentReply);
         verify(conversationService).recordAiReply(sellerId, phone, agentReply);
     }
 
@@ -148,7 +165,7 @@ class InternalChatControllerTest {
             .when(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
 
         ResponseEntity<Void> response = internalChatController.sendReply(
-                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply)
+                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply, null, null)
         );
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();

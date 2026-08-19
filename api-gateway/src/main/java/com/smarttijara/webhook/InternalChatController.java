@@ -51,7 +51,9 @@ public class InternalChatController {
     public record SendReplyRequest(
             @NotNull UUID sellerId,
             @NotBlank @Size(max = 32) String phone,
-            @NotBlank @Size(max = 8_000) String agentReply
+            @NotBlank @Size(max = 8_000) String agentReply,
+            @Size(max = 2_000) String mediaUrl,
+            @Size(max = 64) String mediaType
     ) {}
 
     public record GetMediaRequest(
@@ -93,7 +95,17 @@ public class InternalChatController {
             // Phase 2: External Network Dispatch (Strictly for DLQ routing)
             try {
                 String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
-                evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
+                if (StringUtils.hasText(request.mediaUrl())) {
+                    evolutionApiService.sendMediaMessage(
+                            request.sellerId(),
+                            remoteJid,
+                            request.mediaUrl().trim(),
+                            request.mediaType(),
+                            request.agentReply()
+                    );
+                } else {
+                    evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
+                }
             } catch (Exception netEx) {
                 log.warn("⚠️ [Network Delivery Failure] WhatsApp dispatch failed, routing to DB Dead-Letter Queue for phone={}", 
                         LogSanitizer.maskPhone(request.phone()));
