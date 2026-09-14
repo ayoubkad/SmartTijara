@@ -26,15 +26,18 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.imageio.ImageIO;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -44,7 +47,6 @@ import org.springframework.util.StringUtils;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class MessageProcessingService {
 
     private static final Duration WEBHOOK_IDEMPOTENCE_TTL = Duration.ofHours(24);
@@ -93,6 +95,7 @@ public class MessageProcessingService {
     private final WhatsAppRedisStatePublisher whatsAppRedisStatePublisher;
     private final EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer;
     private final ObjectMapper objectMapper;
+    private final Executor virtualThreadExecutor;
 
     private final ScheduledExecutorService activationRetryExecutor = Executors.newScheduledThreadPool(
             2,
@@ -103,6 +106,47 @@ public class MessageProcessingService {
                 return thread;
             }
     );
+
+    public MessageProcessingService(
+            StringRedisTemplate redisTemplate,
+            EvolutionApiService evolutionApiService,
+            ConversationService conversationService,
+            SellerRepository sellerRepository,
+            SellerPersistenceService sellerPersistenceService,
+            SmsNotificationService smsNotificationService,
+            WhatsAppRedisStatePublisher whatsAppRedisStatePublisher,
+            EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer,
+            ObjectMapper objectMapper
+    ) {
+        this(redisTemplate, evolutionApiService, conversationService, sellerRepository,
+                sellerPersistenceService, smsNotificationService, whatsAppRedisStatePublisher,
+                evolutionInstanceWebhookConfigurer, objectMapper, null);
+    }
+
+    @Autowired
+    public MessageProcessingService(
+            StringRedisTemplate redisTemplate,
+            EvolutionApiService evolutionApiService,
+            ConversationService conversationService,
+            SellerRepository sellerRepository,
+            SellerPersistenceService sellerPersistenceService,
+            SmsNotificationService smsNotificationService,
+            WhatsAppRedisStatePublisher whatsAppRedisStatePublisher,
+            EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer,
+            ObjectMapper objectMapper,
+            @Autowired(required = false) @Qualifier("virtualThreadExecutor") Executor virtualThreadExecutor
+    ) {
+        this.redisTemplate = redisTemplate;
+        this.evolutionApiService = evolutionApiService;
+        this.conversationService = conversationService;
+        this.sellerRepository = sellerRepository;
+        this.sellerPersistenceService = sellerPersistenceService;
+        this.smsNotificationService = smsNotificationService;
+        this.whatsAppRedisStatePublisher = whatsAppRedisStatePublisher;
+        this.evolutionInstanceWebhookConfigurer = evolutionInstanceWebhookConfigurer;
+        this.objectMapper = objectMapper;
+        this.virtualThreadExecutor = virtualThreadExecutor != null ? virtualThreadExecutor : Runnable::run;
+    }
 
     @PreDestroy
     void shutdownActivationRetryExecutor() {
@@ -116,8 +160,20 @@ public class MessageProcessingService {
 
     @Async("webhookExecutor")
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload, JsonNode rawWebhookNode) {
-        MDC.put("sellerId", sellerId.toString());
+        MDC.put("sellerId", sellerId != null ? sellerId.toString() : "unknown");
         try {
+            if (sellerId == null) {
+                log.warn("🔍 DEBUG WEBHOOK: Ignoring webhook with null sellerId");
+                return;
+            }
+
+            if (!sellerRepository.existsById(sellerId)) {
+                log.warn("⚠️ [Ghost Instance Detected] Received webhook for non-existent sellerId={}. Initiating background purge on Evolution API...", sellerId);
+                String instanceName = resolveGhostInstanceName(sellerId, payload);
+                triggerGhostInstanceCleanup(instanceName);
+                return;
+            }
+
             if (payload == null) {
                 log.warn("🔍 DEBUG WEBHOOK: Ignoring null payload for sellerId={}", sellerId);
                 return;
@@ -186,18 +242,30 @@ public class MessageProcessingService {
                 // Tâche 3 : Masquage des données sensibles dans les logs
                 log.info("🔍 DEBUG WEBHOOK: Processing messageId={} from={}", logSafe(messageId), logSafe(maskedPhone));
 
-                if (!StringUtils.hasText(messageId)) {
-                    log.warn("🔍 DEBUG WEBHOOK: Skipping message without id sellerId={}", sellerId);
-                    continue;
+                String effectiveMessageId = StringUtils.hasText(messageId) ? messageId : UUID.randomUUID().toString();
+
+                if (!fromMe && StringUtils.hasText(messageId)) {
+                    String dedupKey = "smarttijara:dedup:msg:" + sellerId + ":" + messageId;
+                    try {
+                        Boolean isNewMessage = redisTemplate.opsForValue().setIfAbsent(dedupKey, "1", Duration.ofMinutes(10));
+                        if (Boolean.FALSE.equals(isNewMessage)) {
+                            log.debug("⏩ [Deduplication] Dropping duplicate WhatsApp message sellerId={}, messageId={}",
+                                    sellerId, logSafe(messageId));
+                            continue;
+                        }
+                    } catch (Exception e) {
+                        log.warn("⚠️ [Deduplication Fail-Open] Redis error during deduplication check for sellerId={}, messageId={}: {}. Proceeding with processing.",
+                                sellerId, logSafe(messageId), e.getMessage());
+                    }
                 }
 
-                String processedKey = "smarttijara:webhook:processed:" + messageId;
+                String processedKey = "smarttijara:webhook:processed:" + effectiveMessageId;
                 if (Boolean.TRUE.equals(redisTemplate.hasKey(processedKey))) {
-                    log.debug("🔍 DEBUG WEBHOOK: Message already processed messageId={}", logSafe(messageId));
+                    log.debug("🔍 DEBUG WEBHOOK: Message already processed messageId={}", logSafe(effectiveMessageId));
                     continue;
                 }
 
-                String processingKey = "smarttijara:webhook:processing:" + messageId;
+                String processingKey = "smarttijara:webhook:processing:" + effectiveMessageId;
                 String processingToken = UUID.randomUUID().toString();
 
                 try {
@@ -211,7 +279,7 @@ public class MessageProcessingService {
 
                     try {
                         EvolutionWebhookPayload.MessageContent msgContent = webhookMessage.message();
-                        JsonNode rawWebhookMessage = resolveRawWebhookMessage(messageId, rawWebhookMessagesById);
+                        JsonNode rawWebhookMessage = resolveRawWebhookMessage(effectiveMessageId, rawWebhookMessagesById);
 
                         if (fromMe) {
                             String merchantMessage = extractMessageText(msgContent);
@@ -236,7 +304,7 @@ public class MessageProcessingService {
                         MediaMessageInfo media = extractMediaMessage(msgContent, rawWebhookMessage);
 
                         java.util.Map<String, String> streamData = new java.util.HashMap<>();
-                        streamData.put("messageId", messageId);
+                        streamData.put("messageId", effectiveMessageId);
                         streamData.put("sellerId", sellerId.toString());
                         streamData.put("senderPhone", senderPhone);
                         streamData.put("remoteJid", remoteJid);
@@ -257,7 +325,7 @@ public class MessageProcessingService {
                                 streamData.put("seconds", media.seconds() != null ? media.seconds().toString() : "0");
                             }
                             log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
-                                    logSafe(media.messageType()), logSafe(messageId), logSafe(media.mediaKey()),
+                                    logSafe(media.messageType()), logSafe(effectiveMessageId), logSafe(media.mediaKey()),
                                     logSafe(media.mimetype()));
                         } else {
                             String messageText = extractMessageText(msgContent);
@@ -270,7 +338,7 @@ public class MessageProcessingService {
                                                 : "null"),
                                         logSafe(msgContent != null ? msgContent.unknownKeys() : "N/A"),
                                         logSafe(rawWebhookMessage != null ? rawWebhookMessage.toString() : "null"),
-                                        logSafe(messageId));
+                                        logSafe(effectiveMessageId));
                                 continue;
                             }
                             streamData.put("messageType", "text");
@@ -278,7 +346,7 @@ public class MessageProcessingService {
                             streamData.put("lastMessage", messageText);
                             messageTextForClassification = messageText;
                             log.info("🔍 DEBUG WEBHOOK: Publishing text message to chat:events for messageId={} (text length={})",
-                                    logSafe(messageId), messageText.length());
+                                    logSafe(effectiveMessageId), messageText.length());
                         }
 
                         String conversationStatus = MessageClassifier.classify(messageTextForClassification);
@@ -294,7 +362,7 @@ public class MessageProcessingService {
                                     senderPhone,
                                     conversationStatus,
                                     messageTextForClassification,
-                                    messageId
+                                    effectiveMessageId
                             );
                         } catch (Exception exception) {
                             log.error("Failed to reopen conversation if resolved sellerId={} phone={} error={}",
@@ -307,7 +375,7 @@ public class MessageProcessingService {
                     }
                 } catch (Exception exception) {
                     log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
-                            logSafe(messageId), sellerId, logSafe(exception.getMessage()));
+                            logSafe(effectiveMessageId), sellerId, logSafe(exception.getMessage()));
                 }
             }
         } finally {
@@ -1046,6 +1114,24 @@ public class MessageProcessingService {
     private String resolveStoreName(UUID sellerId) {
         String storeName = redisTemplate.opsForValue().get(SELLER_NAME_KEY_PREFIX + sellerId);
         return StringUtils.hasText(storeName) ? storeName.trim() : DEFAULT_STORE_NAME;
+    }
+
+    private String resolveGhostInstanceName(UUID sellerId, EvolutionWebhookPayload payload) {
+        if (payload != null && StringUtils.hasText(payload.instance())) {
+            return payload.instance().trim();
+        }
+        return "smarttijara-" + sellerId;
+    }
+
+    private void triggerGhostInstanceCleanup(String instanceName) {
+        if (!StringUtils.hasText(instanceName)) {
+            return;
+        }
+        if (virtualThreadExecutor != null) {
+            CompletableFuture.runAsync(() -> evolutionApiService.deleteInstance(instanceName), virtualThreadExecutor);
+        } else {
+            CompletableFuture.runAsync(() -> evolutionApiService.deleteInstance(instanceName));
+        }
     }
 
     private record MediaMessageInfo(

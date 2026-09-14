@@ -20,15 +20,18 @@ from google.genai import types
 
 log = logging.getLogger(__name__)
 
-EMBEDDING_MODEL_VERSION = "e5-base-v1"
-EMBEDDING_DIMENSIONS = 768
-REDIS_SOCKET_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_TIMEOUT_SECONDS", "10.0"))
-REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS", "5.0"))
-REDIS_RETRY_ON_TIMEOUT = os.getenv("REDIS_RETRY_ON_TIMEOUT", "false").lower() == "true"
+from app.config import (
+    EMBEDDING_MODEL_VERSION,
+    EMBEDDING_DIMENSIONS,
+    REDIS_SOCKET_TIMEOUT_SECONDS,
+    REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
+    REDIS_RETRY_ON_TIMEOUT,
+    VECTOR_SEARCH_MAX_DISTANCE,
+    SMALL_CATALOG_THRESHOLD,
+    HYBRID_SEARCH_CACHE_KEY_PREFIX,
+    sanitize_log_value,
+)
 
-
-def sanitize_log_value(value: Any) -> str:
-    return str(value).replace("\r", " ").replace("\n", " ")
 
 # ─────────────────────────────────────────────
 # 1. EXECUTORS & EMBEDDING MODEL
@@ -131,7 +134,7 @@ class RedisStore:
                     "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 }
                 pipe.rpush(redis_key, json.dumps(entry))
-                pipe.expire(redis_key, 86400)
+                pipe.expire(redis_key, 86400 * 30)
                 await pipe.execute()
         except Exception as e:
             log.warning("Redis write error: %s", sanitize_log_value(e))
@@ -142,10 +145,18 @@ class RedisStore:
     async def set_value(self, key: str, value: str, expire: int):
         await self.client.setex(key, expire, value)
 
-    async def clear_search_cache(self):
-        keys = await self.client.keys("cache:search:*")
-        if keys:
-            await self.client.delete(*keys)
+    async def clear_search_cache(self, seller_id: Optional[str] = None):
+        pattern = f"{HYBRID_SEARCH_CACHE_KEY_PREFIX}{seller_id}:*" if seller_id else f"{HYBRID_SEARCH_CACHE_KEY_PREFIX}*"
+        try:
+            cursor = "0"
+            while True:
+                cursor, keys = await self.client.scan(cursor=cursor, match=pattern, count=100)
+                if keys:
+                    await self.client.delete(*keys)
+                if cursor == "0" or cursor == 0:
+                    break
+        except Exception as e:
+            log.warning("Failed to clear search cache in Redis: %s", sanitize_log_value(e))
 
     async def close(self):
         await self.client.close()
@@ -176,9 +187,13 @@ class PostgresDB:
                             min_size=int(os.getenv("PG_POOL_MIN", "2")),
                             max_size=int(os.getenv("PG_POOL_MAX", "20")),
                             init=self._register_codecs,
+                            timeout=10.0,
+                            command_timeout=15.0,
                         )
+                        log.info("PostgreSQL connection pool created successfully.")
                     except Exception as e:
                         log.error("Failed to create Postgres pool: %s", sanitize_log_value(e))
+                        self.pool = None
 
     async def ensure_pool(self):
         await self._ensure_pool()
@@ -190,8 +205,25 @@ class PostgresDB:
         except Exception as e:
             log.warning("pgvector codec registration failed: %s", sanitize_log_value(e))
 
-    async def get_products_by_ids(self, product_ids: List[str]) -> List[Dict[str, Any]]:
-        if not product_ids:
+    async def get_products_by_ids(self, product_ids: List[str], seller_id: str) -> List[Dict[str, Any]]:
+        if not product_ids or not seller_id:
+            return []
+
+        # Validate seller_id defensively - STRICT FAIL-CLOSED
+        try:
+            valid_seller_uuid = str(uuid.UUID(str(seller_id).strip()))
+        except (ValueError, TypeError, AttributeError):
+            log.error("get_products_by_ids called with invalid seller_id=%s — refusing query", sanitize_log_value(seller_id))
+            return []
+
+        # Validate UUIDs defensively to prevent PostgreSQL syntax cast crashes
+        valid_uuids = []
+        for pid in product_ids:
+            try:
+                valid_uuids.append(str(uuid.UUID(str(pid).strip())))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        if not valid_uuids:
             return []
 
         await self._ensure_pool()
@@ -202,19 +234,73 @@ class PostgresDB:
         try:
             async with self.pool.acquire() as conn:
                 rows = await conn.fetch(
-                    """SELECT name,
+                    """SELECT id::text                  AS id,
+                              name,
                               price,
                               stock_quantity            AS stock,
                               COALESCE(description, '') AS description,
                               category,
-                              COALESCE(cover_image_url, '') AS cover_image_url
+                              COALESCE(cover_image_url, '') AS cover_image_url,
+                              COALESCE(cover_image_url, '') AS image_url
                        FROM products
-                       WHERE id = ANY ($1::uuid[])""",
-                    product_ids
+                       WHERE id = ANY ($1::uuid[])
+                         AND seller_id = $2::uuid""",
+                    valid_uuids,
+                    valid_seller_uuid,
                 )
                 return [dict(r) for r in rows]
         except Exception as e:
             log.error("Error fetching products from Postgres: %s", sanitize_log_value(e))
+            return []
+
+
+    async def get_seller_categories(self, seller_id: str) -> List[str]:
+        await self._ensure_pool()
+        if self.pool is None:
+            return []
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """SELECT DISTINCT category
+                       FROM products
+                       WHERE seller_id = $1::uuid
+                         AND category IS NOT NULL
+                         AND TRIM(category) != ''
+                       ORDER BY category ASC""",
+                    seller_id,
+                )
+                return [r["category"] for r in rows if r.get("category")]
+        except Exception as e:
+            log.warning("Error fetching seller categories: %s", sanitize_log_value(e))
+            return []
+
+    async def get_seller_products(self, seller_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        await self._ensure_pool()
+        if self.pool is None:
+            log.error("Postgres pool is unavailable, returning empty seller product list.")
+            return []
+
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """SELECT id::text AS id,
+                              name,
+                              price,
+                              stock_quantity            AS stock,
+                              COALESCE(description, '') AS description,
+                              category,
+                              COALESCE(cover_image_url, '') AS cover_image_url,
+                              COALESCE(cover_image_url, '') AS image_url
+                       FROM products
+                       WHERE seller_id = $1::uuid
+                       ORDER BY name ASC
+                       LIMIT $2""",
+                    seller_id,
+                    limit,
+                )
+                return [dict(r) for r in rows]
+        except Exception as e:
+            log.error("Error fetching seller products from Postgres: %s", sanitize_log_value(e))
             return []
 
     async def close(self):
@@ -242,20 +328,27 @@ class PgVectorStore:
                 sanitize_log_value(product_id),
                 sorted(sanitize_log_value(str(k)) for k in metadata.keys()),
             )
+        # Validate UUIDs defensively
+        try:
+            uuid.UUID(str(seller_id))
+            uuid.UUID(str(product_id))
+        except (ValueError, TypeError, AttributeError) as e:
+            raise ValueError(f"Invalid UUID for product upsert: seller_id={seller_id} product_id={product_id}") from e
+
         await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             raise RuntimeError("Postgres pool unavailable for pgvector upsert")
 
         content_hash = compute_content_hash(content)
 
-        # Read current hash first, then release the connection before any CPU-bound embedding work.
+        # Read current hash and model_version first, then release connection before embedding work
         async with self._postgres.pool.acquire() as conn:
             existing = await conn.fetchrow(
-                "SELECT content_hash FROM product_embeddings WHERE product_id = $1::uuid",
+                "SELECT content_hash, model_version FROM product_embeddings WHERE product_id = $1::uuid",
                 product_id,
             )
 
-        if existing and existing["content_hash"] == content_hash:
+        if existing and existing["content_hash"] == content_hash and existing.get("model_version") == EMBEDDING_MODEL_VERSION:
             log.debug("pgvector upsert skipped (unchanged) product_id=%s", sanitize_log_value(product_id))
             return
 
@@ -269,14 +362,6 @@ class PgVectorStore:
                   (product_id, seller_id, embedding, content_hash, content,
                    model_version)
                 VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)
-                -- Conflict target uses the (seller_id, product_id) UNIQUE
-                -- constraint added in V7. A cross-tenant write attempt (same
-                -- product_id but a different seller_id) falls through to the
-                -- product_id PRIMARY KEY and aborts the upsert, preventing
-                -- one seller's embedding from being silently overwritten.
-                -- seller_id is intentionally omitted from DO UPDATE SET
-                -- (immutable per row); updated_at is maintained by the
-                -- trg_product_embeddings_updated_at BEFORE UPDATE trigger.
                 ON CONFLICT (seller_id, product_id) DO UPDATE SET
                     embedding     = EXCLUDED.embedding,
                     content_hash  = EXCLUDED.content_hash,
@@ -290,6 +375,24 @@ class PgVectorStore:
                                    embeddings: Optional[list] = None):
         if not items:
             return
+
+        # Defensive UUID validation on all items
+        valid_items = []
+        for s_id, p_id, c, m in items:
+            try:
+                uuid.UUID(str(s_id))
+                uuid.UUID(str(p_id))
+                valid_items.append((str(s_id), str(p_id), str(c), m))
+            except (ValueError, TypeError, AttributeError):
+                log.warning("Skipping invalid UUID in batch upsert: seller_id=%s product_id=%s",
+                            sanitize_log_value(s_id), sanitize_log_value(p_id))
+        items = valid_items
+        if not items:
+            return
+
+        if embeddings is not None and len(embeddings) != len(items):
+            raise ValueError(f"embeddings length ({len(embeddings)}) does not match items length ({len(items)})")
+
         await self._postgres.ensure_pool()
         if self._postgres.pool is None:
             raise RuntimeError("Postgres pool unavailable for pgvector batch upsert")
@@ -297,15 +400,18 @@ class PgVectorStore:
         contents = [c for _, _, c, _ in items]
         hashes = [compute_content_hash(c) for c in contents]
 
-        # Fetch existing hashes first, then release the connection before embedding generation.
+        # Fetch existing hashes and model_versions first, then release connection before embedding generation
         async with self._postgres.pool.acquire() as conn:
             existing_rows = await conn.fetch(
-                "SELECT product_id::text AS pid, content_hash FROM product_embeddings WHERE product_id = ANY($1::uuid[])",
+                "SELECT product_id::text AS pid, content_hash, model_version FROM product_embeddings WHERE product_id = ANY($1::uuid[])",
                 [pid for _, pid, _, _ in items],
             )
-        existing = {r["pid"]: r["content_hash"] for r in existing_rows}
+        existing = {r["pid"]: (r["content_hash"], r.get("model_version")) for r in existing_rows}
 
-        to_embed_idx = [i for i, (_, pid, _, _) in enumerate(items) if existing.get(pid) != hashes[i]]
+        to_embed_idx = [
+            i for i, (_, pid, _, _) in enumerate(items)
+            if existing.get(pid) != (hashes[i], EMBEDDING_MODEL_VERSION)
+        ]
         if not to_embed_idx:
             log.info("pgvector batch upsert: all %d items unchanged", len(items))
             return
@@ -329,9 +435,6 @@ class PgVectorStore:
                       (product_id, seller_id, embedding, content_hash, content,
                        model_version)
                     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)
-                    -- See upsert_product for rationale: tenant-scoped conflict
-                    -- target preserves multi-tenant integrity; trigger handles
-                    -- updated_at; seller_id is immutable.
                     ON CONFLICT (seller_id, product_id) DO UPDATE SET
                         embedding     = EXCLUDED.embedding,
                         content_hash  = EXCLUDED.content_hash,
@@ -368,10 +471,11 @@ class PgVectorStore:
                 SELECT product_id::text AS product_id
                 FROM product_embeddings
                 WHERE seller_id = $1::uuid
+                  AND (embedding <=> $2) <= $3
                 ORDER BY embedding <=> $2
                 LIMIT 3
                 """,
-                seller_id, embedding,
+                seller_id, embedding, VECTOR_SEARCH_MAX_DISTANCE,
             )
         return [r["product_id"] for r in rows]
 
@@ -397,6 +501,7 @@ class PgVectorStore:
                            ROW_NUMBER() OVER (ORDER BY embedding <=> $2) as rank
                     FROM product_embeddings
                     WHERE seller_id = $1::uuid
+                      AND (embedding <=> $2) <= $5
                     ORDER BY embedding <=> $2
                     LIMIT 20
                 ),
@@ -421,13 +526,179 @@ class PgVectorStore:
                 seller_id,
                 embedding,
                 query,
-                top_k
+                top_k,
+                VECTOR_SEARCH_MAX_DISTANCE,
             )
         
         return [r["product_id"] for r in rows]
+
+    async def search_store_products(
+        self,
+        seller_id: str,
+        query: str,
+        category: Optional[str] = None,
+        exclude_product_id: Optional[str] = None,
+        max_price: Optional[float] = None,
+        limit: int = 6
+    ) -> List[Dict[str, Any]]:
+        """
+        Structured store product search combining Vector Search with Cosine Distance cutoff (VECTOR_SEARCH_MAX_DISTANCE)
+        and metadata filters (category, exclude_product_id [UUID or name], max_price), with fallback to FTS/ILIKE.
+        """
+        await self._postgres.ensure_pool()
+        if self._postgres.pool is None:
+            return []
+
+        embedding = await encode_query(query)
+
+        # Defensive parsing: handles UUID or product name string without throwing exceptions
+        exclude_uuid = None
+        exclude_name_pattern = None
+        if exclude_product_id:
+            raw_exclude = str(exclude_product_id).strip()
+            if raw_exclude:
+                try:
+                    exclude_uuid = uuid.UUID(raw_exclude)
+                except (ValueError, TypeError, AttributeError):
+                    exclude_uuid = None
+                    if len(raw_exclude) >= 4:
+                        escaped = raw_exclude.replace("%", "\\%").replace("_", "\\_")
+                        exclude_name_pattern = f"%{escaped}%"
+                    else:
+                        exclude_name_pattern = raw_exclude
+
+        category_filter = f"%{category.strip()}%" if category and category.strip() else None
+
+        try:
+            async with self._postgres.pool.acquire() as conn:
+                # 1. Vector Search with INNER JOIN and strict Cosine Distance cutoff
+                query_sql = """
+                    SELECT 
+                        p.id::text AS id,
+                        p.name AS title,
+                        p.name,
+                        COALESCE(p.description, '') AS description,
+                        p.price,
+                        p.category,
+                        COALESCE(p.cover_image_url, '') AS image_url,
+                        COALESCE(p.cover_image_url, '') AS cover_image_url,
+                        p.stock_quantity AS stock,
+                        (pe.embedding <=> $2) AS distance
+                    FROM products p
+                    INNER JOIN product_embeddings pe ON p.id = pe.product_id
+                    WHERE p.seller_id = $1::uuid
+                      AND ($3::text IS NULL OR p.category ILIKE $3)
+                      AND ($4::uuid IS NULL OR p.id != $4::uuid)
+                      AND ($5::text IS NULL OR p.name NOT ILIKE $5)
+                      AND ($6::numeric IS NULL OR p.price <= $6)
+                      AND (pe.embedding <=> $2) <= $7
+                    ORDER BY distance ASC
+                    LIMIT $8;
+                """
+                rows = await conn.fetch(
+                    query_sql,
+                    seller_id,
+                    embedding,
+                    category_filter,
+                    exclude_uuid,
+                    exclude_name_pattern,
+                    max_price,
+                    VECTOR_SEARCH_MAX_DISTANCE,
+                    limit
+                )
+                if rows:
+                    return [dict(r) for r in rows]
+
+                # 2. Fallback to direct ILIKE / Full-Text search if vector distance returns 0 matches
+                fallback_sql = """
+                    SELECT 
+                        p.id::text AS id,
+                        p.name AS title,
+                        p.name,
+                        COALESCE(p.description, '') AS description,
+                        p.price,
+                        p.category,
+                        COALESCE(p.cover_image_url, '') AS image_url,
+                        COALESCE(p.cover_image_url, '') AS cover_image_url,
+                        p.stock_quantity AS stock,
+                        0.0 AS distance
+                    FROM products p
+                    WHERE p.seller_id = $1::uuid
+                      AND ($2::text IS NULL OR p.category ILIKE $2)
+                      AND ($3::uuid IS NULL OR p.id != $3::uuid)
+                      AND ($4::text IS NULL OR p.name NOT ILIKE $4)
+                      AND ($5::numeric IS NULL OR p.price <= $5)
+                      AND (
+                          (p.fts IS NOT NULL AND p.fts @@ websearch_to_tsquery('simple', $6))
+                          OR p.name ILIKE ('%' || $6 || '%')
+                          OR p.description ILIKE ('%' || $6 || '%')
+                          OR p.category ILIKE ('%' || $6 || '%')
+                      )
+                    ORDER BY 
+                        CASE WHEN p.fts IS NOT NULL AND p.fts @@ websearch_to_tsquery('simple', $6)
+                             THEN ts_rank_cd(p.fts, websearch_to_tsquery('simple', $6))
+                             ELSE 0.0 END DESC,
+                        p.price ASC
+                    LIMIT $7;
+                """
+                fallback_rows = await conn.fetch(
+                    fallback_sql,
+                    seller_id,
+                    category_filter,
+                    exclude_uuid,
+                    exclude_name_pattern,
+                    max_price,
+                    query,
+                    limit
+                )
+                return [dict(r) for r in fallback_rows]
+        except Exception as e:
+            log.error("Error executing search_store_products: %s", sanitize_log_value(e))
+            return []
 
 
 # ─────────────────────────────────────────────
 # Public binding (used by main.py)
 # ─────────────────────────────────────────────
 vector_db = PgVectorStore(postgres_db)
+
+
+async def get_seller_catalog_context(
+    seller_id: str,
+    max_token_char_budget: int = 8000
+) -> Tuple[Optional[str], str, List[Dict[str, Any]]]:
+    """
+    Adaptive Catalog Strategy:
+    - If active products count <= SMALL_CATALOG_THRESHOLD (35) AND catalog JSON size <= token budget:
+      Returns (catalog_json, categories_str, products) for in-context catalog injection.
+    - If active products count > SMALL_CATALOG_THRESHOLD or exceeds token budget:
+      Returns (None, categories_str, products) for structured tool search mode.
+    """
+    all_categories = await postgres_db.get_seller_categories(seller_id)
+    products = await postgres_db.get_seller_products(seller_id, limit=SMALL_CATALOG_THRESHOLD + 1)
+    if not products and not all_categories:
+        return None, "General", []
+
+    categories_str = ", ".join(all_categories) if all_categories else "General"
+
+    if len(products) <= SMALL_CATALOG_THRESHOLD:
+        compact_catalog = []
+        for p in products:
+            price_val = p.get("price")
+            price_str = f"{price_val} MAD" if price_val is not None else "السعر عند الطلب"
+            compact_catalog.append({
+                "id": str(p.get("id")),
+                "name": p.get("name"),
+                "category": p.get("category"),
+                "price": f"{p.get('price')} MAD",
+                "stock": p.get("stock", 0),
+                "description": p.get("description", ""),
+                "image_url": p.get("cover_image_url") or None,
+            })
+        catalog_json = json.dumps(compact_catalog, ensure_ascii=False, indent=2)
+        if len(catalog_json) <= max_token_char_budget:
+            return catalog_json, categories_str, products
+
+    return None, categories_str, products
+
+

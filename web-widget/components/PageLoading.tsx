@@ -1,0 +1,21 @@
+interface PageLoadingProps {
+  title?: string;
+  withSidebar?: boolean;
+}
+
+export function PageLoading({ title = 'Loading your workspace…', withSidebar = false }: PageLoadingProps) {
+  return (
+    <div className="flex min-h-screen bg-slate-50" aria-busy="true" aria-live="polite">
+      {withSidebar && <div className="hidden w-64 border-r border-slate-200 bg-slate-900 lg:block" />}
+      <main className="mx-auto w-full max-w-7xl space-y-6 p-6 sm:p-8">
+        <span className="sr-only">{title}</span>
+        <div className="skeleton h-8 w-52" />
+        <div className="skeleton h-5 w-80 max-w-full" />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {[0, 1, 2, 3].map((item) => <div key={item} className="skeleton h-32" />)}
+        </div>
+        <div className="skeleton h-80 w-full" />
+      </main>
+    </div>
+  );
+}

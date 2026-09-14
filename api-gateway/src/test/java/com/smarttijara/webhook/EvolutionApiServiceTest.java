@@ -258,6 +258,84 @@ class EvolutionApiServiceTest {
         verify(postSpecText).uri("/message/sendText/{instanceName}", "test-instance");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteInstanceSendsDeleteRequestWithInstanceName() {
+        RestClient.RequestHeadersUriSpec deleteSpec = mock(RestClient.RequestHeadersUriSpec.class);
+        RestClient.ResponseSpec responseSpec = mock(RestClient.ResponseSpec.class);
+
+        when(restClient.delete()).thenReturn(deleteSpec);
+        when(deleteSpec.uri(eq("/instance/delete/{instanceName}"), eq("smarttijara-test-seller"))).thenReturn(deleteSpec);
+        when(deleteSpec.retrieve()).thenReturn(responseSpec);
+        when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
+        when(responseSpec.toBodilessEntity()).thenReturn(org.springframework.http.ResponseEntity.ok().build());
+
+        evolutionApiService.deleteInstance("smarttijara-test-seller");
+
+        verify(restClient).delete();
+        verify(deleteSpec).uri("/instance/delete/{instanceName}", "smarttijara-test-seller");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteInstanceHandles404GracefullyWithoutThrowing() {
+        RestClient.RequestHeadersUriSpec deleteSpec = mock(RestClient.RequestHeadersUriSpec.class);
+        RestClient.ResponseSpec responseSpec = mock(RestClient.ResponseSpec.class);
+
+        when(restClient.delete()).thenReturn(deleteSpec);
+        when(deleteSpec.uri(eq("/instance/delete/{instanceName}"), anyString())).thenReturn(deleteSpec);
+        when(deleteSpec.retrieve()).thenReturn(responseSpec);
+        when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
+        when(responseSpec.toBodilessEntity()).thenThrow(new EvolutionApiException(HttpStatus.NOT_FOUND, "Instance not found"));
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() ->
+                evolutionApiService.deleteInstance("smarttijara-ghost-instance")
+        );
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteInstanceHandles500ErrorGracefullyWithoutThrowing() {
+        RestClient.RequestHeadersUriSpec deleteSpec = mock(RestClient.RequestHeadersUriSpec.class);
+        RestClient.ResponseSpec responseSpec = mock(RestClient.ResponseSpec.class);
+
+        when(restClient.delete()).thenReturn(deleteSpec);
+        when(deleteSpec.uri(eq("/instance/delete/{instanceName}"), anyString())).thenReturn(deleteSpec);
+        when(deleteSpec.retrieve()).thenReturn(responseSpec);
+        when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
+        when(responseSpec.toBodilessEntity()).thenThrow(new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, "Server Error"));
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() ->
+                evolutionApiService.deleteInstance("smarttijara-ghost-instance")
+        );
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteInstanceHandlesResourceAccessExceptionGracefully() {
+        RestClient.RequestHeadersUriSpec deleteSpec = mock(RestClient.RequestHeadersUriSpec.class);
+        RestClient.ResponseSpec responseSpec = mock(RestClient.ResponseSpec.class);
+
+        when(restClient.delete()).thenReturn(deleteSpec);
+        when(deleteSpec.uri(eq("/instance/delete/{instanceName}"), anyString())).thenReturn(deleteSpec);
+        when(deleteSpec.retrieve()).thenReturn(responseSpec);
+        when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
+        when(responseSpec.toBodilessEntity()).thenThrow(new ResourceAccessException("Connection timed out"));
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() ->
+                evolutionApiService.deleteInstance("smarttijara-ghost-instance")
+        );
+    }
+
+    @Test
+    void deleteInstanceWithBlankNameDoesNotCallRestClient() {
+        evolutionApiService.deleteInstance("");
+        evolutionApiService.deleteInstance(null);
+        evolutionApiService.deleteInstance("   ");
+
+        verify(restClient, never()).delete();
+    }
+
     @SuppressWarnings("unchecked")
     private void mockRestClientFailure(Exception exception) {
         RestClient.RequestBodyUriSpec postSpec = mock(RestClient.RequestBodyUriSpec.class);

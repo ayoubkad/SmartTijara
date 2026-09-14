@@ -86,34 +86,34 @@ export default function PersonalizationPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl animate-fade-in-up p-6 lg:p-10">
+    <div className="mx-auto max-w-5xl animate-fade-in-up p-4 sm:p-6 lg:p-8">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold tracking-tight text-slate-950">Agent Customization</h1>
-        <p className="mt-2 text-lg text-slate-500">
+        <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Agent Customization</h1>
+        <p className="mt-2 text-base text-slate-500">
           Add custom instructions to guide your AI sales agent&apos;s tone, behavior, and priorities.
         </p>
       </div>
 
-      <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm lg:p-8">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-premium sm:p-6 lg:p-8">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
             <Sparkles className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-slate-950">Custom Prompt</h2>
+            <h2 className="text-lg font-semibold tracking-tight text-slate-900">Custom Prompt</h2>
             <p className="text-sm text-slate-500">This text is sent with your AI requests.</p>
           </div>
         </div>
 
         {(error || validationError) && (
-          <div className="mb-6 flex items-start gap-3 rounded-lg border border-red-100 bg-red-50 p-4 text-sm font-medium text-red-700">
+          <div className="mb-6 flex items-start gap-3 rounded-lg border border-red-100 bg-red-50 p-4 text-sm font-medium text-red-700" role="alert">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
             <p>{validationError || error}</p>
           </div>
         )}
 
         {success && (
-          <div className="mb-6 flex items-center gap-3 rounded-lg border border-emerald-100 bg-emerald-50 p-4 text-sm font-semibold text-emerald-700">
+          <div className="mb-6 flex items-center gap-3 rounded-lg border border-emerald-100 bg-emerald-50 p-4 text-sm font-semibold text-emerald-700" role="status" aria-live="polite">
             <CheckCircle2 className="h-5 w-5 shrink-0" />
             <p>{success}</p>
           </div>
@@ -140,7 +140,7 @@ export default function PersonalizationPage() {
               } ${
                 validationError
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-100'
-                  : 'border-slate-200 focus:border-brand-500 focus:ring-brand-100'
+                  : 'border-slate-200 focus:border-blue-600 focus:ring-blue-100'
               }`}
             />
             <div className="flex items-center justify-between text-xs">

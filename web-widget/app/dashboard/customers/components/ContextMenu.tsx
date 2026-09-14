@@ -1,20 +1,17 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { MoreVertical } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Copy, ExternalLink, MoreVertical, Pencil, Trash2 } from 'lucide-react';
+import { toastError, toastSuccess } from '@/lib/appToast';
 
 interface ContextMenuProps {
-  onAddTag?: () => void;
-  onAddNote?: () => void;
-  onMute?: () => void;
-  onArchive?: () => void;
-  onCopyPhone?: () => void;
-  onOpenWhatsApp?: () => void;
+  phone: string;
   onEditCustomer?: () => void;
   onDeleteCustomer?: () => void;
 }
 
-export function ContextMenu({ onAddTag, onAddNote, onMute, onArchive, onCopyPhone, onOpenWhatsApp, onEditCustomer, onDeleteCustomer }: ContextMenuProps) {
+export function ContextMenu({ phone, onEditCustomer, onDeleteCustomer }: ContextMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -22,105 +19,79 @@ export function ContextMenu({ onAddTag, onAddNote, onMute, onArchive, onCopyPhon
         setIsOpen(false);
       }
     }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setIsOpen(false);
+    }
+
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
-  const handleAction = (e: React.MouseEvent, action?: () => void) => {
-    e.stopPropagation();
-    if (action) {
-      action();
-    }
+  const handleAction = (event: React.MouseEvent, action: () => void) => {
+    event.stopPropagation();
+    action();
     setIsOpen(false);
+  };
+
+  const copyPhone = async () => {
+    try {
+      await navigator.clipboard.writeText(phone);
+      toastSuccess('Numéro de téléphone copié.');
+    } catch {
+      toastError('Impossible de copier le numéro.');
+    }
+  };
+
+  const openWhatsApp = () => {
+    const normalizedPhone = phone.replace(/[^0-9]/g, '');
+    window.open(`https://wa.me/${normalizedPhone}`, '_blank', 'noopener,noreferrer');
   };
 
   return (
     <div className="relative inline-block text-left" ref={menuRef}>
       <button
-        onClick={(e) => {
-          e.stopPropagation();
-          setIsOpen(!isOpen);
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          setIsOpen((current) => !current);
         }}
-        className="flex items-center justify-center p-1 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-1"
-        aria-expanded="true"
-        aria-haspopup="true"
+        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        aria-controls={isOpen ? menuId : undefined}
+        aria-label="Actions pour ce client"
       >
-        <MoreVertical className="w-4 h-4" />
+        <MoreVertical className="h-4 w-4" />
       </button>
 
       {isOpen && (
         <div
-          className="absolute right-0 z-10 w-36 mt-1 origin-top-right bg-white border border-slate-200 rounded-md shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none"
+          id={menuId}
+          className="absolute right-0 z-20 mt-1 w-48 origin-top-right overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
           role="menu"
           aria-orientation="vertical"
-          aria-labelledby="menu-button"
         >
-          <div className="py-1" role="none">
-            {onEditCustomer && (
-              <button
-                onClick={(e) => handleAction(e, onEditCustomer)}
-                className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-                role="menuitem"
-              >
-                Edit Customer
-              </button>
-            )}
-            <button
-              onClick={(e) => handleAction(e, onAddTag)}
-              className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-              role="menuitem"
-            >
-              Add Tag
+          <button type="button" onClick={(event) => void handleAction(event, copyPhone)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50" role="menuitem">
+            <Copy className="h-4 w-4 text-slate-400" /> Copier le numéro
+          </button>
+          <button type="button" onClick={(event) => handleAction(event, openWhatsApp)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50" role="menuitem">
+            <ExternalLink className="h-4 w-4 text-slate-400" /> Ouvrir WhatsApp
+          </button>
+          {onEditCustomer && (
+            <button type="button" onClick={(event) => handleAction(event, onEditCustomer)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50" role="menuitem">
+              <Pencil className="h-4 w-4 text-slate-400" /> Modifier le client
             </button>
-            <button
-              onClick={(e) => handleAction(e, onAddNote)}
-              className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-              role="menuitem"
-            >
-              Add Note
+          )}
+          {onDeleteCustomer && (
+            <button type="button" onClick={(event) => handleAction(event, onDeleteCustomer)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-700 hover:bg-red-50" role="menuitem">
+              <Trash2 className="h-4 w-4" /> Supprimer le client
             </button>
-            {onCopyPhone && (
-              <button
-                onClick={(e) => handleAction(e, onCopyPhone)}
-                className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-                role="menuitem"
-              >
-                Copy Phone
-              </button>
-            )}
-            {onOpenWhatsApp && (
-              <button
-                onClick={(e) => handleAction(e, onOpenWhatsApp)}
-                className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-                role="menuitem"
-              >
-                Open WhatsApp
-              </button>
-            )}
-            <button
-              onClick={(e) => handleAction(e, onMute)}
-              className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-              role="menuitem"
-            >
-              Mute
-            </button>
-            <button
-              onClick={(e) => handleAction(e, onArchive)}
-              className="block w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-              role="menuitem"
-            >
-              Archive
-            </button>
-            {onDeleteCustomer && (
-              <button
-                onClick={(e) => handleAction(e, onDeleteCustomer)}
-                className="block w-full text-left px-4 py-2 text-sm text-rose-600 hover:bg-rose-50 font-medium"
-                role="menuitem"
-              >
-                Delete Customer
-              </button>
-            )}
-          </div>
+          )}
         </div>
       )}
     </div>

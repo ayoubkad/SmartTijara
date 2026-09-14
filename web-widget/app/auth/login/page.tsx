@@ -131,6 +131,8 @@ export default function LoginPage() {
               name="email"
               type="email"
               required
+              autoComplete="email"
+              inputMode="email"
               placeholder="name@company.com"
               value={email}
               onChange={(e) => {
@@ -139,10 +141,12 @@ export default function LoginPage() {
                 setEmail(e.target.value);
               }}
               className={`input-premium pl-12 ${fieldErrors.email ? 'input-premium--error' : ''}`}
+              aria-invalid={Boolean(fieldErrors.email)}
+              aria-describedby={fieldErrors.email ? 'email-error' : undefined}
             />
           </div>
           {fieldErrors.email && (
-            <p className="mt-1 flex items-center gap-1 text-xs text-red-500">
+            <p id="email-error" className="mt-1 flex items-center gap-1 text-xs text-red-500">
               <AlertCircle className="h-3 w-3" /> {fieldErrors.email}
             </p>
           )}
@@ -166,6 +170,7 @@ export default function LoginPage() {
               name="password"
               type="password"
               required
+              autoComplete="current-password"
               placeholder="••••••••"
               value={password}
               onChange={(e) => {
@@ -174,10 +179,12 @@ export default function LoginPage() {
                 setPassword(e.target.value);
               }}
               className={`input-premium pl-12 ${fieldErrors.password ? 'input-premium--error' : ''}`}
+              aria-invalid={Boolean(fieldErrors.password)}
+              aria-describedby={fieldErrors.password ? 'password-error' : undefined}
             />
           </div>
           {fieldErrors.password && (
-            <p className="mt-1 flex items-center gap-1 text-xs text-red-500">
+            <p id="password-error" className="mt-1 flex items-center gap-1 text-xs text-red-500">
               <AlertCircle className="h-3 w-3" /> {fieldErrors.password}
             </p>
           )}

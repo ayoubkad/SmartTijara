@@ -70,9 +70,11 @@ public class NotificationController {
             return ResponseEntity.ok().build(); // Graceful
         }
 
+        String phoneDisplay = StringUtils.hasText(request.customerPhone()) ? request.customerPhone().trim() : "غير محدد";
         String message = String.format(
-                "🎉 *طلب جديد!* 🎉\n\n👤 *الزبون:* %s\n📍 *المدينة:* %s\n🏠 *العنوان:* %s\n📦 *المنتج:* %s",
+                "🎉 *طلب جديد!* 🎉\n\n👤 *الزبون:* %s\n📞 *الهاتف:* %s\n📍 *المدينة:* %s\n🏠 *العنوان:* %s\n📦 *المنتج:* %s",
                 request.customerName(),
+                phoneDisplay,
                 request.city(),
                 request.address(),
                 request.productName()
@@ -102,6 +104,7 @@ public class NotificationController {
         String composite = String.join("|",
                 String.valueOf(req.sellerId()),
                 nullToEmpty(req.customerName()),
+                nullToEmpty(req.customerPhone()),
                 nullToEmpty(req.city()),
                 nullToEmpty(req.address()),
                 nullToEmpty(req.productName())
@@ -130,6 +133,7 @@ public class NotificationController {
     public record NotifySellerRequest(
             @NotNull UUID sellerId,
             @NotBlank @Size(max = 256) String customerName,
+            @Size(max = 50) String customerPhone,
             @NotBlank @Size(max = 256) String city,
             @NotBlank @Size(max = 1_000) String address,
             @NotBlank @Size(max = 256) String productName,

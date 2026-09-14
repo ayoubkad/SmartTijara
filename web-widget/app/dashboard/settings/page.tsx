@@ -106,37 +106,32 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-4xl p-6 lg:p-10 animate-fade-in-up">
-      <div className="mb-10">
-        <h1 className="text-3xl font-bold text-slate-950 tracking-tight">Account Settings</h1>
-        <p className="text-slate-500 mt-2 text-lg">Manage your personal information and subscription plan.</p>
+    <div className="mx-auto max-w-6xl animate-fade-in-up p-4 sm:p-6 lg:p-8">
+      <div className="mb-8">
+        <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Account Settings</h1>
+        <p className="mt-2 text-base text-slate-500">Manage your personal information and subscription plan.</p>
       </div>
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
-        {/* Navigation Sidebar (Local) */}
-        <div className="space-y-2">
-          <button className="flex w-full items-center gap-3 rounded-xl bg-white p-4 text-sm font-semibold text-brand-700 shadow-sm border border-brand-100 transition-all">
+        <nav className="space-y-2 lg:sticky lg:top-6 lg:self-start" aria-label="Sections des paramètres">
+          <a href="#profile-details" className="flex w-full items-center gap-3 rounded-xl border border-blue-100 bg-white p-4 text-sm font-semibold text-blue-700 shadow-sm transition-colors hover:border-blue-200 hover:bg-blue-50/50">
             <User className="h-5 w-5" />
             Profile Information
-          </button>
-          <button className="flex w-full items-center gap-3 rounded-xl bg-transparent p-4 text-sm font-medium text-slate-600 transition-all hover:bg-white hover:text-slate-950">
-            <Shield className="h-5 w-5" />
-            Security
-          </button>
-          <button className="flex w-full items-center gap-3 rounded-xl bg-transparent p-4 text-sm font-medium text-slate-600 transition-all hover:bg-white hover:text-slate-950">
+          </a>
+          <a href="#subscription-plan" className="flex w-full items-center gap-3 rounded-xl p-4 text-sm font-medium text-slate-600 transition-colors hover:bg-white hover:text-slate-950">
             <CreditCard className="h-5 w-5" />
             Billing & Plan
-          </button>
-        </div>
+          </a>
+        </nav>
 
         {/* Main Content Area */}
         <div className="lg:col-span-2 space-y-8">
           {/* Profile Form Card */}
-          <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
+          <section id="profile-details" className="scroll-mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-premium sm:p-6">
             <div className="mb-8 flex items-center justify-between">
-              <h2 className="text-xl font-bold text-slate-950">Personal Details</h2>
+              <h2 className="text-xl font-semibold tracking-tight text-slate-900">Personal Details</h2>
               {success && (
-                <div className="flex items-center gap-2 rounded-full bg-emerald-50 px-4 py-1.5 text-sm font-semibold text-emerald-700 animate-fade-in-up">
+                <div className="flex items-center gap-2 rounded-full bg-emerald-50 px-4 py-1.5 text-sm font-semibold text-emerald-700 animate-fade-in-up" role="status" aria-live="polite">
                   <CheckCircle2 className="h-4 w-4" />
                   {success}
                 </div>
@@ -257,10 +252,10 @@ export default function SettingsPage() {
                 </button>
               </div>
             </form>
-          </div>
+          </section>
 
           {/* Subscription Info Card */}
-          <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm overflow-hidden relative">
+          <section id="subscription-plan" className="relative scroll-mt-6 overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-premium sm:p-6">
             <div className="absolute top-0 right-0 p-1">
                <div className="bg-emerald-500 text-white text-[10px] font-bold px-3 py-1 rounded-bl-xl uppercase tracking-widest">
                   Active
@@ -272,20 +267,15 @@ export default function SettingsPage() {
                 <Shield className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-slate-950">Subscription Plan</h3>
+                <h3 className="text-lg font-semibold tracking-tight text-slate-900">Subscription Plan</h3>
                 <p className="text-slate-500">You are currently on the <span className="font-bold text-brand-600">{profile?.plan || 'FREE'}</span> plan.</p>
                 
-                <div className="mt-6 flex flex-wrap gap-3">
-                   <button className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-all hover:bg-slate-50">
-                      View Invoices
-                   </button>
-                   <button className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-semibold text-white transition-all hover:bg-slate-800">
-                      Upgrade Plan
-                   </button>
-                </div>
+                <p className="mt-5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
+                  Billing options will appear here when they are available for your account.
+                </p>
               </div>
             </div>
-          </div>
+          </section>
         </div>
       </div>
     </div>

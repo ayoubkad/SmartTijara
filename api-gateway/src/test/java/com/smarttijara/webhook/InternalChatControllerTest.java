@@ -17,6 +17,7 @@ import com.smarttijara.auth.SellerService;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.FailedAgentReplyService;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
@@ -26,7 +27,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -46,7 +49,13 @@ class InternalChatControllerTest {
     @Mock
     private ConversationHistoryService conversationHistoryService;
     @Mock
-    private FailedAgentReplyService failedAgentReplyService; @Mock com.smarttijara.webhook.LiveChatDebouncer liveChatDebouncer;
+    private FailedAgentReplyService failedAgentReplyService;
+    @Mock
+    private LiveChatDebouncer liveChatDebouncer;
+    @Mock
+    private StringRedisTemplate redisTemplate;
+    @Mock
+    private ValueOperations<String, String> valueOperations;
     @Mock
     private ThreadPoolTaskExecutor aiCallExecutor;
 
@@ -54,6 +63,9 @@ class InternalChatControllerTest {
 
     @BeforeEach
     void setUp() {
+        org.mockito.Mockito.lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        org.mockito.Mockito.lenient().when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+
         // We mock execute/submit on the executor to run immediately so tests stay synchronous
         org.mockito.Mockito.lenient().doAnswer(invocation -> {
             Runnable runnable = invocation.getArgument(0);
@@ -67,7 +79,9 @@ class InternalChatControllerTest {
                 sellerService,
                 conversationService,
                 conversationHistoryService,
-                failedAgentReplyService, null,
+                failedAgentReplyService,
+                liveChatDebouncer,
+                redisTemplate,
                 aiCallExecutor
         );
     }
@@ -171,5 +185,68 @@ class InternalChatControllerTest {
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         verify(conversationService).recordAiReply(sellerId, phone, agentReply);
         verify(failedAgentReplyService).saveFailedReply(sellerId, phone, agentReply, "Network timeout");
+    }
+
+    @Test
+    void sendReplyDeduplicatesWhenSourceMessageIdAlreadyProcessed() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String agentReply = "Salam! Kayn stock daba.";
+        String sourceMessageId = "msg-wa-duplicate-123";
+
+        when(valueOperations.setIfAbsent(
+                eq("smarttijara:dedup:reply:" + sellerId + ":" + sourceMessageId),
+                eq("1"),
+                eq(Duration.ofSeconds(60))
+        )).thenReturn(false);
+
+        ResponseEntity<Void> response = internalChatController.sendReply(
+                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply, null, null, sourceMessageId)
+        );
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(evolutionApiService, org.mockito.Mockito.never()).sendTextMessage(any(), any(), any());
+        verify(conversationService, org.mockito.Mockito.never()).recordAiReply(any(), any(), any());
+    }
+
+    @Test
+    void sendReplyDispatchesWhenSourceMessageIdIsNew() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String agentReply = "Salam! Kayn stock daba.";
+        String sourceMessageId = "msg-wa-new-123";
+
+        when(valueOperations.setIfAbsent(
+                eq("smarttijara:dedup:reply:" + sellerId + ":" + sourceMessageId),
+                eq("1"),
+                eq(Duration.ofSeconds(60))
+        )).thenReturn(true);
+
+        ResponseEntity<Void> response = internalChatController.sendReply(
+                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply, null, null, sourceMessageId)
+        );
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
+        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+    }
+
+    @Test
+    void sendReplyFailsOpenWhenRedisThrowsException() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String agentReply = "Salam! Kayn stock daba.";
+        String sourceMessageId = "msg-wa-failopen-123";
+
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenThrow(new RedisConnectionFailureException("Redis connection refused"));
+
+        ResponseEntity<Void> response = internalChatController.sendReply(
+                new InternalChatController.SendReplyRequest(sellerId, phone, agentReply, null, null, sourceMessageId)
+        );
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
+        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
     }
 }

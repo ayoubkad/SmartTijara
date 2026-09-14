@@ -31,12 +31,16 @@ interface SidebarItemProps {
   href: string;
   isActive: boolean;
   isCollapsed: boolean;
+  onNavigate?: () => void;
 }
 
-const SidebarItem = ({ icon: Icon, label, href, isActive, isCollapsed }: SidebarItemProps) => (
+const SidebarItem = ({ icon: Icon, label, href, isActive, isCollapsed, onNavigate }: SidebarItemProps) => (
   <Link
     href={href}
+    onClick={onNavigate}
     className={`sidebar-item group ${isActive ? 'sidebar-item--active' : ''} ${isCollapsed ? 'justify-center px-2' : ''}`}
+    aria-current={isActive ? 'page' : undefined}
+    aria-label={isCollapsed ? label : undefined}
   >
     <Icon className={`h-5 w-5 shrink-0 ${isActive ? 'text-sidebar-primary-foreground' : 'text-sidebar-foreground/65 group-hover:text-sidebar-accent-foreground'}`} />
     {!isCollapsed && <span className="truncate">{label}</span>}
@@ -196,18 +200,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="flex min-h-screen overflow-hidden bg-background text-foreground">
+      <a href="#dashboard-main" className="skip-link">Aller au contenu principal</a>
       {/* Sidebar - Desktop */}
       <aside
-        className={`relative z-40 hidden flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-sm transition-all duration-300 ease-in-out lg:flex ${
+        className={`relative z-40 hidden flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-lg shadow-slate-950/10 transition-all duration-300 ease-in-out lg:flex ${
           isCollapsed ? 'w-20' : 'w-64'
         }`}
       >
         <div className={`p-6 flex items-center gap-3 ${isCollapsed ? 'justify-center' : ''}`}>
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-sidebar-primary shadow-sm">
             <Store className="h-6 w-6 text-white" />
           </div>
           {!isCollapsed && (
-            <span className="animate-fade-in-up text-xl font-bold text-sidebar-foreground">SmartTijara</span>
+            <span className="animate-fade-in-up text-xl font-semibold tracking-tight text-sidebar-foreground">SmartTijara</span>
           )}
         </div>
 
@@ -262,15 +267,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <button
           onClick={() => setIsCollapsed(!isCollapsed)}
           className="absolute -right-3 top-1/2 z-50 flex h-6 w-6 items-center justify-center rounded-full border border-sidebar-border bg-sidebar text-sidebar-foreground shadow-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          aria-label={isCollapsed ? 'Développer la navigation' : 'Réduire la navigation'}
+          aria-pressed={isCollapsed}
         >
           {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronLeft className="h-3 w-3" />}
         </button>
       </aside>
 
       {isMobileMenuOpen && (
-        <div
+        <button
+          type="button"
           className="fixed inset-0 z-[60] bg-slate-950/40 backdrop-blur-sm lg:hidden"
           onClick={() => setIsMobileMenuOpen(false)}
+          aria-label="Fermer la navigation"
         />
       )}
 
@@ -286,7 +295,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </div>
             <span className="text-xl font-bold text-sidebar-foreground">SmartTijara</span>
           </div>
-          <button onClick={() => setIsMobileMenuOpen(false)} className="text-sidebar-foreground/70 hover:text-sidebar-foreground">
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen(false)}
+            className="text-sidebar-foreground/70 hover:text-sidebar-foreground"
+            aria-label="Fermer la navigation"
+          >
             <X className="h-6 w-6" />
           </button>
         </div>
@@ -305,6 +319,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 href={item.href}
                 isActive={isActive}
                 isCollapsed={false}
+                onNavigate={() => setIsMobileMenuOpen(false)}
               />
             );
           })}
@@ -336,11 +351,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="z-30 flex h-16 shrink-0 items-center justify-between border-b border-border bg-card/85 px-4 backdrop-blur-md lg:px-8">
+        <header className="z-30 flex h-[72px] shrink-0 items-center justify-between border-b border-border bg-card/95 px-4 backdrop-blur-md lg:px-8">
           <div className="flex items-center gap-4">
             <button
               onClick={() => setIsMobileMenuOpen(true)}
               className="text-slate-500 hover:text-slate-950 lg:hidden"
+              aria-label="Ouvrir la navigation"
+              aria-expanded={isMobileMenuOpen}
             >
               <Menu className="h-6 w-6" />
             </button>
@@ -350,20 +367,20 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <Link href="/dashboard/settings" className="flex items-center gap-3 pl-2 group cursor-pointer">
               <div className="hidden sm:block text-right">
                 {sellerName ? (
-                  <p className="text-sm font-semibold text-slate-950 transition-colors group-hover:text-brand-700">{sellerName}</p>
+                  <p className="text-sm font-semibold text-slate-900 transition-colors group-hover:text-blue-700">{sellerName}</p>
                 ) : (
                   <p className="text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
                 )}
                 <p className="text-[10px] font-bold uppercase text-emerald-700">Online</p>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition-transform group-hover:scale-105">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-100 bg-blue-50 text-blue-800 shadow-sm transition-transform group-hover:scale-105">
                 <User className="h-5 w-5" />
               </div>
             </Link>
           </div>
         </header>
 
-        <main className="custom-scrollbar relative flex-1 overflow-y-auto bg-background">
+        <main id="dashboard-main" tabIndex={-1} className="custom-scrollbar relative flex-1 overflow-y-auto bg-background focus:outline-none">
           {children}
         </main>
       </div>

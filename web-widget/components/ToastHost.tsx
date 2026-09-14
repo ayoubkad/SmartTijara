@@ -1,22 +1,34 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { APP_TOAST_EVENT, type AppToastDetail } from '@/lib/appToast';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 
 export default function ToastHost() {
   const [toast, setToast] = useState<AppToastDetail | null>(null);
+  const dismissTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const handler = (event: Event) => {
       const custom = event as CustomEvent<AppToastDetail>;
       if (!custom.detail?.message) return;
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+      }
       setToast(custom.detail);
-      window.setTimeout(() => setToast(null), 4000);
+      dismissTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        dismissTimerRef.current = null;
+      }, 4000);
     };
 
     window.addEventListener(APP_TOAST_EVENT, handler);
-    return () => window.removeEventListener(APP_TOAST_EVENT, handler);
+    return () => {
+      window.removeEventListener(APP_TOAST_EVENT, handler);
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+      }
+    };
   }, []);
 
   if (!toast) return null;

@@ -50,7 +50,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequiredArgsConstructor
 public class ConversationService {
 
-    private static final Duration HISTORY_LIST_TTL = Duration.ofHours(24);
+    private static final Duration HISTORY_LIST_TTL = Duration.ofDays(30);
     private static final Duration IDEMPOTENCY_KEY_TTL = Duration.ofHours(1);
     private static final int DEFAULT_HISTORY_LIMIT = 20;
     private static final int MAX_HISTORY_LIMIT = 50;
@@ -117,9 +117,18 @@ public class ConversationService {
     public ConversationDTOs.ConversationDetail detail(UUID sellerId, UUID conversationId, String before, int limit) {
         Conversation conversation = findOwnedConversation(sellerId, conversationId);
         HistoryPage history = readHistory(conversation.getSellerId(), conversation.getCustomerPhone(), before, limit);
+        List<ConversationDTOs.ChatMessage> messages = new ArrayList<>(history.messages());
+        if (messages.isEmpty() && StringUtils.hasText(conversation.getLastMessage()) && !StringUtils.hasText(before)) {
+            String role = normalizeRole(conversation.getLastMessageRole());
+            String id = StringUtils.hasText(conversation.getLastMessageId())
+                    ? conversation.getLastMessageId()
+                    : UUID.randomUUID().toString();
+            Instant timestamp = conversation.getLastActivity() != null ? conversation.getLastActivity() : conversation.getUpdatedAt();
+            messages.add(new ConversationDTOs.ChatMessage(id, role, conversation.getLastMessage(), timestamp, null));
+        }
         return new ConversationDTOs.ConversationDetail(
                 ConversationDTOs.ConversationSummary.fromEntity(conversation, 0),
-                history.messages(),
+                messages,
                 history.nextCursor()
         );
     }
@@ -486,7 +495,8 @@ public class ConversationService {
 
     private HistoryPage readHistory(UUID sellerId, String customerPhone, String before, int requestedLimit) {
         int limit = requestedLimit > 0 ? Math.min(requestedLimit, MAX_HISTORY_LIMIT) : DEFAULT_HISTORY_LIMIT;
-        String key = historyKey(sellerId, customerPhone);
+        String phone = normalizePhone(customerPhone);
+        String key = historyKey(sellerId, phone);
         Long size = redisTemplate.opsForList().size(key);
         long total = size != null ? size : 0L;
         if (total == 0L) {
@@ -529,15 +539,15 @@ public class ConversationService {
                 return java.util.Optional.empty();
             }
             String rawRole = node.path("role").asText("");
-            if (isAiPrivateMemoryRole(rawRole)) {
-                return java.util.Optional.empty();
-            }
             String id = firstText(node, "messageId", "id");
+            if (!StringUtils.hasText(id)) {
+                id = UUID.randomUUID().toString();
+            }
             String role = normalizeRole(rawRole);
             Instant createdAt = parseInstant(node.path("createdAt").asText(null));
-            return java.util.Optional.of(new ConversationDTOs.ChatMessage(StringUtils.hasText(id) ? id : null, role, content, createdAt, null));
+            return java.util.Optional.of(new ConversationDTOs.ChatMessage(id, role, content, createdAt, null));
         } catch (Exception exception) {
-            return java.util.Optional.of(new ConversationDTOs.ChatMessage(null, "AI", rawEntry, null, null));
+            return java.util.Optional.of(new ConversationDTOs.ChatMessage(UUID.randomUUID().toString(), "AI", rawEntry, null, null));
         }
     }
 
@@ -820,17 +830,9 @@ public class ConversationService {
         }
         return switch (role.trim().toLowerCase()) {
             case "user", "customer" -> "CUSTOMER";
-            case "human" -> "HUMAN";
+            case "human", "merchant", "seller" -> "HUMAN";
             default -> "AI";
         };
-    }
-
-    private static boolean isAiPrivateMemoryRole(String role) {
-        if (!StringUtils.hasText(role)) {
-            return false;
-        }
-        String normalized = role.trim();
-        return "user".equals(normalized) || "assistant".equals(normalized);
     }
 
     static String resolveReleaseStatus(String previousStatus, String lastMessageRole, String lastMessage) {
@@ -1006,7 +1008,7 @@ public class ConversationService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
         conversationRepository.delete(conversation);
 
-        String key = historyKey(sellerId, conversation.getCustomerPhone());
+        String key = historyKey(sellerId, normalizePhone(conversation.getCustomerPhone()));
         redisTemplate.delete(key);
         runAfterCommit(() -> invalidateDashboardOverviewCache(sellerId));
     }

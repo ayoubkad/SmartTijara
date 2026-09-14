@@ -89,6 +89,8 @@ class MessageProcessingServiceTest {
             return callback.execute(redisTemplate);
         });
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        lenient().when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        lenient().when(sellerRepository.existsById(any(UUID.class))).thenReturn(true);
     }
 
     @Test
@@ -752,5 +754,166 @@ class MessageProcessingServiceTest {
         verify(sellerPersistenceService).markSellerDisconnected(sellerId);
         verify(sellerPersistenceService, never()).activateSellerOnboarding(any(), any());
         verify(evolutionInstanceWebhookConfigurer).synchronizeInstanceWebhookAsync(instanceName, sellerId, true);
+    }
+
+    // ── Ghost / Orphan Instance Self-Healing Tests ──────────────────────
+
+    @Test
+    void validSellerWebhookDoesNotTriggerInstanceDeletion() {
+        when(sellerRepository.existsById(sellerId)).thenReturn(true);
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(evolutionApiService, never()).deleteInstance(anyString());
+    }
+
+    @Test
+    void ghostSellerMessagesUpsertSkipsProcessingAndTriggersInstanceDeletion() {
+        when(sellerRepository.existsById(sellerId)).thenReturn(false);
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(evolutionApiService).deleteInstance("smarttijara-" + sellerId);
+        verify(redisTemplate, never()).opsForStream();
+        verify(conversationService, never()).recordMerchantReply(any(), any(), any());
+        verify(conversationService, never()).reopenIfResolved(any(), any(), any(), any(), any());
+        verify(valueOperations, never()).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    void ghostSellerQrCodeUpdatedSkipsProcessingAndTriggersInstanceDeletion() throws Exception {
+        when(sellerRepository.existsById(sellerId)).thenReturn(false);
+
+        JsonNode rawWebhook = OBJECT_MAPPER.createObjectNode()
+                .put("event", "qrcode.updated")
+                .set("data", OBJECT_MAPPER.createObjectNode().put("qrcode", "some-qr-code"));
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("qrcode.updated", instanceName, "apikey", null);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        verify(evolutionApiService).deleteInstance("smarttijara-" + sellerId);
+        verify(sellerPersistenceService, never()).markOnboardingQrReady(any(), any(), any());
+        verify(sellerPersistenceService, never()).markOnboardingExpired(any());
+        verify(smsNotificationService, never()).sendFallbackSms(anyString(), anyString());
+    }
+
+    @Test
+    void ghostSellerConnectionUpdateSkipsProcessingAndTriggersInstanceDeletion() {
+        when(sellerRepository.existsById(sellerId)).thenReturn(false);
+
+        JsonNode rawWebhook = OBJECT_MAPPER.createObjectNode()
+                .put("event", "connection.update")
+                .set("data", OBJECT_MAPPER.createObjectNode().put("state", "open"));
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("connection.update", instanceName, "apikey", null);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
+
+        verify(evolutionApiService).deleteInstance("smarttijara-" + sellerId);
+        verify(sellerPersistenceService, never()).activateSellerOnboarding(any(), any());
+        verify(sellerPersistenceService, never()).markSellerDisconnected(any());
+        verify(whatsAppRedisStatePublisher, never()).markConnected(any());
+    }
+
+    @Test
+    void ghostSellerWithCustomInstanceNameUsesPayloadInstance() {
+        when(sellerRepository.existsById(sellerId)).thenReturn(false);
+
+        String customInstance = "smarttijara-custom-legacy-instance";
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("messages.upsert", customInstance, "apikey", null);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(evolutionApiService).deleteInstance(customInstance);
+    }
+
+    @Test
+    void nullSellerIdSkipsProcessingWithoutDeletingInstance() {
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+
+        messageProcessingService.processIncomingMessage(null, payload);
+
+        verify(evolutionApiService, never()).deleteInstance(anyString());
+        verify(sellerRepository, never()).existsById(any());
+    }
+
+    @Test
+    void duplicateCustomerMessageIsDroppedEarlyWithoutStreamPublishing() {
+        String dedupKey = "smarttijara:dedup:msg:" + sellerId + ":" + messageId;
+        when(valueOperations.setIfAbsent(eq(dedupKey), eq("1"), eq(Duration.ofMinutes(10))))
+                .thenReturn(false);
+
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(redisTemplate, never()).opsForStream();
+        verify(conversationService, never()).reopenIfResolved(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void firstTimeCustomerMessageIsPublishedToStream() {
+        String dedupKey = "smarttijara:dedup:msg:" + sellerId + ":" + messageId;
+        when(valueOperations.setIfAbsent(eq(dedupKey), eq("1"), eq(Duration.ofMinutes(10))))
+                .thenReturn(true);
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(streamOperations).add(eq("chat:events"), anyMap());
+        verify(conversationService).reopenIfResolved(
+                eq(sellerId),
+                eq(senderPhone),
+                eq("HOT_LEAD"),
+                eq(messageText),
+                eq(messageId)
+        );
+    }
+
+    @Test
+    void customerMessageWithNullMessageIdProceedsWithoutDeduplicationDrop() {
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+
+        EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(null, remoteJid, false);
+        EvolutionWebhookPayload.MessageContent content = new EvolutionWebhookPayload.MessageContent();
+        content.setConversation(messageText);
+        EvolutionWebhookPayload.WebhookMessage message = new EvolutionWebhookPayload.WebhookMessage(key, "Test", content, null);
+        EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(streamOperations).add(eq("chat:events"), anyMap());
+        verify(conversationService).reopenIfResolved(
+                eq(sellerId),
+                eq(senderPhone),
+                eq("HOT_LEAD"),
+                eq(messageText),
+                anyString()
+        );
+    }
+
+    @Test
+    void customerMessageDeduplicationFailsOpenWhenRedisThrowsException() {
+        String dedupKey = "smarttijara:dedup:msg:" + sellerId + ":" + messageId;
+        when(valueOperations.setIfAbsent(eq(dedupKey), eq("1"), eq(Duration.ofMinutes(10))))
+                .thenThrow(new org.springframework.data.redis.RedisConnectionFailureException("Redis offline"));
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(streamOperations).add(eq("chat:events"), anyMap());
+        verify(conversationService).reopenIfResolved(
+                eq(sellerId),
+                eq(senderPhone),
+                eq("HOT_LEAD"),
+                eq(messageText),
+                eq(messageId)
+        );
     }
 }

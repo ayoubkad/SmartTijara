@@ -13,6 +13,7 @@ import socket
 from typing import Dict, List, Optional, Tuple, cast
 
 import redis.asyncio as aioredis
+from app.config import ALLOWED_MEDIA_TYPES, sanitize_log_value
 from app.metrics import CHAT_DEBOUNCE_TASKS, REDIS_STREAM_LAG, REDIS_STREAM_PENDING
 
 log = logging.getLogger(__name__)
@@ -228,6 +229,7 @@ class ChatWorker:
 
     async def stop(self):
         self._running = False
+        log.info("Stopping chat worker and draining active buffers...")
         if self._task:
             self._task.cancel()
             try:
@@ -240,17 +242,26 @@ class ChatWorker:
                 await self._guardian_task
             except asyncio.CancelledError:
                 pass
+
+        # Allow ongoing debounce tasks a short grace period (up to 3s) to complete
         if self._debounce_tasks:
-            for task in self._debounce_tasks:
-                task.cancel()
-            await asyncio.gather(*self._debounce_tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*list(self._debounce_tasks), return_exceptions=True),
+                    timeout=3.0
+                )
+            except (asyncio.TimeoutError, Exception):
+                for task in self._debounce_tasks:
+                    if not task.done():
+                        task.cancel()
             self._debounce_tasks.clear()
             CHAT_DEBOUNCE_TASKS.set(0)
+
         if self._http_client is not None:
             await self._http_client.aclose()
             self._http_client = None
         await self.redis.close()
-        log.info("Chat worker stopped.")
+        log.info("Chat worker stopped cleanly.")
 
     async def _post(self, url: str, **kwargs) -> httpx.Response:
         kwargs = _inject_internal_auth_headers(url, kwargs)
@@ -314,6 +325,24 @@ class ChatWorker:
             all_members = await self.redis.smembers(set_key)
             return list(all_members or [])[:GUARDIAN_MAX_KEYS_PER_TICK]
 
+    async def _claim_stale_messages(self) -> None:
+        """Auto-claims messages in PEL that have been idle > 60s from dead/restarted consumers."""
+        try:
+            res = await self.redis.xautoclaim(
+                name=STREAM_KEY,
+                groupname=GROUP_NAME,
+                consumername=CONSUMER_NAME,
+                min_idle_time=60000,
+                start_id="0-0",
+                count=BATCH_SIZE,
+            )
+            if res and len(res) >= 2 and res[1]:
+                messages = res[1]
+                log.info("Claimed %d stale messages from Redis Stream PEL", len(messages))
+                await self._process_messages(messages)
+        except Exception as e:
+            log.debug("Auto-claim skipped or failed: %s", sanitize_log_value(e))
+
     async def _loop(self):
         while self._running:
             if self.consecutive_failures >= 3:
@@ -321,7 +350,10 @@ class ChatWorker:
                 await asyncio.sleep(30)
 
             try:
-                # 1. PENDING
+                # 1. Recover stale messages from PEL (crashed/restarted workers)
+                await self._claim_stale_messages()
+
+                # 2. PENDING owned by this consumer
                 pending = await self.redis.xreadgroup(
                     GROUP_NAME, CONSUMER_NAME, {STREAM_KEY: "0"},
                     count=BATCH_SIZE, block=1000
@@ -332,7 +364,7 @@ class ChatWorker:
 
                 await self._record_stream_metrics()
 
-                # 2. NEW
+                # 3. NEW messages
                 response = await self.redis.xreadgroup(
                     GROUP_NAME, CONSUMER_NAME, {STREAM_KEY: ">"},
                     count=BATCH_SIZE, block=5000
@@ -694,7 +726,7 @@ class ChatWorker:
             if msg.type in {"audio", "image"}:
                 if not msg.message_json:
                     log.warning(f"{msg.type.title()} message missing media keys in batch")
-                    await self._send_fallback_reply(seller_id, sender_phone, msg.type)
+                    await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id)
                     skipped_indices.add(i)
                     continue
                 try:
@@ -727,7 +759,7 @@ class ChatWorker:
                     else:
                         log.error(
                             f"Failed to download {msg.type} for batch processing (HTTP {status_code}): {http_err}")
-                        await self._send_fallback_reply(seller_id, sender_phone, msg.type)
+                        await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id)
                         skipped_indices.add(i)
 
                 except Exception as e:
@@ -740,7 +772,7 @@ class ChatWorker:
                         messages[i] = msg.model_copy(update={"audio_base64": None, "image_base64": None})
                     else:
                         log.error(f"Failed to download {msg.type} for batch processing: {e}")
-                        await self._send_fallback_reply(seller_id, sender_phone, msg.type)
+                        await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id)
                         skipped_indices.add(i)
 
         non_skipped_msgs = [messages[i] for i in range(len(messages)) if i not in skipped_indices]
@@ -865,12 +897,28 @@ class ChatWorker:
             # Fallback parsing in case mock/legacy returned stringified JSON in agent_reply
             if not media_url and isinstance(agent_reply, str) and (agent_reply.strip().startswith("{") or agent_reply.strip().startswith("```")):
                 from app.main import parse_agent_reply
-                parsed_text, parsed_media_url, parsed_media_type = parse_agent_reply(agent_reply)
+                parsed_text, parsed_product_id, parsed_media_url, parsed_media_type = parse_agent_reply(agent_reply)
                 if parsed_text:
                     agent_reply = parsed_text
                 if parsed_media_url:
                     media_url = parsed_media_url
                     media_type = parsed_media_type
+
+            # Resolve dynamic media type safely
+            if media_url:
+                m_type = (media_type or "").strip().lower()
+                if m_type not in ALLOWED_MEDIA_TYPES:
+                    if media_url.lower().endswith(".pdf"):
+                        media_type = "document"
+                    elif any(media_url.lower().endswith(ext) for ext in (".mp4", ".mov", ".avi", ".webm")):
+                        media_type = "video"
+                    elif any(media_url.lower().endswith(ext) for ext in (".mp3", ".ogg", ".wav", ".m4a", ".aac")):
+                        media_type = "audio"
+                    else:
+                        media_type = "image"
+                else:
+                    media_type = m_type
+
 
             TAKEOVER_PHRASE = "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
             if TAKEOVER_PHRASE in agent_reply:
@@ -897,7 +945,8 @@ class ChatWorker:
                 "phone": sender_phone,
                 "agentReply": agent_reply,
                 "mediaUrl": media_url,
-                "mediaType": media_type
+                "mediaType": media_type,
+                "sourceMessageId": last_effective_msg_id,
             }
             log.info(f"Sending batch reply to Spring Boot for user={sender_phone}")
             try:
@@ -920,7 +969,8 @@ class ChatWorker:
             reply_payload = {
                 "sellerId": seller_id,
                 "phone": sender_phone,
-                "agentReply": "عذراً، ضغط العناية بالطلبات مرتفع حالياً، سأجيبك بعد لحظات قليلة آلياً."
+                "agentReply": "عذراً، ضغط العناية بالطلبات مرتفع حالياً، سأجيبك بعد لحظات قليلة آلياً.",
+                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
             }
             try:
                 await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
@@ -935,7 +985,8 @@ class ChatWorker:
             reply_payload = {
                 "sellerId": seller_id,
                 "phone": sender_phone,
-                "agentReply": "عذراً، النظام يواجه ضغطاً مؤقتاً. سنقوم بمعالجة طلبك قريباً."
+                "agentReply": "عذراً، النظام يواجه ضغطاً مؤقتاً. سنقوم بمعالجة طلبك قريباً.",
+                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
             }
             try:
                 await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
@@ -962,9 +1013,35 @@ class ChatWorker:
 
             await self._sync_terminal_failure(seller_id, sender_phone)
 
-        except asyncio.TimeoutError:
-            log.error(f"Inference or download timed out for {seller_id}/{sender_phone}")
-            raise
+        except (asyncio.TimeoutError, TimeoutError) as e:
+            log.error(f"⚠️ [Timeout Fallback] Inference or download timed out for {seller_id}/{sender_phone}: {e}")
+            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
+            reply_payload = {
+                "sellerId": seller_id,
+                "phone": sender_phone,
+                "agentReply": "عذراً، تأخر الرد بسبب الضغط على النظام. سيتم التواصل معك قريباً.",
+                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
+            }
+            try:
+                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
+            except Exception as sb_err:
+                log.error(f"Failed to send timeout fallback reply: {sb_err}")
+
+            dlq_payload = {
+                "seller_id": seller_id,
+                "sender_phone": sender_phone,
+                "batch_size": str(len(raw_messages)),
+                "raw_messages": json.dumps(raw_messages),
+                "final_error": "Inference or download timed out",
+                "failed_at": str(asyncio.get_event_loop().time())
+            }
+            try:
+                await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
+            except Exception as dlq_err:
+                log.error(f"Failed to write timeout failure to DLQ: {dlq_err}")
+
+            await self._sync_terminal_failure(seller_id, sender_phone)
+
         except Exception as e:
             log.error(f"Batch execution failed: {e}", exc_info=True)
             dlq_payload = {
@@ -1074,7 +1151,13 @@ class ChatWorker:
             except Exception as e:
                 log.error(f"Failed to update conversation last_message for managed error reply: {e}")
 
-    async def _send_fallback_reply(self, seller_id: str, sender_phone: str, message_type: str = "audio"):
+    async def _send_fallback_reply(
+            self,
+            seller_id: str,
+            sender_phone: str,
+            message_type: str = "audio",
+            source_message_id: Optional[str] = None
+    ):
         spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
         fallback_text = (
             "سمح ليا خويا، ما قدرتش نشوف الصورة ديالك مزيان. تقدر تكتب ليا شنو بغيتي نعاونك فيه؟"
@@ -1084,7 +1167,8 @@ class ChatWorker:
         reply_payload = {
             "sellerId": seller_id,
             "phone": sender_phone,
-            "agentReply": fallback_text
+            "agentReply": fallback_text,
+            "sourceMessageId": source_message_id,
         }
         try:
             await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)

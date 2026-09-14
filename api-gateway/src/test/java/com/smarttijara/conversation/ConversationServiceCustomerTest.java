@@ -391,7 +391,7 @@ class ConversationServiceCustomerTest {
                 any(RedisScript.class),
                 anyList(),
                 eq("3600000"),
-                eq("86400000"),
+                eq("2592000000"),
                 payloadCaptor.capture()
         );
         assertThat(payloadCaptor.getAllValues()).hasSize(2);
@@ -413,7 +413,7 @@ class ConversationServiceCustomerTest {
         );
 
         assertThat(result).isEqualTo("wa-1");
-        verify(redisTemplate).execute(any(RedisScript.class), anyList(), eq("3600000"), eq("86400000"), anyString());
+        verify(redisTemplate).execute(any(RedisScript.class), anyList(), eq("3600000"), eq("2592000000"), anyString());
         verify(redisTemplate, never()).opsForStream();
         verify(conversationRepository, never()).findBySellerIdAndCustomerPhone(any(), anyString());
     }
@@ -474,6 +474,46 @@ class ConversationServiceCustomerTest {
         verify(streamOperations).add(anyString(), eventCaptor.capture());
         assertThat((String) eventCaptor.getValue().get("data")).contains(conversationId.toString());
         verify(conversationRepository, never()).findBySellerIdAndCustomerPhone(any(), anyString());
+    }
+
+    @Test
+    void detailNormalizesPhoneWhenReadingHistory() throws Exception {
+        UUID conversationId = UUID.randomUUID();
+        Conversation conversation = conversation(conversationId, "+212 658-957078");
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
+        when(redisTemplate.opsForList()).thenReturn(listOperations);
+        when(listOperations.size(anyString())).thenReturn(1L);
+        when(listOperations.range(anyString(), eq(0L), eq(0L))).thenReturn(List.of(
+                messagePayload("msg-1", "user", "Salam, bghit commander", "2026-08-20T10:00:00Z")
+        ));
+
+        ConversationDTOs.ConversationDetail detail = conversationService.detail(sellerId, conversationId, null, 20);
+
+        assertThat(detail.messages()).hasSize(1);
+        assertThat(detail.messages().get(0).role()).isEqualTo("CUSTOMER");
+        assertThat(detail.messages().get(0).content()).isEqualTo("Salam, bghit commander");
+        assertThat(detail.messages().get(0).id()).isEqualTo("msg-1");
+    }
+
+    @Test
+    void detailFallsBackToLastMessageWhenRedisHistoryIsEmpty() {
+        UUID conversationId = UUID.randomUUID();
+        Conversation conversation = conversation(conversationId, "212658957078");
+        conversation.setLastMessage("Kayn disponibility?");
+        conversation.setLastMessageRole("CUSTOMER");
+        conversation.setLastMessageId("msg-last-1");
+        conversation.setLastActivity(Instant.parse("2026-08-20T12:00:00Z"));
+
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
+        when(redisTemplate.opsForList()).thenReturn(listOperations);
+        when(listOperations.size(anyString())).thenReturn(0L);
+
+        ConversationDTOs.ConversationDetail detail = conversationService.detail(sellerId, conversationId, null, 20);
+
+        assertThat(detail.messages()).hasSize(1);
+        assertThat(detail.messages().get(0).role()).isEqualTo("CUSTOMER");
+        assertThat(detail.messages().get(0).content()).isEqualTo("Kayn disponibility?");
+        assertThat(detail.messages().get(0).id()).isEqualTo("msg-last-1");
     }
 
     private Conversation conversation(UUID conversationId, String phone) {

@@ -43,14 +43,15 @@ export function ConversationRow({
           onSelect();
         }
       }}
-      className={`group flex w-full gap-3 border-b border-slate-100 px-4 py-4 text-left transition-colors relative cursor-pointer outline-none ${
-        isSelected ? 'bg-brand-50' : 'bg-white hover:bg-slate-50 focus-visible:bg-slate-50'
+      aria-current={isSelected ? 'true' : undefined}
+      className={`group relative flex w-full gap-3 border-b border-slate-100 px-4 py-4 text-left transition-colors outline-none ${
+        isSelected ? 'bg-blue-50/80 shadow-[inset_3px_0_0_#2563eb]' : 'bg-white hover:bg-slate-50 focus-visible:bg-slate-50'
       }`}
     >
       <CustomerAvatar name={conversation.customerName} phone={conversation.customerPhone} size="md" />
       <div className="min-w-0 flex-1 relative">
         <div className="flex items-center justify-between gap-3">
-          <div className="truncate text-sm font-bold text-slate-950 pr-6">
+          <div className="truncate pr-6 text-sm font-semibold text-slate-900">
             {conversation.customerName || maskPhone(conversation.customerPhone)}
           </div>
           <div className="shrink-0 text-xs font-semibold text-slate-400">
@@ -59,12 +60,16 @@ export function ConversationRow({
         </div>
         <div className="mt-1 truncate text-sm text-slate-500 pr-4">
           {conversation.lastMessage ? (
-            <>
-              <span className="font-semibold">{rolePrefix}</span>
-              {truncate(conversation.lastMessage, 50)}
-            </>
+            <div className="flex items-center gap-1.5 overflow-hidden">
+              <span className="shrink-0 font-semibold text-slate-700" dir="ltr">
+                {rolePrefix}
+              </span>
+              <bdi dir="auto" className="truncate">
+                {truncate(conversation.lastMessage, 50)}
+              </bdi>
+            </div>
           ) : (
-            'No message yet'
+            'Aucun message'
           )}
         </div>
         <div className="mt-2 flex items-center justify-between gap-2 pr-6">
@@ -81,15 +86,15 @@ export function ConversationRow({
               {conversation.priorityScore}
             </span>
           )}
+          {conversation.unreadCount > 0 && (
+            <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-blue-600 px-1.5 py-0.5 text-[11px] font-bold text-white" aria-label={`${conversation.unreadCount} message${conversation.unreadCount > 1 ? 's' : ''} non lu${conversation.unreadCount > 1 ? 's' : ''}`}>
+              {conversation.unreadCount > 99 ? '99+' : conversation.unreadCount}
+            </span>
+          )}
         </div>
         <div className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
           <ContextMenu
-            onAddTag={() => console.log('Add tag', conversation.id)}
-            onAddNote={() => console.log('Add note', conversation.id)}
-            onMute={() => console.log('Mute', conversation.id)}
-            onArchive={() => console.log('Archive', conversation.id)}
-            onCopyPhone={() => navigator.clipboard.writeText(conversation.customerPhone)}
-            onOpenWhatsApp={() => window.open(`https://wa.me/${conversation.customerPhone.replace(/[^0-9]/g, '')}`, '_blank')}
+            phone={conversation.customerPhone}
             onEditCustomer={onEditCustomer}
             onDeleteCustomer={onDeleteCustomer}
           />

@@ -637,7 +637,7 @@ async def test_execute_batch_media_non_404_http_error_skips_message():
     mock_dl.assert_called_once()
 
     # Fallback was sent because of the 500 error
-    mock_fallback.assert_called_once_with("a75fb482-5acc-4c21-9086-e093666814d2", "212600000001", "audio")
+    mock_fallback.assert_called_once_with("a75fb482-5acc-4c21-9086-e093666814d2", "212600000001", "audio", None)
 
     # AI was NOT called — all messages in the batch were skipped
     mock_chat_agent.assert_not_called()
@@ -846,5 +846,149 @@ async def test_main_http_post_injects_internal_header_to_gateway():
         call_kwargs = mock_post.call_args.kwargs
         assert "headers" in call_kwargs
         assert "X-SmartTijara-Internal-Secret" in call_kwargs["headers"]
+
+
+@pytest.mark.asyncio
+async def test_execute_batch_forwards_latest_message_id_as_source_message_id():
+    msg1 = BufferedMessage(
+        type="text",
+        content="first question",
+        timestamp=100000.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
+        sender_phone="212658957078",
+        message_id="msg-wa-first-111"
+    )
+    msg2 = BufferedMessage(
+        type="text",
+        content="second question",
+        timestamp=100005.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
+        sender_phone="212658957078",
+        message_id="msg-wa-latest-222"
+    )
+    raw_msgs = [msg1.model_dump_json(), msg2.model_dump_json()]
+
+    with patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
+         patch("app.main.chat_with_agent_batch", new_callable=AsyncMock) as mock_chat_batch, \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock):
+
+        mock_upsert.return_value = {"status": "AI_HANDLING"}
+        mock_prompt.return_value = ""
+        mock_chat_batch.return_value = {"agent_reply": "Jawaban"}
+        mock_post.return_value = MagicMock(status_code=200)
+
+        await chat_worker._execute_batch(raw_msgs)
+
+        mock_chat_batch.assert_called_once()
+        send_reply_calls = [call for call in mock_post.call_args_list if "send-reply" in call.args[0]]
+        assert len(send_reply_calls) == 1
+        payload = send_reply_calls[0].kwargs.get("json")
+        assert payload["sourceMessageId"] == "msg-wa-latest-222"
+        assert payload["sellerId"] == "a75fb482-5acc-4c21-9086-e093666814d1"
+        assert payload["phone"] == "212658957078"
+
+
+def test_submit_order_tool_schema_includes_phone_number():
+    from app.main import submit_order_tool, get_system_prompt
+
+    declarations = submit_order_tool.function_declarations
+    assert len(declarations) == 1
+    submit_decl = declarations[0]
+    assert submit_decl.name == "submit_order"
+
+    props = submit_decl.parameters.properties
+    assert "customer_name" in props
+    assert "phone_number" in props
+    assert "city" in props
+    assert "address" in props
+    assert "product_name" in props
+
+    required = submit_decl.parameters.required
+    assert "customer_name" in required
+    assert "phone_number" in required
+    assert "city" in required
+    assert "address" in required
+    assert "product_name" in required
+
+    prompt = get_system_prompt("Test Store")
+    assert "phone" in prompt or "رقم الهاتف" in prompt or "نمرة التليفون" in prompt
+
+
+@pytest.mark.asyncio
+async def test_xautoclaim_recovers_orphaned_pel_messages():
+    with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
+         patch.object(chat_worker, "_process_messages", new_callable=AsyncMock) as mock_proc:
+        mock_redis.xautoclaim = AsyncMock(return_value=["0-0", [("msg-pel-1", {"sellerId": "s1", "messageText": "hi"})], []])
+
+        await chat_worker._claim_stale_messages()
+
+        mock_redis.xautoclaim.assert_awaited_once_with(
+            name=STREAM_KEY,
+            groupname=GROUP_NAME,
+            consumername=chat_worker.CONSUMER_NAME if hasattr(chat_worker, "CONSUMER_NAME") else ANY,
+            min_idle_time=60000,
+            start_id="0-0",
+            count=10,
+        )
+        mock_proc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_batch_timeout_sends_fallback_and_records_dlq():
+    raw_msgs = [
+        json.dumps({
+            "seller_id": "a75fb482-5acc-4c21-9086-e093666814d1",
+            "sender_phone": "212658957078",
+            "type": "text",
+            "content": "Salam",
+            "timestamp": time.time(),
+            "message_id": "msg-123",
+        })
+    ]
+
+    with patch("app.main.chat_with_agent", side_effect=asyncio.TimeoutError()), \
+         patch("app.main.chat_with_agent_batch", side_effect=asyncio.TimeoutError()), \
+         patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
+         patch.object(chat_worker, "_post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_log_customer_message_to_gateway", new_callable=AsyncMock) as mock_log_cust, \
+         patch.object(chat_worker, "_sync_terminal_failure", new_callable=AsyncMock) as mock_sync:
+        mock_redis.xadd = AsyncMock()
+        mock_upsert.return_value = {"status": "AI_HANDLING"}
+
+
+        await chat_worker._execute_batch(raw_msgs)
+
+        # 1. Polite Arabic fallback sent to customer via Gateway
+        mock_post.assert_awaited_once()
+        sent_payload = mock_post.call_args.kwargs.get("json")
+        assert "عذراً" in sent_payload["agentReply"]
+        assert sent_payload["phone"] == "212658957078"
+
+        # 2. DLQ entry recorded
+        mock_redis.xadd.assert_awaited_once()
+        dlq_args = mock_redis.xadd.call_args
+        assert dlq_args[0][0] == "chat:dead"
+
+        # 3. Terminal state synced to DB
+        mock_sync.assert_awaited_once()
+
+
+
+def test_arabic_unicode_escape_mojibake_immunity():
+    from app.main import parse_agent_reply
+
+    # Mixed Arabic UTF-8 and unicode escape sequences
+    raw = '{"reply_text": "مرحبا! عندنا \\u062d\\u0627\\u0633\\u0648\\u0628 15.6 بوصة ممتاز.", "product_id": "p1"}'
+    text, pid, url, m_type = parse_agent_reply(raw)
+    assert "مرحبا!" in text
+    assert "حاسوب" in text
+    assert "بوصة" in text
+    assert pid == "p1"
+
+
+
 
 

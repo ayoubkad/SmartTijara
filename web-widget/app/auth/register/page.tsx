@@ -156,5 +156,12 @@ export default function RegisterPage() {
 function Field({ id, label, icon, value, onChange, placeholder, type = 'text' }: {
   id: keyof RegisterRequest; label: string; icon: React.ReactNode; value: string; onChange: (event: React.ChangeEvent<HTMLInputElement>) => void; placeholder: string; type?: string;
 }) {
-  return <div className="space-y-2"><label htmlFor={id} className="block text-sm font-semibold text-foreground">{label}</label><div className="group relative"><div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-muted-foreground">{icon}</div><input id={id} name={id} type={type} required value={value} onChange={onChange} placeholder={placeholder} className="input-premium pl-12" /></div></div>;
+  const autoComplete: Record<keyof RegisterRequest, string> = {
+    name: 'name',
+    email: 'email',
+    password: 'new-password',
+    personalPhone: 'tel',
+  };
+
+  return <div className="space-y-2"><label htmlFor={id} className="block text-sm font-semibold text-foreground">{label}</label><div className="group relative"><div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-muted-foreground">{icon}</div><input id={id} name={id} type={type} required value={value} onChange={onChange} placeholder={placeholder} autoComplete={autoComplete[id]} inputMode={id === 'personalPhone' ? 'tel' : id === 'email' ? 'email' : undefined} minLength={id === 'name' ? 2 : id === 'password' ? 8 : undefined} className="input-premium pl-12" /></div></div>;
 }

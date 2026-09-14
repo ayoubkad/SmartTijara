@@ -117,21 +117,14 @@ services:
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
       LANGFUSE_BASE_URL: "http://langfuse-server:3000"
+      LANGFUSE_HOST: "http://langfuse-server:3000"
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_FLUSH_AT: ${LANGFUSE_FLUSH_AT:-32}
       LANGFUSE_FLUSH_INTERVAL: ${LANGFUSE_FLUSH_INTERVAL:-1.0}
       LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-false}
-      # ── OpenTelemetry ─────────────────────────────────────────────────────
-      # Langfuse SDK v4 auto-registers an OTLPSpanExporter pointing to
-      # cloud.langfuse.com. Our Langfuse runs self-hosted → 401 in a loop.
-      # Disable all OTLP exporters; Langfuse still traces via its own SDK.
       SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:-smarttijara-internal-service-secret-at-least-32-chars-2026!}
       SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
-      OTEL_TRACES_EXPORTER: "none"
-      OTEL_METRICS_EXPORTER: "none"
-      OTEL_LOGS_EXPORTER: "none"
-      OTEL_SDK_DISABLED: "true"
     ports:
       - "127.0.0.1:8001:8001"
     networks:
@@ -188,6 +181,7 @@ services:
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
       LANGFUSE_BASE_URL: "http://langfuse-server:3000"
+      LANGFUSE_HOST: "http://langfuse-server:3000"
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_FLUSH_AT: ${LANGFUSE_FLUSH_AT:-32}
@@ -195,10 +189,6 @@ services:
       LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-false}
       SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:-smarttijara-internal-service-secret-at-least-32-chars-2026!}
       SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
-      OTEL_TRACES_EXPORTER: "none"
-      OTEL_METRICS_EXPORTER: "none"
-      OTEL_LOGS_EXPORTER: "none"
-      OTEL_SDK_DISABLED: "true"
     networks:
       - smarttijara_network
     depends_on:

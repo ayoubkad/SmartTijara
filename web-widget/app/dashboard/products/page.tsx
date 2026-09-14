@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { AxiosError } from 'axios';
 import api, { longRunningApi } from '@/lib/api';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -21,7 +21,7 @@ import {
   AlertTriangle,
   Layers,
   TrendingUp,
-  DollarSign
+  Banknote
 } from 'lucide-react';
 import Image from 'next/image';
 import { EmptyState } from '@/components/EmptyState';
@@ -48,6 +48,8 @@ interface PageResponse<T> {
 const PRODUCT_QUERY_KEY = ['products'] as const;
 const PRODUCTS_PAGE_SIZE = 20;
 const PRODUCT_STALE_TIME_MS = 10 * 60 * 1000;
+type StockFilter = 'ALL' | 'IN_STOCK' | 'OUT_OF_STOCK';
+type ProductSort = 'NAME' | 'PRICE_ASC' | 'PRICE_DESC' | 'STOCK_DESC';
 
 function getAxiosErrorMessage(error: unknown, fallback: string): string {
   const axiosError = error as AxiosError<{ detail?: string; message?: string }>;
@@ -80,6 +82,8 @@ export default function ProductsPage() {
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [stockFilter, setStockFilter] = useState<StockFilter>('ALL');
+  const [sortBy, setSortBy] = useState<ProductSort>('NAME');
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [selectedCsvFile, setSelectedCsvFile] = useState<File | null>(null);
   const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
@@ -112,19 +116,33 @@ export default function ProductsPage() {
     return { total, inStock, outOfStock, totalValue };
   }, [products, totalElements]);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const filteredProducts = useMemo(() => {
-    if (!searchQuery.trim()) return products;
-    return products.filter(product =>
-      product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      product.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (product.category ?? '').toLowerCase().includes(searchQuery.toLowerCase())
-    );
-  }, [products, searchQuery]);
+    const normalizedSearch = deferredSearchQuery.trim().toLocaleLowerCase();
+    const matchingProducts = products.filter((product) => {
+      const matchesSearch = !normalizedSearch
+        || product.name.toLocaleLowerCase().includes(normalizedSearch)
+        || product.id.toLocaleLowerCase().includes(normalizedSearch)
+        || (product.category ?? '').toLocaleLowerCase().includes(normalizedSearch);
+      const matchesStock = stockFilter === 'ALL'
+        || (stockFilter === 'IN_STOCK' ? product.stockQuantity > 0 : product.stockQuantity === 0);
+
+      return matchesSearch && matchesStock;
+    });
+
+    return [...matchingProducts].sort((left, right) => {
+      if (sortBy === 'PRICE_ASC') return left.price - right.price;
+      if (sortBy === 'PRICE_DESC') return right.price - left.price;
+      if (sortBy === 'STOCK_DESC') return right.stockQuantity - left.stockQuantity;
+      return left.name.localeCompare(right.name);
+    });
+  }, [deferredSearchQuery, products, sortBy, stockFilter]);
 
   const exportToCSV = useCallback(() => {
-    if (products.length === 0) return;
+    if (filteredProducts.length === 0) return;
     const headers = ['ID', 'Name', 'Price', 'Stock Quantity', 'Category'];
-    const csvRows = products.map(p =>
+    const csvRows = filteredProducts.map(p =>
       [p.id, `"${p.name.replace(/"/g, '""')}"`, p.price, p.stockQuantity, p.category || 'General'].join(',')
     );
     const csvContent = [headers.join(','), ...csvRows].join('\n');
@@ -136,7 +154,8 @@ export default function ProductsPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  }, [products]);
+    URL.revokeObjectURL(url);
+  }, [filteredProducts]);
 
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
@@ -155,6 +174,7 @@ export default function ProductsPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }, []);
 
   const handleImageChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -188,6 +208,14 @@ export default function ProductsPage() {
   };
 
   const handleSubmit = async () => {
+    const price = Number(formData.price);
+    const stockQuantity = Number(formData.stockQuantity);
+
+    if (!formData.name.trim() || !Number.isFinite(price) || price < 0 || !Number.isInteger(stockQuantity) || stockQuantity < 0) {
+      setModalError('Indique un nom, un prix valide et une quantité de stock positive ou nulle.');
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       setModalError(null);
@@ -195,9 +223,9 @@ export default function ProductsPage() {
       data.append('product', new Blob([JSON.stringify({
         name: formData.name,
         description: formData.description,
-        price: parseFloat(formData.price),
+        price,
         category: formData.category,
-        stockQuantity: parseInt(formData.stockQuantity, 10),
+        stockQuantity,
       })], { type: 'application/json' }));
       if (selectedImage) data.append('image', selectedImage);
       if (editingProductId) {
@@ -230,6 +258,19 @@ export default function ProductsPage() {
       openAddModal();
     }
   }, [openAddModal]);
+
+  useEffect(() => {
+    if (!isModalOpen && !isImportModalOpen) return;
+
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isSubmitting) return;
+      setIsModalOpen(false);
+      setIsImportModalOpen(false);
+    };
+
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [isImportModalOpen, isModalOpen, isSubmitting]);
 
   const openEditModal = (product: Product) => {
     setEditingProductId(product.id);
@@ -308,10 +349,11 @@ export default function ProductsPage() {
         <div className="flex flex-wrap items-center gap-3">
           <button 
             onClick={exportToCSV}
-            disabled={products.length === 0}
+            disabled={filteredProducts.length === 0}
             className="btn-premium"
+            title="Exporter les produits affichés"
           >
-            <Download className="h-4 w-4" /> Export
+            <Download className="h-4 w-4" /> Exporter
           </button>
           <button 
             onClick={() => { setImportError(null); setImportSuccessMsg(null); setSelectedCsvFile(null); setIsImportModalOpen(true); }}
@@ -372,10 +414,10 @@ export default function ProductsPage() {
           <div className="flex items-start justify-between">
             <div>
               <p className="text-sm font-medium text-slate-500">Estimated Value</p>
-              <h3 className="mt-1 text-3xl font-bold text-slate-950">${stats.totalValue.toLocaleString()}</h3>
+              <h3 className="mt-1 text-3xl font-bold text-slate-950">{Number(stats.totalValue || 0).toLocaleString('fr-FR')} MAD</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-              <DollarSign className="h-5 w-5" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+              <Banknote className="h-5 w-5" />
             </div>
           </div>
           <p className="mt-4 text-xs text-slate-500">Current inventory MSRP</p>
@@ -392,19 +434,40 @@ export default function ProductsPage() {
               placeholder="Filter by name, ID or category..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-12 pr-4 text-sm text-slate-950 shadow-sm transition-all placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-4 focus:ring-brand-100"
+              className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-12 pr-4 text-sm text-slate-950 shadow-sm transition-all placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-100"
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
             {productsQuery.isFetching && (
-              <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
+              <Loader2 className="h-4 w-4 animate-spin text-slate-400" aria-label="Mise à jour de l’inventaire" />
             )}
-            <button className="btn-premium px-3 py-2">
-              <Filter className="h-4 w-4" /> Filters
-            </button>
-            <button className="btn-premium px-3 py-2">
-              <ArrowUpDown className="h-4 w-4" /> Sort
-            </button>
+            <label className="relative flex items-center">
+              <Filter className="pointer-events-none absolute left-3 h-4 w-4 text-slate-500" />
+              <select
+                value={stockFilter}
+                onChange={(event) => setStockFilter(event.target.value as StockFilter)}
+                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                aria-label="Filtrer par état de stock"
+              >
+                <option value="ALL">Tous les stocks</option>
+                <option value="IN_STOCK">En stock</option>
+                <option value="OUT_OF_STOCK">Rupture</option>
+              </select>
+            </label>
+            <label className="relative flex items-center">
+              <ArrowUpDown className="pointer-events-none absolute left-3 h-4 w-4 text-slate-500" />
+              <select
+                value={sortBy}
+                onChange={(event) => setSortBy(event.target.value as ProductSort)}
+                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                aria-label="Trier les produits"
+              >
+                <option value="NAME">Nom A–Z</option>
+                <option value="PRICE_ASC">Prix croissant</option>
+                <option value="PRICE_DESC">Prix décroissant</option>
+                <option value="STOCK_DESC">Stock décroissant</option>
+              </select>
+            </label>
           </div>
         </div>
         {filteredProducts.length === 0 ? (
@@ -427,7 +490,7 @@ export default function ProductsPage() {
                   <th className="px-8 py-5">Product Details</th>
                   <th className="px-6 py-5">Inventory Status</th>
                   <th className="px-6 py-5">Stock</th>
-                  <th className="px-6 py-5">Price</th>
+                  <th className="px-6 py-5">Prix (MAD)</th>
                   <th className="px-8 py-5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -436,13 +499,17 @@ export default function ProductsPage() {
                   <tr key={product.id} className="group transition-colors hover:bg-slate-50">
                     <td className="px-8 py-5">
                       <div className="flex items-center gap-4">
-                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 transition-transform group-hover:scale-105">
+                        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-slate-50 ring-1 ring-slate-100 flex items-center justify-center">
                           {product.coverImageUrl ? (
-                            <Image src={product.coverImageUrl} alt={product.name} width={56} height={56} className="h-full w-full object-cover" />
+                            <Image 
+                              src={product.coverImageUrl} 
+                              alt={product.name} 
+                              fill 
+                              sizes="48px"
+                              className="object-cover" 
+                            />
                           ) : (
-                            <div className="h-full w-full flex items-center justify-center">
-                              <Package className="h-6 w-6 text-slate-400" />
-                            </div>
+                            <Package className="h-6 w-6 text-slate-500" />
                           )}
                         </div>
                         <div className="min-w-0">
@@ -465,7 +532,7 @@ export default function ProductsPage() {
                       <span className="text-sm font-medium text-slate-950">{product.stockQuantity} <span className="ml-1 text-slate-500">units</span></span>
                     </td>
                     <td className="px-6 py-5">
-                      <span className="text-sm font-bold text-slate-950">${product.price.toFixed(2)}</span>
+                      <span className="text-sm font-bold text-slate-950">{Number(product.price || 0).toLocaleString('fr-FR')} MAD</span>
                     </td>
                     <td className="px-8 py-5 text-right">
                       <div className="flex justify-end items-center gap-2">
@@ -520,12 +587,12 @@ export default function ProductsPage() {
 
       {/* Product Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6">
-          <div className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm" onClick={closeModal} />
-          <div className="animate-scale-in relative w-full max-w-2xl overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
+          <button type="button" className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm" onClick={closeModal} aria-label="Fermer la fenêtre produit" />
+          <div className="animate-scale-in relative w-full max-w-2xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-200 p-5">
-              <h2 className="text-xl font-bold text-slate-950">{editingProductId ? 'Edit Product' : 'Add New Product'}</h2>
-              <button onClick={closeModal} className="text-slate-500 hover:text-slate-950"><X className="h-6 w-6" /></button>
+              <h2 id="product-modal-title" className="text-xl font-semibold tracking-tight text-slate-900">{editingProductId ? 'Modifier le produit' : 'Ajouter un produit'}</h2>
+              <button type="button" onClick={closeModal} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-950" aria-label="Fermer"><X className="h-6 w-6" /></button>
             </div>
 
             <div className="custom-scrollbar max-h-[70vh] space-y-6 overflow-y-auto p-6 sm:p-8">
@@ -543,8 +610,8 @@ export default function ProductsPage() {
                 </div>
               )}
 
-               <label className="block group relative">
-                <input type="file" className="hidden" accept="image/*" onChange={handleImageChange} />
+               <label htmlFor="product-image" className="block group relative">
+                <input id="product-image" type="file" className="hidden" accept="image/*" onChange={handleImageChange} />
                 <div className="relative flex aspect-video w-full cursor-pointer flex-col items-center justify-center gap-3 overflow-hidden rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 transition-all group-hover:border-brand-400 group-hover:bg-brand-50/40">
                   {imagePreview ? (
                     <>
@@ -569,9 +636,11 @@ export default function ProductsPage() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase text-slate-500">Product Name</label>
+                  <label htmlFor="product-name" className="text-xs font-bold uppercase text-slate-500">Product Name</label>
                   <input 
+                    id="product-name"
                     name="name" 
+                    required
                     value={formData.name} 
                     onChange={handleInputChange} 
                     className="input-premium" 
@@ -579,8 +648,9 @@ export default function ProductsPage() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase text-slate-500">Category</label>
+                  <label htmlFor="product-category" className="text-xs font-bold uppercase text-slate-500">Category</label>
                   <select 
+                    id="product-category"
                     name="category" 
                     value={formData.category} 
                     onChange={handleInputChange} 
@@ -595,8 +665,9 @@ export default function ProductsPage() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase text-slate-500">Description</label>
+                <label htmlFor="product-description" className="text-xs font-bold uppercase text-slate-500">Description</label>
                 <textarea 
+                  id="product-description"
                   name="description" 
                   value={formData.description} 
                   onChange={handleInputChange} 
@@ -608,36 +679,45 @@ export default function ProductsPage() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase text-slate-500">Price (USD)</label>
+                  <label htmlFor="product-price" className="text-xs font-bold uppercase text-slate-500">Prix (MAD)</label>
                   <div className="relative">
-                    <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
+                    <Banknote className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
                     <input 
+                      id="product-price"
                       type="number" 
                       name="price" 
                       value={formData.price} 
                       onChange={handleInputChange} 
                       className="input-premium pl-10" 
                       placeholder="0.00"
+                      min="0"
+                      step="0.01"
+                      required
                     />
                   </div>
                 </div>
                 <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase text-slate-500">Stock Quantity</label>
+                  <label htmlFor="product-stock" className="text-xs font-bold uppercase text-slate-500">Stock Quantity</label>
                   <input 
+                    id="product-stock"
                     type="number" 
                     name="stockQuantity" 
                     value={formData.stockQuantity} 
                     onChange={handleInputChange} 
                     className="input-premium" 
                     placeholder="0"
+                    min="0"
+                    step="1"
+                    required
                   />
                 </div>
               </div>
             </div>
 
             <div className="flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 p-5">
-              <button onClick={closeModal} className="btn-ghost">Cancel</button>
+              <button type="button" onClick={closeModal} className="btn-ghost">Annuler</button>
               <button 
+                type="button"
                 onClick={handleSubmit} 
                 disabled={isSubmitting}
                 className="btn-brand min-w-[140px]"
@@ -651,12 +731,12 @@ export default function ProductsPage() {
 
       {/* Bulk Import Modal */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm" onClick={() => setIsImportModalOpen(false)} />
-          <div className="animate-scale-in relative w-full max-w-lg overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+          <button type="button" className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm" onClick={() => setIsImportModalOpen(false)} aria-label="Fermer l’importation" />
+          <div className="animate-scale-in relative w-full max-w-lg overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-200 p-5">
-              <h2 className="text-xl font-bold text-slate-950">Bulk Import</h2>
-              <button onClick={() => setIsImportModalOpen(false)} className="text-slate-500 hover:text-slate-950"><X className="h-6 w-6" /></button>
+              <h2 id="import-modal-title" className="text-xl font-semibold tracking-tight text-slate-900">Importation groupée</h2>
+              <button type="button" onClick={() => setIsImportModalOpen(false)} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-950" aria-label="Fermer"><X className="h-6 w-6" /></button>
             </div>
             
             <div className="space-y-6 p-6 sm:p-8">
@@ -690,8 +770,8 @@ export default function ProductsPage() {
                 </button>
               </div>
 
-              <label className="block group">
-                <input type="file" className="hidden" accept=".csv" onChange={handleCsvChange} />
+              <label htmlFor="products-csv" className="block group">
+                <input id="products-csv" type="file" className="hidden" accept=".csv,text/csv" onChange={handleCsvChange} />
                 <div className="flex aspect-video cursor-pointer flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 transition-all group-hover:border-brand-400 group-hover:bg-brand-50/40">
                    <UploadCloud className="h-10 w-10 text-slate-400 transition-colors group-hover:text-brand-600" />
                    {selectedCsvFile ? (
@@ -707,8 +787,9 @@ export default function ProductsPage() {
             </div>
 
             <div className="flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 p-5">
-              <button onClick={() => setIsImportModalOpen(false)} className="btn-ghost">Cancel</button>
+              <button type="button" onClick={() => setIsImportModalOpen(false)} className="btn-ghost">Annuler</button>
               <button 
+                type="button"
                 onClick={handleImportSubmit} 
                 disabled={isSubmitting || !selectedCsvFile}
                 className="btn-brand min-w-[140px]"

@@ -147,7 +147,7 @@ export function useDashboardOverview() {
 
   useWhatsAppEventStream();
 
-  const { data, isLoading, isError, error } = useQuery<DashboardSummary, Error>({
+  const { data, isLoading, isError, error, refetch } = useQuery<DashboardSummary, Error>({
     queryKey: ['dashboard', 'overview', sellerId],
     queryFn: () => fetchDashboardOverview(sellerId!),
     enabled: !!sellerId,
@@ -176,5 +176,6 @@ export function useDashboardOverview() {
     isLoading: isLoading && !!sellerId,
     isError: isError || !sellerId,
     error,
+    refetch,
   };
 }

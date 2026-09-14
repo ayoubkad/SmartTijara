@@ -14,6 +14,12 @@ export function Providers({ children }: { children: ReactNode }) {
             staleTime: 10 * 60 * 1000,
             gcTime: 30 * 60 * 1000,
             refetchOnWindowFocus: false,
+            retry: (failureCount, error) => {
+              const status = (error as { response?: { status?: number } }).response?.status;
+              // Auth and validation failures cannot recover by retrying and only add latency.
+              return status !== 400 && status !== 401 && status !== 403 && status !== 404 && failureCount < 2;
+            },
+            retryDelay: (attempt) => Math.min(1_000 * 2 ** attempt, 8_000),
           },
         },
       })

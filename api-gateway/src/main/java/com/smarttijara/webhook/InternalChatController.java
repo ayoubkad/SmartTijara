@@ -14,6 +14,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +22,7 @@ import java.util.concurrent.RejectedExecutionException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -44,6 +46,7 @@ public class InternalChatController {
     private final ConversationHistoryService conversationHistoryService;
     private final FailedAgentReplyService failedAgentReplyService;
     private final LiveChatDebouncer liveChatDebouncer;
+    private final StringRedisTemplate redisTemplate;
     
     @Qualifier("aiCallExecutor")
     private final ThreadPoolTaskExecutor aiCallExecutor;
@@ -53,8 +56,28 @@ public class InternalChatController {
             @NotBlank @Size(max = 32) String phone,
             @NotBlank @Size(max = 8_000) String agentReply,
             @Size(max = 2_000) String mediaUrl,
-            @Size(max = 64) String mediaType
-    ) {}
+            @Size(max = 64) String mediaType,
+            @Size(max = 256) String sourceMessageId,
+            @Size(max = 256) String clientMessageId
+    ) {
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl, String mediaType) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, null, null);
+        }
+
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl, String mediaType, String sourceMessageId) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, null);
+        }
+
+        public String resolvedSourceMessageId() {
+            if (StringUtils.hasText(sourceMessageId)) {
+                return sourceMessageId.trim();
+            }
+            if (StringUtils.hasText(clientMessageId)) {
+                return clientMessageId.trim();
+            }
+            return null;
+        }
+    }
 
     public record GetMediaRequest(
             @NotNull UUID sellerId,
@@ -78,6 +101,22 @@ public class InternalChatController {
     public ResponseEntity<Void> sendReply(@Valid @RequestBody SendReplyRequest request) {
         log.info("📩 Internal request to send reply: sellerId={}, phone={}",
                 request.sellerId(), LogSanitizer.maskPhone(request.phone()));
+
+        String sourceMsgId = request.resolvedSourceMessageId();
+        if (StringUtils.hasText(sourceMsgId)) {
+            String dedupReplyKey = "smarttijara:dedup:reply:" + request.sellerId() + ":" + sourceMsgId;
+            try {
+                Boolean isNewReply = redisTemplate.opsForValue().setIfAbsent(dedupReplyKey, "1", Duration.ofSeconds(60));
+                if (Boolean.FALSE.equals(isNewReply)) {
+                    log.info("⏩ [Reply Deduplication] Skipping duplicate outgoing reply dispatch sellerId={}, phone={}, sourceMessageId={}",
+                            request.sellerId(), LogSanitizer.maskPhone(request.phone()), sourceMsgId);
+                    return ResponseEntity.ok().build();
+                }
+            } catch (Exception e) {
+                log.warn("⚠️ [Reply Deduplication Fail-Open] Redis error during reply deduplication check for sellerId={}, sourceMessageId={}: {}. Proceeding with dispatch.",
+                        request.sellerId(), sourceMsgId, e.getMessage());
+            }
+        }
         
         try {
             CompletableFuture.runAsync(() -> {

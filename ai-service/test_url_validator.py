@@ -46,9 +46,10 @@ class TestUrlValidator:
 
 class TestParseAgentReply:
     def test_parse_pure_json(self):
-        raw = '{"reply_text": "مرحبا بك! ها هي صورة المنتج المطلوبة", "media_url": "https://images.unsplash.com/photo.jpg", "media_type": "image"}'
-        text, url, m_type = parse_agent_reply(raw)
+        raw = '{"reply_text": "مرحبا بك! ها هي صورة المنتج المطلوبة", "product_id": "123e4567-e89b-12d3-a456-426614174000", "media_url": "https://images.unsplash.com/photo.jpg", "media_type": "image"}'
+        text, p_id, url, m_type = parse_agent_reply(raw)
         assert text == "مرحبا بك! ها هي صورة المنتج المطلوبة"
+        assert p_id == "123e4567-e89b-12d3-a456-426614174000"
         assert url == "https://images.unsplash.com/photo.jpg"
         assert m_type == "image"
 
@@ -56,39 +57,121 @@ class TestParseAgentReply:
         raw = """```json
 {
   "reply_text": "هاهو السروال اللي طلبتي خويا",
+  "product_id": "p-pant-1",
   "media_url": "https://cdn.shopify.com/products/pants.jpg",
   "media_type": "image"
 }
 ```"""
-        text, url, m_type = parse_agent_reply(raw)
+        text, p_id, url, m_type = parse_agent_reply(raw)
         assert text == "هاهو السروال اللي طلبتي خويا"
+        assert p_id == "p-pant-1"
         assert url == "https://cdn.shopify.com/products/pants.jpg"
         assert m_type == "image"
 
     def test_parse_null_media(self):
         raw = '{"reply_text": "السلام عليكم، مرحبا بك!", "media_url": null, "media_type": null}'
-        text, url, m_type = parse_agent_reply(raw)
+        text, p_id, url, m_type = parse_agent_reply(raw)
         assert text == "السلام عليكم، مرحبا بك!"
+        assert p_id is None
         assert url is None
         assert m_type is None
 
     def test_parse_plain_text_fallback(self):
         raw = "السلام عليكم، واش كاين شي مساعدة؟"
-        text, url, m_type = parse_agent_reply(raw)
+        text, p_id, url, m_type = parse_agent_reply(raw)
         assert text == "السلام عليكم، واش كاين شي مساعدة؟"
+        assert p_id is None
         assert url is None
         assert m_type is None
 
     def test_parse_malformed_json_fallback(self):
         raw = '{"reply_text": "مرحبا", "media_url": broken_json'
-        text, url, m_type = parse_agent_reply(raw)
+        text, p_id, url, m_type = parse_agent_reply(raw)
         assert "مرحبا" in text
+        assert p_id is None
         assert url is None
         assert m_type is None
 
     def test_parse_ssrf_unsafe_media_url_suppression(self):
         raw = '{"reply_text": "هاهي الصورة", "media_url": "http://localhost:8080/internal.png", "media_type": "image"}'
-        text, url, m_type = parse_agent_reply(raw)
+        text, p_id, url, m_type = parse_agent_reply(raw)
         assert text == "هاهي الصورة"
+        assert p_id is None
         assert url is None
         assert m_type is None
+
+    def test_parse_truncated_without_opening_brace(self):
+        # Scenario from Turn 3 screenshot
+        raw = '"reply_text": "سمح لينا، ما عندناش تصويرة متوفرة حالياً لـ Lenovo IdeaPad 3.", "product_id": "a01f5e56-73a1-4200-a000-000000000000"'
+        text, p_id, url, m_type = parse_agent_reply(raw)
+        assert text == "سمح لينا، ما عندناش تصويرة متوفرة حالياً لـ Lenovo IdeaPad 3."
+        assert p_id == "a01f5e56-73a1-4200-a000-000000000000"
+        assert "reply_text" not in text
+        assert "product_id" not in text
+
+    def test_parse_truncated_without_closing_brace(self):
+        # Scenario from Turn 4 screenshot
+        raw = '{\n"reply_text": "تفضل، هادي هي تصويرة ديال MacBook Air M4:",\n"product_id": "dfc1efb4-28b9-42b0-804d-9971f96ec441"'
+        text, p_id, url, m_type = parse_agent_reply(raw)
+        assert text == "تفضل، هادي هي تصويرة ديال MacBook Air M4:"
+        assert p_id == "dfc1efb4-28b9-42b0-804d-9971f96ec441"
+        assert "reply_text" not in text
+        assert "{" not in text
+
+    def test_parse_hard_fallback_on_complete_corruption(self):
+        from app.main import DEFAULT_HARD_FALLBACK_REPLY
+        # Completely corrupted or truncated in first 5 characters
+        for bad_input in ["{", '{"', '":', "", None, "  ", '{"reply_text": ""}']:
+            text, p_id, url, m_type = parse_agent_reply(bad_input)
+            assert text == DEFAULT_HARD_FALLBACK_REPLY
+            assert p_id is None
+            assert url is None
+
+    def test_regex_extraction_handles_unescaped_inner_quote(self):
+        """Simulate Gemini output with an unescaped inch-mark quote inside the value."""
+        raw = '{"reply_text": "الشاشة ديالو 15.6" بوصة و RAM قوي", "product_id": "p1"}'
+        text, p_id, url, m_type = parse_agent_reply(raw)
+        assert "بوصة و RAM قوي" in text
+        assert "15.6" in text
+        assert p_id == "p1"
+        assert "reply_text" not in text
+
+    def test_parse_media_type_string_literal_null_is_normalized(self):
+        raw = '{"reply_text": "هاهي الصورة", "media_url": "https://example.com/p.jpg", "media_type": "null"}'
+        text, p_id, url, m_type = parse_agent_reply(raw)
+        assert text == "هاهي الصورة"
+        assert url == "https://example.com/p.jpg"
+        assert m_type == "image"
+
+    def test_parse_media_type_when_media_url_is_none(self):
+        raw = '{"reply_text": "ما كايناش صورة", "media_url": null, "media_type": "image"}'
+        text, p_id, url, m_type = parse_agent_reply(raw)
+        assert text == "ما كايناش صورة"
+        assert url is None
+        assert m_type is None
+
+    def test_regex_extraction_extra_keys_with_unescaped_quote(self):
+        raw = '{"reply_text": "شاشة ديال 15.6" بوصة", "confidence": 0.9, "product_id": "p1"}'
+        text, p_id, url, m_type = parse_agent_reply(raw)
+        assert '"confidence"' not in text and 'product_id' not in text
+        assert "15.6" in text
+        assert "بوصة" in text
+        assert p_id == "p1"
+
+    def test_parse_media_type_whitelist_and_synonyms(self):
+        raw = '{"reply_text": "هاهو", "media_url": "https://example.com/p.jpg", "media_type": "image/jpeg", "product_id": "undefined"}'
+        text, p_id, url, m_type = parse_agent_reply(raw)
+        assert p_id is None
+        assert url == "https://example.com/p.jpg"
+        assert m_type == "image"
+
+        raw_na = '{"reply_text": "هاهو", "media_url": "N/A", "media_type": "photo", "product_id": "n/a"}'
+        text_na, p_id_na, url_na, m_type_na = parse_agent_reply(raw_na)
+        assert p_id_na is None
+        assert url_na is None
+        assert m_type_na is None
+
+
+
+
+

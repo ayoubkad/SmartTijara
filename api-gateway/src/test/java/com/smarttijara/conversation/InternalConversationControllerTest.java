@@ -23,7 +23,7 @@ import org.springframework.http.HttpStatus;
 class InternalConversationControllerTest {
 
     @Test
-    void escalateMarksConversationAndAlertsSeller() throws Exception {
+    void escalateMarksConversationAndAlertsSellerWithTechnicalErrorTemplate() throws Exception {
         UUID sellerId = UUID.randomUUID();
         String userId = "212600000000";
         String correlationId = "ERR-ABC12345";
@@ -51,8 +51,129 @@ class InternalConversationControllerTest {
         assertThat(evolutionApiService.text)
                 .contains(userId)
                 .contains(correlationId)
+                .contains("تنبيه عاجل من SmartTijara: عطل تقني")
+                .contains("تفاصيل الخطأ: Gemini terminal failure")
                 .contains("المحادثة تحولت الآن إلى الوضع اليدوي");
         verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+    }
+
+    @Test
+    void escalateWithTakeoverMotifSendsTakeoverAlertTemplate() throws Exception {
+        UUID sellerId = UUID.randomUUID();
+        String userId = "212600000000";
+        String correlationId = "TAKEOVER";
+        InternalConversationController.EscalationRequest request = new InternalConversationController.EscalationRequest(
+                sellerId, userId, MessageClassifier.REQUIRES_ATTENTION, correlationId, "AI agent requested manual takeover textually.");
+        Seller seller = seller(sellerId, "212611111111");
+        CapturingConversationService conversationService = new CapturingConversationService();
+        CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        InternalConversationController controller = controller(
+                conversationService, sellerRepositoryReturning(Optional.of(seller)), evolutionApiService, redisTemplate);
+
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+        controller.notifyFuture.get();
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(evolutionApiService.text)
+                .contains(userId)
+                .contains(correlationId)
+                .contains("طلب تدخل بشري - SmartTijara")
+                .contains("طلب التحدث مع مسؤول أو تم تحويل المحادثة للتدخل البشري")
+                .contains("AI agent requested manual takeover textually.")
+                .contains("المحادثة تحولت الآن إلى الوضع اليدوي");
+    }
+
+    @Test
+    void escalateWithComplaintMotifSendsComplaintAlertTemplate() throws Exception {
+        UUID sellerId = UUID.randomUUID();
+        String userId = "212600000000";
+        String correlationId = "COMPLAINT-101";
+        InternalConversationController.EscalationRequest request = new InternalConversationController.EscalationRequest(
+                sellerId, userId, MessageClassifier.REQUIRES_ATTENTION, correlationId, "الزبون عنده مشكل وبغى إرجاع البرودوي");
+        Seller seller = seller(sellerId, "212611111111");
+        CapturingConversationService conversationService = new CapturingConversationService();
+        CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        InternalConversationController controller = controller(
+                conversationService, sellerRepositoryReturning(Optional.of(seller)), evolutionApiService, redisTemplate);
+
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+        controller.notifyFuture.get();
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(evolutionApiService.text)
+                .contains(userId)
+                .contains(correlationId)
+                .contains("تنبيه شكاية / مشكل زبون - SmartTijara")
+                .contains("طبيعة المشكل")
+                .contains("الزبون عنده مشكل وبغى إرجاع البرودوي")
+                .contains("المحادثة تحولت الآن إلى الوضع اليدوي");
+    }
+
+    @Test
+    void escalateWithGeneralMotifSendsGeneralAlertTemplate() throws Exception {
+        UUID sellerId = UUID.randomUUID();
+        String userId = "212600000000";
+        String correlationId = "GEN-999";
+        InternalConversationController.EscalationRequest request = new InternalConversationController.EscalationRequest(
+                sellerId, userId, MessageClassifier.REQUIRES_ATTENTION, correlationId, "Other business rule triggered");
+        Seller seller = seller(sellerId, "212611111111");
+        CapturingConversationService conversationService = new CapturingConversationService();
+        CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        InternalConversationController controller = controller(
+                conversationService, sellerRepositoryReturning(Optional.of(seller)), evolutionApiService, redisTemplate);
+
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+        controller.notifyFuture.get();
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(evolutionApiService.text)
+                .contains(userId)
+                .contains(correlationId)
+                .contains("تنبيه عاجل من SmartTijara")
+                .contains("المساعد الذكي قام بتصعيد المحادثة مع الزبون")
+                .contains("Other business rule triggered")
+                .contains("المحادثة تحولت الآن إلى الوضع اليدوي");
+    }
+
+    @Test
+    void testClassifyMotifLogic() {
+        // Takeover cases
+        assertThat(InternalConversationController.classifyMotif("TAKEOVER", null))
+                .isEqualTo(InternalConversationController.EscalationMotif.TAKEOVER);
+        assertThat(InternalConversationController.classifyMotif("ref-1", "AI agent requested manual takeover textually."))
+                .isEqualTo(InternalConversationController.EscalationMotif.TAKEOVER);
+        assertThat(InternalConversationController.classifyMotif("HANDOFF-01", "some info"))
+                .isEqualTo(InternalConversationController.EscalationMotif.TAKEOVER);
+        assertThat(InternalConversationController.classifyMotif("ref-2", "الزبون بغيت نهضر مع الإدارة"))
+                .isEqualTo(InternalConversationController.EscalationMotif.TAKEOVER);
+
+        // Complaint cases
+        assertThat(InternalConversationController.classifyMotif("ref-3", "الزبون عنده مشكل في السلعة"))
+                .isEqualTo(InternalConversationController.EscalationMotif.COMPLAINT);
+        assertThat(InternalConversationController.classifyMotif("ref-4", "Customer complaint about return"))
+                .isEqualTo(InternalConversationController.EscalationMotif.COMPLAINT);
+
+        // Technical error cases
+        assertThat(InternalConversationController.classifyMotif("ERR-9999", "Rate limit 429"))
+                .isEqualTo(InternalConversationController.EscalationMotif.TECHNICAL_ERROR);
+        assertThat(InternalConversationController.classifyMotif("ref-5", "Gemini inference timeout"))
+                .isEqualTo(InternalConversationController.EscalationMotif.TECHNICAL_ERROR);
+
+        // General / Fallback cases
+        assertThat(InternalConversationController.classifyMotif("REQ-123", "Custom tag"))
+                .isEqualTo(InternalConversationController.EscalationMotif.GENERAL);
+        assertThat(InternalConversationController.classifyMotif(null, null))
+                .isEqualTo(InternalConversationController.EscalationMotif.GENERAL);
+    }
+
+    @Test
+    void testSanitizeWhatsAppTemplate() {
+        assertThat(InternalConversationController.sanitizeWhatsAppTemplate(null)).isEqualTo("");
+        assertThat(InternalConversationController.sanitizeWhatsAppTemplate("*bold* _italic_ ~strike~ `code`\r\nline2"))
+                .isEqualTo("bold   italic   strike   code   line2");
     }
 
     @Test

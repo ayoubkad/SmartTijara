@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertCircle, Loader2, Trash2, X } from 'lucide-react';
 
 export function ConfirmDeleteDialog({
@@ -17,6 +17,14 @@ export function ConfirmDeleteDialog({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isSubmitting) onClose();
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [isSubmitting, onClose]);
+
   const handleConfirm = async () => {
     try {
       setIsSubmitting(true);
@@ -31,7 +39,7 @@ export function ConfirmDeleteDialog({
   const displayName = customerName ? `${customerName} (${customerPhone})` : customerPhone;
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-sm" role="alertdialog" aria-modal="true" aria-labelledby="delete-customer-title">
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div className="flex items-center gap-2">
@@ -39,10 +47,10 @@ export function ConfirmDeleteDialog({
               <Trash2 className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-950">Delete Customer</h3>
+              <h3 id="delete-customer-title" className="text-base font-semibold text-slate-900">Delete Customer</h3>
             </div>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Fermer">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -55,7 +63,7 @@ export function ConfirmDeleteDialog({
           </p>
           
           {formError && (
-            <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+            <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700" role="alert">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {formError}
             </div>
@@ -65,6 +73,7 @@ export function ConfirmDeleteDialog({
               Cancel
             </button>
             <button
+              type="button"
               onClick={handleConfirm}
               disabled={isSubmitting}
               className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-red-700 focus:ring-4 focus:ring-red-600/20 disabled:opacity-50 transition-colors"

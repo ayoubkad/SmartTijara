@@ -38,6 +38,7 @@ public class EvolutionApiService {
     private static final String SEND_TEXT_PATH = "/message/sendText/{instanceName}";
     private static final String SEND_MEDIA_PATH = "/message/sendMedia/{instanceName}";
     private static final String GET_MEDIA_PATH = "/chat/getBase64FromMediaMessage/{instanceName}";
+    private static final String DELETE_INSTANCE_PATH = "/instance/delete/{instanceName}";
     private static final String RATE_LIMITED_DETAIL = "RATE_LIMITED";
 
     private final EvolutionApiProperties properties;
@@ -260,6 +261,46 @@ public class EvolutionApiService {
                 )
                 .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
                 .body(GetMediaResponse.class);
+    }
+
+    /**
+     * Asynchronously deletes an Evolution API instance to clean up ghost/orphan instances.
+     * Resilience: Ignores 404 (instance already gone) and catches all errors without bubbling exceptions.
+     */
+    public void deleteInstance(String instanceName) {
+        if (!StringUtils.hasText(instanceName)) {
+            log.warn("Cannot delete Evolution instance: instanceName is blank");
+            return;
+        }
+
+        try {
+            restClient.delete()
+                    .uri(DELETE_INSTANCE_PATH, instanceName.trim())
+                    .retrieve()
+                    .onStatus(
+                            status -> status.value() == HttpStatus.NOT_FOUND.value(),
+                            (request, response) -> {
+                                log.debug("Evolution instance already deleted or not found: instance={}", instanceName);
+                            }
+                    )
+                    .onStatus(HttpStatusCode::isError, (request, response) -> {
+                        throw new EvolutionApiException(
+                                response.getStatusCode(),
+                                extractDetail(response, "Evolution instance deletion failed.")
+                        );
+                    })
+                    .toBodilessEntity();
+            log.info("Successfully deleted Evolution instance: instance={}", instanceName);
+        } catch (EvolutionApiException ex) {
+            if (ex.status() != null && ex.status().value() == HttpStatus.NOT_FOUND.value()) {
+                log.debug("Evolution instance already deleted or not found: instance={}", instanceName);
+            } else {
+                log.warn("Evolution API returned error while deleting instance: instance={} status={} error={}",
+                        instanceName, ex.status(), ex.getMessage());
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to delete Evolution instance: instance={} error={}", instanceName, ex.getMessage());
+        }
     }
 
     private String resolveInstanceName(UUID sellerId) {

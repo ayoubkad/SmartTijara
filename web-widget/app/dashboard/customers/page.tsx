@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useReducer } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useReducer } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import {
   AlertCircle,
@@ -175,15 +175,17 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
   switch (action.type) {
     case 'INITIALIZE': {
       const newMap = new Map<string, ChatMessage>();
-      action.messages.forEach((msg) => {
-        if (msg.id) newMap.set(msg.id, msg);
+      action.messages.forEach((msg, idx) => {
+        const id = msg.id || `msg-init-${idx}-${msg.createdAt || Date.now()}`;
+        newMap.set(id, { ...msg, id });
       });
       return newMap;
     }
     case 'SET_MESSAGES': {
       const newMap = new Map(state);
-      action.messages.forEach((msg) => {
-        if (msg.id) newMap.set(msg.id, msg);
+      action.messages.forEach((msg, idx) => {
+        const id = msg.id || `msg-page-${idx}-${msg.createdAt || Date.now()}`;
+        newMap.set(id, { ...msg, id });
       });
       return newMap;
     }
@@ -287,6 +289,9 @@ export default function CustomersPage() {
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
   const [activeCustomerContext, setActiveCustomerContext] = useState<ConversationSummary | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
+  const [isConversationActionPending, setIsConversationActionPending] = useState(false);
   const [counts, setCounts] = useState<ConversationCounts | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const deletedConversationIds = useRef<Set<string>>(new Set());
@@ -304,7 +309,7 @@ export default function CustomersPage() {
   }, [conversations, detail, selectedId]);
 
   const filteredConversations = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     if (!query) {
       return conversations;
     }
@@ -318,7 +323,7 @@ export default function CustomersPage() {
           .toLowerCase();
       return haystack.includes(query);
     });
-  }, [conversations, searchQuery]);
+  }, [conversations, deferredSearchQuery]);
 
   const loadCounts = useCallback(async () => {
     try {
@@ -366,6 +371,7 @@ export default function CustomersPage() {
     setConversations([]);
     setSelectedId(null);
     setDetail(null);
+    setMobileView('list');
     setPage(0);
     setHasMore(false);
     setSearchQuery('');
@@ -513,29 +519,50 @@ export default function CustomersPage() {
   }, [activeStatus]);
 
   const handleTakeover = async () => {
-    if (!selectedConversation) {
+    if (!selectedConversation || isConversationActionPending) {
       return;
     }
-    const summary = await takeoverConversation(selectedConversation.id);
-    updateSummary(summary);
+    try {
+      setIsConversationActionPending(true);
+      const summary = await takeoverConversation(selectedConversation.id);
+      updateSummary(summary);
+    } catch {
+      setError('Impossible de prendre en charge cette conversation.');
+    } finally {
+      setIsConversationActionPending(false);
+    }
   };
 
   const handleRelease = async () => {
-    if (!selectedConversation) {
+    if (!selectedConversation || isConversationActionPending) {
       return;
     }
-    const summary = await releaseConversation(selectedConversation.id);
-    updateSummary(summary);
-    await loadCounts();
+    try {
+      setIsConversationActionPending(true);
+      const summary = await releaseConversation(selectedConversation.id);
+      updateSummary(summary);
+      await loadCounts();
+    } catch {
+      setError('Impossible de rendre cette conversation à l’agent IA.');
+    } finally {
+      setIsConversationActionPending(false);
+    }
   };
 
   const handleResolve = async () => {
-    if (!selectedConversation) {
+    if (!selectedConversation || isConversationActionPending) {
       return;
     }
-    const summary = await resolveConversation(selectedConversation.id);
-    updateSummary(summary);
-    await loadCounts();
+    try {
+      setIsConversationActionPending(true);
+      const summary = await resolveConversation(selectedConversation.id);
+      updateSummary(summary);
+      await loadCounts();
+    } catch {
+      setError('Impossible de résoudre cette conversation.');
+    } finally {
+      setIsConversationActionPending(false);
+    }
   };
 
   const handleCreateCustomer = async (payload: { name?: string | null; phone: string }) => {
@@ -643,26 +670,27 @@ export default function CustomersPage() {
   }, [draft, isSending, selectedConversation]);
 
   return (
-      <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-slate-50">
+      <div className="flex h-[calc(100dvh-4.5rem)] flex-col overflow-hidden bg-slate-50">
         <div className="border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
             <div>
               <div className="flex items-center gap-2 text-sm font-semibold text-brand-700">
                 <Users className="h-4 w-4" />
-                Customer relationships
+                Relations clients
               </div>
-              <h1 className="mt-1 text-2xl font-bold text-slate-950">Customers</h1>
-              <p className="mt-1 text-sm text-slate-500">Supervise WhatsApp conversations and manage your customer base.</p>
+              <h1 className="mt-1 text-2xl font-bold text-slate-950">Clients</h1>
+              <p className="mt-1 text-sm text-slate-500">Supervisez les conversations WhatsApp et gérez votre clientèle.</p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
+              <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1 scrollbar-thin pb-1">
                 {TABS.map((tab) => {
                   const count = counts?.[tab.countKey];
                   return (
                       <button
                           key={tab.value}
                           onClick={() => setActiveStatus(tab.value)}
-                          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors ${
+                          aria-pressed={activeStatus === tab.value}
+                          className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors ${
                               activeStatus === tab.value
                                   ? 'border-brand-200 bg-brand-50 text-brand-800'
                                   : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-950'
@@ -683,30 +711,30 @@ export default function CustomersPage() {
                   );
                 })}
               </div>
-              <div className="ml-auto flex items-center gap-2 sm:ml-2">
+              <div className="flex items-center gap-2 shrink-0 sm:ml-4">
                 <button
                     onClick={() => void loadConversations(0)}
-                    className="btn-premium px-3 py-2"
-                    title="Refresh conversations"
-                    aria-label="Refresh conversations"
+                    className="btn-premium px-3 py-2 shrink-0"
+                    title="Actualiser les conversations"
+                    aria-label="Actualiser les conversations"
                 >
                   <RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} />
                 </button>
-                <button onClick={() => setIsNewCustomerOpen(true)} className="btn-brand px-3 py-2">
+                <button onClick={() => setIsNewCustomerOpen(true)} className="btn-brand px-3 py-2 shrink-0 whitespace-nowrap">
                   <UserPlus className="h-4 w-4" />
-                  New Customer
+                  Nouveau client
                 </button>
               </div>
             </div>
           </div>
-          <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-slate-500">
+          <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-slate-500" role="status" aria-live="polite">
             <span className={`h-2 w-2 rounded-full ${streamState === 'live' ? 'bg-emerald-500' : streamState === 'connecting' ? 'bg-amber-500' : 'bg-red-500'}`} />
-            {streamState === 'live' ? 'Live' : streamState === 'connecting' ? 'Connecting' : 'Reconnecting'}
+            {streamState === 'live' ? 'En direct' : streamState === 'connecting' ? 'Connexion en cours...' : 'Reconnexion...'}
           </div>
         </div>
 
         {error && (
-            <div className="mx-4 mt-4 flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700 sm:mx-6">
+            <div className="mx-4 mt-4 flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700 sm:mx-6" role="alert">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="flex-1">{error}</span>
               <button onClick={() => setError(null)} className="text-red-500 hover:text-red-700">
@@ -741,7 +769,7 @@ export default function CustomersPage() {
         )}
 
         <div className="grid min-h-0 flex-1 grid-cols-1 border-t border-slate-200 lg:grid-cols-[380px_1fr]">
-          <aside className="flex min-h-0 flex-col border-r border-slate-200 bg-white">
+          <aside className={`${mobileView === 'conversation' ? 'hidden lg:flex' : 'flex'} min-h-0 flex-col border-r border-slate-200 bg-white`}>
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
               <div className="text-sm font-bold text-slate-950">{TABS.find((tab) => tab.value === activeStatus)?.label}</div>
               <div className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
@@ -758,7 +786,7 @@ export default function CustomersPage() {
                     type="search"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Search by name, phone, or message"
+                    placeholder="Rechercher par nom, téléphone ou message..."
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-9 text-sm text-slate-950 placeholder:text-slate-400 focus:border-brand-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-100"
                 />
                 {searchQuery && (
@@ -796,8 +824,11 @@ export default function CustomersPage() {
                               conversation={conversation}
                               isSelected={conversationIdKey(conversation.id) === conversationIdKey(selectedId)}
                               onSelect={() => {
-                                dispatchMessages({ type: 'CLEAR' }); // FIX[9]: vider l'état avant switch
-                                setSelectedId(conversation.id);
+                                setMobileView('conversation');
+                                if (conversationIdKey(conversation.id) !== conversationIdKey(selectedId)) {
+                                  dispatchMessages({ type: 'CLEAR' });
+                                  setSelectedId(conversation.id);
+                                }
                               }}
                               onEditCustomer={() => {
                                 setActiveCustomerContext(conversation);
@@ -821,7 +852,7 @@ export default function CustomersPage() {
             </div>
           </aside>
 
-          <section className="flex min-h-0 flex-col bg-slate-50">
+          <section className={`${mobileView === 'list' ? 'hidden lg:flex' : 'flex'} min-h-0 flex-col bg-slate-50`}>
             {!selectedConversation ? (
                 <div className="flex flex-1 items-center justify-center p-6">
                   <div className="text-center">
@@ -836,6 +867,8 @@ export default function CustomersPage() {
                       onTakeover={handleTakeover}
                       onRelease={handleRelease}
                       onResolve={handleResolve}
+                      onBack={() => setMobileView('list')}
+                      isUpdating={isConversationActionPending}
                       onEditCustomer={() => {
                         setActiveCustomerContext(selectedConversation);
                         setIsEditCustomerOpen(true);
@@ -902,25 +935,28 @@ export default function CustomersPage() {
                         placeholder="Type a message"
                     />
                           <button
+                              type="submit"
                               disabled={isSending || !draft.trim()}
                               className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300"
+                              aria-label="Envoyer le message"
                           >
                             {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                           </button>
                         </div>
+                        <p className="mx-auto mt-1.5 max-w-4xl px-2 text-[11px] font-medium text-slate-400">Entrée pour envoyer · Maj + Entrée pour une nouvelle ligne</p>
                       </form>
                   ) : selectedConversation.status === 'RESOLVED' ? (
                       <div className="border-t border-slate-200 bg-white px-4 py-3">
                         <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-emerald-700">
                           <Bot className="h-4 w-4" />
-                          This conversation is resolved. Use &ldquo;Take Over&rdquo; to reopen and reply manually.
+                          Cette conversation est résolue. Utilisez « Rouvrir la conversation » pour répondre manuellement.
                         </div>
                       </div>
                   ) : (
                       <div className="border-t border-slate-200 bg-white px-4 py-3">
                         <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-slate-500">
                           <Bot className="h-4 w-4" />
-                          AI is handling this conversation. Use &ldquo;Take Over&rdquo; in the header to reply manually.
+                          L’IA gère cette conversation. Cliquez sur « Prendre en charge » en haut pour répondre manuellement.
                         </div>
                       </div>
                   )}
