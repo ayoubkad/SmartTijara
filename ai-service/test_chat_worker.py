@@ -904,13 +904,14 @@ def test_submit_order_tool_schema_includes_phone_number():
     assert "city" in props
     assert "address" in props
     assert "product_name" in props
+    assert "product_id" in props
+    assert "items" in props
 
     required = submit_decl.parameters.required
     assert "customer_name" in required
     assert "phone_number" in required
     assert "city" in required
     assert "address" in required
-    assert "product_name" in required
 
     prompt = get_system_prompt("Test Store")
     assert "phone" in prompt or "رقم الهاتف" in prompt or "نمرة التليفون" in prompt

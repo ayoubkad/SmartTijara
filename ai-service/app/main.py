@@ -208,6 +208,21 @@ async def http_put(url: str, **kwargs) -> httpx.Response:
         return await scoped_client.put(url, **kwargs)
 
 
+def normalize_phone(phone: Optional[str]) -> str:
+    if not phone:
+        return ""
+    digits = re.sub(r"[^\d]", "", str(phone))
+    if digits.startswith("00212"):
+        digits = digits[2:]
+    if digits.startswith("0") and len(digits) == 10:
+        return "212" + digits[1:]
+    if digits.startswith("212") and len(digits) == 12:
+        return digits
+    if len(digits) == 9 and digits[0] in ("5", "6", "7"):
+        return "212" + digits
+    return digits
+
+
 async def _acquire_distributed_provider_slot(provider: str, deadline: float) -> tuple[str, str]:
     key = f"smarttijara:ai_provider_slots:{provider}"
     token = uuid.uuid4().hex
@@ -406,6 +421,7 @@ def get_system_prompt(
     in_context_catalog: Optional[str] = None,
     custom_instructions: Optional[str] = None,
     category: Optional[str] = None,
+    active_orders_context: Optional[str] = None,
 ) -> str:
     effective_categories = category if category is not None else categories
     catalog_section = ""
@@ -430,6 +446,22 @@ RULES FOR IN-CONTEXT CATALOG:
 </dynamic_tool_search_rules>
 """
 
+    active_orders_section = ""
+    if active_orders_context:
+        active_orders_section = f"""
+<active_orders>
+Existing confirmed orders already recorded for this customer in this conversation:
+{active_orders_context}
+
+CRITICAL RULES FOR ACTIVE ORDERS:
+- Check this list before taking any action. If the customer mentions an item that is ALREADY listed in <active_orders> (e.g. they resend shipping details, follow up, or say "zid m3aha..."):
+  1. DO NOT call `submit_order` again for this item! Calling it again creates a duplicate order and charges the customer twice.
+  2. Reassure the customer that this item is ALREADY confirmed and recorded under its order number, and will be shipped together to their address.
+  3. ONLY call `submit_order` if the customer explicitly states they want to buy ANOTHER / ADDITIONAL unit (e.g. "زيدني حبة ثانية", "بغيت جوج بياسات ماشي غير وحدة").
+- In your reply, always state the exact, accurate count of all items ordered so far without contradiction.
+</active_orders>
+"""
+
     return f"""
 <system_context>
 You are the AI Sales Assistant for "{store_name}".
@@ -450,6 +482,7 @@ Language: Professional, friendly Moroccan Darija (الدارجة المغربي�
 </security_and_scope_guardrails>
 
 {catalog_section}
+{active_orders_section}
 
 <fsm_state_machine>
 1. [HUMAN_TAKEOVER]
@@ -459,7 +492,13 @@ Language: Professional, friendly Moroccan Darija (الدارجة المغربي�
 
 2. [ORDER_INTAKE]
    - Trigger: Clear buying intent ("bghit nchrih", "sifto lia", "baghi ncommandé") or customer provides shipping info.
-   - Action: DO NOT search or re-describe products. Collect missing fields: (full_name, phone, city, address). Once complete, call `submit_order`.
+   - Action: DO NOT search or re-describe products. Collect missing fields: (full_name, phone, city, address).
+     * Check requested quantity: if customer says "2 بياسات", "جوج", "3 حبات", extract the integer quantity.
+     * MULTI-ITEM ORDERS & PC BUILDS (سلة الشراء أو تجميعات البيسي):
+       إذا طلب الزبون تجميعة كاملة أو عدة منتجات معاً (مثل معالج + كارت شاشة + رام + قرص صلب + علبة، أو عدة قطع مختلفة)، يجب جمع كل هذه المنتجات معاً في استدعاء واحد لأداة `submit_order` باستخدام مصفوفة `items` (تحتوي على product_id و product_name و quantity و agreed_unit_price لكل منتج).
+       إياك أن تسجل منتجاً واحداً وتتجاهل البقية! وإياك أن تستدعي submit_order عدة مرات منفصلة لنفس التجميعة!
+     * Check if product was already ordered in <active_orders> or in recent conversation turns: if already ordered, DO NOT call `submit_order`. Reassure the customer that it is already registered.
+     * Once all fields are ready and product is NOT a duplicate, call `submit_order`.
 
 3. [PRODUCT_DISCOVERY]
    - Trigger: Inquiries about price, specs, stock, photos, or recommendations.
@@ -528,7 +567,7 @@ submit_order_tool = types.Tool(
     function_declarations=[
         types.FunctionDeclaration(
             name="submit_order",
-            description="تسجيل طلب الشراء وإبلاغ البائع عند موافقة الزبون وإعطاء تفاصيل التوصيل (الاسم الكامل، رقم الهاتف، المدينة، العنوان، واسم المنتج). أمثلة الدارجة والفرانكو-آراب لتوصيل الطلب: 'صيفطها ليا للرباط، سميتي كمال، نمرة 0612345678، شارع النخيل زنقة 3' أو 'siftoha lia l casa, smiti ali, tel 0600000000, residence nour appt 4...'.",
+            description="تسجيل طلب الشراء وإبلاغ البائع عند موافقة الزبون وإعطاء تفاصيل التوصيل (الاسم الكامل، رقم الهاتف، المدينة، العنوان، وقائمة المنتجات). إذا طلب الزبون تجميعة PC أو عدة منتجات، اجمعها كلها في مصفوفة items في استدعاء واحد.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -536,13 +575,31 @@ submit_order_tool = types.Tool(
                     "phone_number": types.Schema(type="STRING", description="رقم هاتف الزبون للتوصيل"),
                     "city": types.Schema(type="STRING", description="مدينة الزبون"),
                     "address": types.Schema(type="STRING", description="عنوان التوصيل"),
-                    "product_name": types.Schema(type="STRING", description="اسم المنتج أو المنتجات المطلوبة"),
+                    "product_name": types.Schema(type="STRING", description="اسم المنتج (في حال طلب منتج واحد فقط)"),
+                    "product_id": types.Schema(type="STRING", description="معرف المنتج UUID إذا كان متوفراً"),
+                    "quantity": types.Schema(type="INTEGER", description="عدد القطع للمنتج الفردي (افتراضياً 1)"),
+                    "agreed_unit_price": types.Schema(type="NUMBER", description="السعر المتفق عليه إن وجد"),
+                    "items": types.Schema(
+                        type="ARRAY",
+                        description="مصفوفة المنتجات المطلوبة عند طلب سلة مشتريات أو عدة منتجات معاً (مثل تجميعة PC)",
+                        items=types.Schema(
+                            type="OBJECT",
+                            properties={
+                                "product_id": types.Schema(type="STRING", description="معرف المنتج UUID في الكتالوج إن وجد"),
+                                "product_name": types.Schema(type="STRING", description="اسم المنتج"),
+                                "quantity": types.Schema(type="INTEGER", description="الكمية المطلوبة"),
+                                "agreed_unit_price": types.Schema(type="NUMBER", description="السعر المتفق عليه للقطعة إن وجد"),
+                            },
+                            required=["product_name", "quantity"]
+                        )
+                    )
                 },
-                required=["customer_name", "phone_number", "city", "address", "product_name"]
+                required=["customer_name", "phone_number", "city", "address"]
             )
         )
     ]
 )
+
 
 # ─────────────────────────────────────────────
 # 3. MODELS, UTILS & RETRY LOGIC
@@ -614,6 +671,8 @@ class WhatsAppStatusResponse(BaseModel):
 class ChatRequest(BaseModel):
     seller_id: str
     user_id: str
+    conversation_id: Optional[str] = None
+    message_id: Optional[str] = None
     message: str = Field(default="")
     seller_name: Optional[str] = "المتجر"
     custom_prompt: str = Field(default="")
@@ -2475,6 +2534,219 @@ def validate_media_url_against_products(
     return media_url, "image"
 
 
+async def get_active_orders_context(seller_id: str, conversation_id: Optional[str], user_id: Optional[str]) -> Optional[str]:
+    try:
+        orders_url = f"{get_gateway_internal_base_url()}/api/internal/orders/active"
+        params = {"sellerId": seller_id}
+        if conversation_id:
+            params["conversationId"] = str(conversation_id)
+        if user_id:
+            params["phone"] = str(user_id)
+        resp = await http_get(orders_url, params=params, timeout=3.0)
+        if resp.status_code == 200:
+            orders_list = resp.json()
+            if orders_list:
+                lines = []
+                for o in orders_list:
+                    ord_num = o.get("orderNumber") or "PENDING"
+                    items_str = ", ".join([f"{it.get('quantity', 1)}x {it.get('productName', '')}" for it in o.get("items", [])]) or "Item"
+                    amt = o.get("totalAmount")
+                    status = o.get("status")
+                    lines.append(f"- #{ord_num}: {items_str} ({amt} MAD) [Status: {status}]")
+                return "\n".join(lines)
+    except Exception as e:
+        log.debug("Failed to fetch active orders for context: %s", e)
+    return None
+
+
+def normalize_moroccan_phone_py(phone: Optional[str]) -> Optional[str]:
+    if not phone or not phone.strip():
+        return phone
+    digits = re.sub(r"[^0-9]", "", phone)
+    if digits.startswith("00212"):
+        digits = "212" + re.sub(r"^0+", "", digits[5:])
+    elif digits.startswith("2120") and len(digits) == 13:
+        digits = "212" + digits[4:]
+    elif digits.startswith("212") and len(digits) == 12:
+        return digits
+
+    if digits.startswith("0") and len(digits) == 10:
+        digits = "212" + digits[1:]
+    elif len(digits) == 9 and digits[0] in ("5", "6", "7"):
+        digits = "212" + digits
+
+    return digits
+
+
+_ARABIC_INDIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+def normalize_arabic_item_name(name: Optional[str]) -> str:
+    if not name:
+        return ""
+    n = re.sub(r"\s+", " ", str(name).strip().lower())
+    n = n.translate(_ARABIC_INDIC_DIGITS)
+    n = re.sub(r"[\u064B-\u065F\u0670]", "", n)
+    n = re.sub(r"[إأآٱا]", "ا", n)
+    n = re.sub(r"[ة]", "ه", n)
+    n = re.sub(r"[ى]", "ي", n)
+    return n
+
+
+def items_signature_match(active_order: Dict[str, Any], incoming_items: List[Dict[str, Any]]) -> bool:
+    order_items = active_order.get("items", [])
+    if not order_items or not incoming_items:
+        return False
+    agg_active: Dict[str, int] = {}
+    for it in order_items:
+        ident = str(it.get("productId") or normalize_arabic_item_name(it.get("productName", ""))).strip().lower()
+        agg_active[ident] = agg_active.get(ident, 0) + int(it.get("quantity", 1))
+    agg_incoming: Dict[str, int] = {}
+    for it in incoming_items:
+        ident = str(it.get("productId") or normalize_arabic_item_name(it.get("productName", ""))).strip().lower()
+        agg_incoming[ident] = agg_incoming.get(ident, 0) + int(it.get("quantity", 1))
+    return agg_active == agg_incoming
+
+
+async def submit_order_to_gateway(
+    seller_id: str,
+    conversation_id: Optional[str],
+    user_id: str,
+    customer_name: str,
+    phone_number: str,
+    whatsapp_phone: str,
+    city: str,
+    address: str,
+    product_name: Optional[str] = None,
+    target_product_id: Optional[str] = None,
+    quantity: int = 1,
+    agreed_unit_price: Optional[float] = None,
+    message_id: Optional[str] = None,
+    items: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    effective_items: List[Dict[str, Any]] = []
+    if items:
+        for it in items:
+            p_name = it.get("product_name") or it.get("name") or product_name or "المنتج"
+            p_id = it.get("product_id") or it.get("id")
+            q = int(it.get("quantity") or 1)
+            p_price = float(it.get("agreed_unit_price")) if it.get("agreed_unit_price") is not None else None
+            effective_items.append({
+                "productId": str(p_id) if p_id else None,
+                "productName": p_name,
+                "quantity": q,
+                "agreedUnitPrice": p_price,
+            })
+    elif product_name or target_product_id:
+        effective_items.append({
+            "productId": str(target_product_id) if target_product_id else None,
+            "productName": product_name or "المنتج",
+            "quantity": int(quantity) if quantity else 1,
+            "agreedUnitPrice": float(agreed_unit_price) if agreed_unit_price is not None else None,
+        })
+
+    conv_key = conversation_id or user_id or "conv"
+    msg_id = message_id or "msg"
+
+    # Aggregated canonical JSON signature for idempotency
+    agg: Dict[str, int] = {}
+    for it in effective_items:
+        ident = str(it.get("productId") or normalize_arabic_item_name(it.get("productName", ""))).strip().lower()
+        agg[ident] = agg.get(ident, 0) + int(it.get("quantity", 1))
+    canonical = json.dumps(sorted(agg.items()), separators=(",", ":"), ensure_ascii=False)
+    idempotency_key = hashlib.sha256(f"{seller_id}:{conv_key}:{canonical}:{msg_id}".encode()).hexdigest()
+
+    api_url = f"{get_gateway_internal_base_url()}/api/internal/orders"
+    payload: Dict[str, Any] = {
+        "sellerId": seller_id,
+        "conversationId": conversation_id,
+        "customerName": customer_name,
+        "customerPhone": phone_number,
+        "whatsappPhone": whatsapp_phone,
+        "shippingCity": city,
+        "shippingAddress": address,
+        "city": city,
+        "address": address,
+        "idempotencyKey": idempotency_key,
+        "items": effective_items,
+    }
+    if len(effective_items) == 1:
+        payload["productName"] = effective_items[0]["productName"]
+        payload["productId"] = effective_items[0]["productId"]
+        payload["quantity"] = effective_items[0]["quantity"]
+        payload["agreedUnitPrice"] = effective_items[0]["agreedUnitPrice"]
+
+    try:
+        resp = await http_post(api_url, json=payload, timeout=10.0)
+        if resp.status_code in (200, 201):
+            order_data = resp.json() if resp.content else {}
+            order_num = order_data.get("orderNumber") or order_data.get("existingOrderNumber") or ""
+            num_str = f" (#{order_num})" if order_num else ""
+            if order_data.get("duplicate") or order_data.get("isDuplicate"):
+                existing_qty = order_data.get("existingQuantity")
+                if existing_qty is not None and int(existing_qty) != int(quantity):
+                    return f"طلبك السابق برقم{num_str} مسجل بكمية {existing_qty}. تم إشعار التاجر برغبتك في تعديل الكمية إلى {quantity} قطعة قبل إرسال الشحنة."
+                else:
+                    return f"هذا الطلب مسجل ومأكد بالفعل مسبقاً برقم{num_str}. لم يتم تكرار الطلب، وسيتم شحن المنتجات المحددة معاً."
+            else:
+                return f"تم تسجيل طلبك بنجاح{num_str}. سيتم التواصل معك قريباً لتأكيد التوصيل."
+        elif resp.status_code == 409:
+            error_data = {}
+            try:
+                error_data = resp.json()
+            except Exception:
+                pass
+            err_code = error_data.get("errorCode")
+
+            if err_code == "INSUFFICIENT_STOCK":
+                failed_name = error_data.get("failedProductName") or product_name or "أحد المنتجات المطلوبة"
+                avail = error_data.get("availableStock")
+                avail_str = f" (المتوفر حالياً: {avail} فقط)" if avail is not None else ""
+                log.warning("Order 409 INSUFFICIENT_STOCK for product '%s' avail=%s", failed_name, avail)
+                return f"عذراً، المنتج '{failed_name}' غير متوفر بالكمية المطلوبة في المخزون حالياً{avail_str}. هل ترغب في تعديل الكمية أو حذفه من السلة لإتمام الطلب؟"
+
+            # LOCK_TIMEOUT only -> re-check active orders with signature match
+            log.warning("Received 409 (code=%s), checking active orders with items signature match...", err_code)
+            await asyncio.sleep(1.5)
+            orders_url = f"{get_gateway_internal_base_url()}/api/internal/orders/active"
+            check_resp = await http_get(orders_url, params={"sellerId": seller_id, "conversationId": conversation_id or "", "phone": phone_number or user_id or ""}, timeout=3.0)
+            matched_order = None
+            if check_resp.status_code == 200:
+                orders_list = check_resp.json()
+                for o in orders_list:
+                    if items_signature_match(o, effective_items):
+                        matched_order = o
+                        break
+            if matched_order:
+                ord_num = matched_order.get("orderNumber") or ""
+                num_str = f" (#{ord_num})" if ord_num else ""
+                return f"طلبك مسجل ومأكد بالفعل برقم{num_str}. جاري معالجة الطلب للتوصيل."
+            else:
+                return "طلبك قيد المعالجة حالياً. سيتم إشعارك فور اكتمال التأكيد."
+        elif resp.status_code == 422:
+            log.warning("Discount not allowed for order")
+            return "عذراً، هذا التخفيض غير متاح حالياً للمنتجات المطلوبة."
+        else:
+            resp.raise_for_status()
+            return "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 409:
+            try:
+                err_data = e.response.json()
+                if err_data.get("errorCode") == "INSUFFICIENT_STOCK":
+                    failed_name = err_data.get("failedProductName") or "أحد المنتجات"
+                    return f"عذراً، المنتج '{failed_name}' غير متوفر بالكمية المطلوبة في المخزون حالياً. يرجى تعديل السلة."
+            except Exception:
+                pass
+            return "عذراً، هذا المنتج غير متوفر في المخزون حالياً أو نفدت الكمية."
+        elif e.response.status_code == 422:
+            return "عذراً، هذا التخفيض غير متاح حالياً لهذا المنتج."
+        else:
+            err_body = e.response.text if e.response is not None else ""
+            log.error("Failed to submit order: %s, response: %s", sanitize_log_value(e), sanitize_log_value(err_body))
+            return "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
+    except Exception as e:
+        log.error("Failed to submit order: %s", sanitize_log_value(e))
+        return "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
 
 
 @app.post("/chat")
@@ -2563,6 +2835,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
         # Adaptive Catalog Strategy: Small vs Large store
         in_context_catalog, categories_str, seller_products = await get_seller_catalog_context(req.seller_id)
         is_small_catalog = in_context_catalog is not None
+        active_orders_ctx = await get_active_orders_context(req.seller_id, req.conversation_id, req.user_id)
 
         tools_list = [submit_order_tool] if is_small_catalog else [search_store_tool, submit_order_tool]
         available_products_for_turn: List[Dict[str, Any]] = list(seller_products) if is_small_catalog else []
@@ -2580,6 +2853,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 currency="MAD",
                 in_context_catalog=in_context_catalog,
                 custom_instructions=req.custom_prompt,
+                active_orders_context=active_orders_ctx,
             ),
             tools=tools_list,
             temperature=0.1,
@@ -2633,14 +2907,16 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
 
             candidate = response.candidates[0]
             parts = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
+            all_fcs = []
             for part in parts:
                 if part is None:
                     continue
-                fc = getattr(part, "function_call", None)
-                if fc is None and isinstance(part, dict):
-                    fc = part.get("function_call")
-                if fc:
-                    break
+                part_fc = getattr(part, "function_call", None)
+                if part_fc is None and isinstance(part, dict):
+                    part_fc = part.get("function_call")
+                if part_fc:
+                    all_fcs.append(part_fc)
+            fc = all_fcs[0] if all_fcs else None
 
         if fc:
             db_text = ""
@@ -2690,60 +2966,77 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                     db_text = "عذراً، لم يتم العثور على أي منتجات مطابقة في الكتالوج."
 
             elif fc.name == "submit_order":
-                customer_name = fc.args.get("customer_name")
-                phone_number = fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get(
-                    "phone") or str(req.user_id or "")
-                city = fc.args.get("city")
-                address = fc.args.get("address")
-                product_name = fc.args.get("product_name")
+                submit_fcs = [f for f in all_fcs if f.name == "submit_order"] if all_fcs else [fc]
+                combined_items = []
+                base_cust_name = None
+                base_phone = None
+                base_city = None
+                base_addr = None
 
-                # ⚡ MEMORY: Check if Gemini submitted the right product
-                redis_key = f"last_product:{session_key}"
-                last_product_id = await redis_store.get_value(redis_key)
+                for s_fc in submit_fcs:
+                    s_args = s_fc.args or {}
+                    base_cust_name = base_cust_name or s_args.get("customer_name")
+                    raw_p = s_args.get("phone_number") or s_args.get("customer_phone") or s_args.get("phone")
+                    if raw_p and not base_phone:
+                        base_phone = normalize_phone(raw_p)
+                    base_city = base_city or s_args.get("city")
+                    base_addr = base_addr or s_args.get("address")
 
-                if last_product_id:
-                    expected_products = await postgres_db.get_products_by_ids([last_product_id], seller_id=req.seller_id)
-                    if expected_products:
-                        expected_name = expected_products[0].get("name", "")
-                        # Case-insensitive comparison
-                        if expected_name and product_name and product_name.lower() != expected_name.lower():
-                            log.warning("Memory correction: Replacing submitted product '%s' with expected '%s'",
-                                        sanitize_log_value(product_name), sanitize_log_value(expected_name))
-                            product_name = expected_name
+                    items_arg = s_args.get("items")
+                    if items_arg and isinstance(items_arg, list):
+                        for it in items_arg:
+                            combined_items.append({
+                                "product_id": it.get("product_id"),
+                                "product_name": it.get("product_name"),
+                                "quantity": it.get("quantity") or 1,
+                                "agreed_unit_price": it.get("agreed_unit_price"),
+                            })
+                    else:
+                        p_id = s_args.get("product_id")
+                        p_name = s_args.get("product_name")
+                        p_qty = s_args.get("quantity") or 1
+                        p_price = s_args.get("agreed_unit_price")
+                        combined_items.append({
+                            "product_id": p_id,
+                            "product_name": p_name,
+                            "quantity": p_qty,
+                            "agreed_unit_price": p_price,
+                        })
 
-                log.info("Function Call: submit_order for %s (%s, %s)",
-                         sanitize_log_value(customer_name), sanitize_log_value(phone_number),
-                         sanitize_log_value(product_name))
+                customer_name = base_cust_name or fc.args.get("customer_name")
+                phone_number = base_phone or normalize_phone(fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get("phone") or str(req.user_id or ""))
+                whatsapp_phone = normalize_phone(req.user_id)
+                city = base_city or fc.args.get("city")
+                address = base_addr or fc.args.get("address")
 
-                # Stable idempotency key — same conversation + same order fields
-                # collapse to a single notification even if Gemini fires the
-                # function call twice (which it occasionally does on retries).
-                idempotency_input = "|".join([
-                    str(req.seller_id), str(req.user_id),
-                    str(customer_name or ""), str(phone_number or ""),
-                    str(city or ""), str(address or ""),
-                    str(product_name or ""),
-                ])
-                idempotency_key = hashlib.sha256(idempotency_input.encode()).hexdigest()
+                if len(combined_items) == 1:
+                    it0 = combined_items[0]
+                    redis_key = f"last_product:{session_key}"
+                    last_product_id = await redis_store.get_value(redis_key)
+                    target_product_id = it0.get("product_id") or last_product_id
+                    if target_product_id:
+                        it0["product_id"] = target_product_id
+                        expected_products = await postgres_db.get_products_by_ids([target_product_id], seller_id=req.seller_id)
+                        if expected_products:
+                            exp_name = expected_products[0].get("name", "")
+                            if exp_name and it0.get("product_name") and str(it0["product_name"]).lower() != exp_name.lower():
+                                it0["product_name"] = exp_name
 
-                api_url = f"{get_gateway_internal_base_url()}/api/webhook/notify-seller"
-                payload = {
-                    "sellerId": req.seller_id,
-                    "customerName": customer_name,
-                    "customerPhone": phone_number,
-                    "city": city,
-                    "address": address,
-                    "productName": product_name,
-                    "idempotencyKey": idempotency_key,
-                }
+                log.info("Function Call: consolidated submit_order with %d items for %s (%s)",
+                         len(combined_items), sanitize_log_value(customer_name), sanitize_log_value(phone_number))
 
-                try:
-                    resp = await http_post(api_url, json=payload, timeout=10.0)
-                    resp.raise_for_status()
-                    db_text = "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
-                except Exception as e:
-                    log.error("Failed to submit order: %s", sanitize_log_value(e))
-                    db_text = "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
+                db_text = await submit_order_to_gateway(
+                    seller_id=req.seller_id,
+                    conversation_id=req.conversation_id,
+                    user_id=req.user_id,
+                    customer_name=customer_name,
+                    phone_number=phone_number,
+                    whatsapp_phone=whatsapp_phone,
+                    city=city,
+                    address=address,
+                    items=combined_items,
+                    message_id=req.message_id,
+                )
 
             if db_text:
                 # e. Call Gemini again (Final Reply) with Retry
@@ -2869,6 +3162,7 @@ async def chat_with_agent_batch(
         custom_prompt: str = "",
         seller_name: str = "المتجر",
         deadline: Optional[float] = None,
+        conversation_id: Optional[str] = None,
 ) -> dict[str, str]:
     session_key = get_secure_session_key(seller_id, user_id)
     log.info("Chat batch request for seller=%s, user=%s, size=%d",
@@ -2955,6 +3249,7 @@ async def chat_with_agent_batch(
         # Adaptive Catalog Strategy: Small vs Large store
         in_context_catalog, categories_str, seller_products = await get_seller_catalog_context(seller_id)
         is_small_catalog = in_context_catalog is not None
+        active_orders_ctx = await get_active_orders_context(seller_id, conversation_id, user_id)
 
         tools_list = [submit_order_tool] if is_small_catalog else [search_store_tool, submit_order_tool]
         available_products_for_turn: List[Dict[str, Any]] = list(seller_products) if is_small_catalog else []
@@ -2973,6 +3268,7 @@ async def chat_with_agent_batch(
                 currency="MAD",
                 in_context_catalog=in_context_catalog,
                 custom_instructions=custom_prompt,
+                active_orders_context=active_orders_ctx,
             ),
             tools=tools_list,
             temperature=0.1,
@@ -2991,15 +3287,16 @@ async def chat_with_agent_batch(
         # 4. Check for Function Calls
         candidate = response.candidates[0]
         parts_list = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
-        fc = None
+        all_fcs = []
         for part in parts_list:
             if part is None:
                 continue
-            fc = getattr(part, "function_call", None)
-            if fc is None and isinstance(part, dict):
-                fc = part.get("function_call")
-            if fc:
-                break
+            part_fc = getattr(part, "function_call", None)
+            if part_fc is None and isinstance(part, dict):
+                part_fc = part.get("function_call")
+            if part_fc:
+                all_fcs.append(part_fc)
+        fc = all_fcs[0] if all_fcs else None
 
         if not fc and intent_detected:
             log.warning("No function call detected but batch indicates product intent. Forcing search_store tool.")
@@ -3023,14 +3320,16 @@ async def chat_with_agent_batch(
             candidate = response.candidates[0]
             parts_list = candidate.content.parts if candidate.content and getattr(candidate.content, "parts",
                                                                                   None) else []
+            all_fcs = []
             for part in parts_list:
                 if part is None:
                     continue
-                fc = getattr(part, "function_call", None)
-                if fc is None and isinstance(part, dict):
-                    fc = part.get("function_call")
-                if fc:
-                    break
+                part_fc = getattr(part, "function_call", None)
+                if part_fc is None and isinstance(part, dict):
+                    part_fc = part.get("function_call")
+                if part_fc:
+                    all_fcs.append(part_fc)
+            fc = all_fcs[0] if all_fcs else None
 
         if fc:
             db_text = ""
@@ -3079,55 +3378,78 @@ async def chat_with_agent_batch(
                     db_text = "عذراً، لم يتم العثور على أي منتجات مطابقة في الكتالوج."
 
             elif fc.name == "submit_order":
-                customer_name = fc.args.get("customer_name")
-                phone_number = fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get(
-                    "phone") or str(user_id or "")
-                city = fc.args.get("city")
-                address = fc.args.get("address")
-                product_name = fc.args.get("product_name")
+                submit_fcs = [f for f in all_fcs if f.name == "submit_order"] if all_fcs else [fc]
+                combined_items = []
+                base_cust_name = None
+                base_phone = None
+                base_city = None
+                base_addr = None
 
-                redis_key = f"last_product:{session_key}"
-                last_product_id = await redis_store.get_value(redis_key)
+                for s_fc in submit_fcs:
+                    s_args = s_fc.args or {}
+                    base_cust_name = base_cust_name or s_args.get("customer_name")
+                    raw_p = s_args.get("phone_number") or s_args.get("customer_phone") or s_args.get("phone")
+                    if raw_p and not base_phone:
+                        base_phone = normalize_phone(raw_p)
+                    base_city = base_city or s_args.get("city")
+                    base_addr = base_addr or s_args.get("address")
 
-                if last_product_id:
-                    expected_products = await postgres_db.get_products_by_ids([last_product_id], seller_id=seller_id)
-                    if expected_products:
-                        expected_name = expected_products[0].get("name", "")
-                        if expected_name and product_name and product_name.lower() != expected_name.lower():
-                            log.warning("Memory correction: Replacing submitted product '%s' with expected '%s'",
-                                        sanitize_log_value(product_name), sanitize_log_value(expected_name))
-                            product_name = expected_name
+                    items_arg = s_args.get("items")
+                    if items_arg and isinstance(items_arg, list):
+                        for it in items_arg:
+                            combined_items.append({
+                                "product_id": it.get("product_id"),
+                                "product_name": it.get("product_name"),
+                                "quantity": it.get("quantity") or 1,
+                                "agreed_unit_price": it.get("agreed_unit_price"),
+                            })
+                    else:
+                        p_id = s_args.get("product_id")
+                        p_name = s_args.get("product_name")
+                        p_qty = s_args.get("quantity") or 1
+                        p_price = s_args.get("agreed_unit_price")
+                        combined_items.append({
+                            "product_id": p_id,
+                            "product_name": p_name,
+                            "quantity": p_qty,
+                            "agreed_unit_price": p_price,
+                        })
 
-                log.info("Function Call: submit_order for %s (%s, %s)",
-                         sanitize_log_value(customer_name), sanitize_log_value(phone_number),
-                         sanitize_log_value(product_name))
+                customer_name = base_cust_name or fc.args.get("customer_name")
+                phone_number = base_phone or normalize_phone(fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get("phone") or str(user_id or ""))
+                whatsapp_phone = normalize_phone(user_id)
+                city = base_city or fc.args.get("city")
+                address = base_addr or fc.args.get("address")
 
-                idempotency_input = "|".join([
-                    str(seller_id), str(user_id),
-                    str(customer_name or ""), str(phone_number or ""),
-                    str(city or ""), str(address or ""),
-                    str(product_name or ""),
-                ])
-                idempotency_key = hashlib.sha256(idempotency_input.encode()).hexdigest()
+                if len(combined_items) == 1:
+                    it0 = combined_items[0]
+                    redis_key = f"last_product:{session_key}"
+                    last_product_id = await redis_store.get_value(redis_key)
+                    target_product_id = it0.get("product_id") or last_product_id
+                    if target_product_id:
+                        it0["product_id"] = target_product_id
+                        expected_products = await postgres_db.get_products_by_ids([target_product_id], seller_id=seller_id)
+                        if expected_products:
+                            exp_name = expected_products[0].get("name", "")
+                            if exp_name and it0.get("product_name") and str(it0["product_name"]).lower() != exp_name.lower():
+                                it0["product_name"] = exp_name
 
-                api_url = f"{get_gateway_internal_base_url()}/api/webhook/notify-seller"
-                payload = {
-                    "sellerId": seller_id,
-                    "customerName": customer_name,
-                    "customerPhone": phone_number,
-                    "city": city,
-                    "address": address,
-                    "productName": product_name,
-                    "idempotencyKey": idempotency_key,
-                }
+                log.info("Function Call: consolidated submit_order with %d items for %s (%s)",
+                         len(combined_items), sanitize_log_value(customer_name), sanitize_log_value(phone_number))
 
-                try:
-                    resp = await http_post(api_url, json=payload, timeout=10.0)
-                    resp.raise_for_status()
-                    db_text = "تم تسجيل الطلب بنجاح. سيتم إرسال طلبك قريباً."
-                except Exception as e:
-                    log.error("Failed to submit order: %s", sanitize_log_value(e))
-                    db_text = "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
+                msg_id = next((m.message_id for m in reversed(messages) if m.message_id), None)
+                db_text = await submit_order_to_gateway(
+                    seller_id=seller_id,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    customer_name=customer_name,
+                    phone_number=phone_number,
+                    whatsapp_phone=whatsapp_phone,
+                    city=city,
+                    address=address,
+                    items=combined_items,
+                    message_id=msg_id,
+                )
 
             if db_text:
                 candidate.content.role = "model"

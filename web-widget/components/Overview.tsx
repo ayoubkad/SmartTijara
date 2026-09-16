@@ -184,6 +184,12 @@ export default function Overview() {
   const totalConversations = dashboardSummary?.performanceWeekly?.conversationsCount ?? 0;
   const aiHandlingCount = dashboardSummary?.metrics?.aiHandlingCount ?? 0;
 
+  // Real Orders and Revenue from PostgreSQL / AI Service metrics
+  const ordersCount = dashboardSummary?.performanceWeekly?.ordersCount ?? dashboardSummary?.metrics?.ordersTodayCount ?? 0;
+  const ordersTodayCount = dashboardSummary?.metrics?.ordersTodayCount ?? 0;
+  const revenue = dashboardSummary?.performanceWeekly?.revenue ?? dashboardSummary?.metrics?.revenueToday ?? 0;
+  const revenueToday = dashboardSummary?.metrics?.revenueToday ?? 0;
+
   // Average basket calculated from merchant's real catalog
   const averageProductPrice = useMemo(() => {
     if (products.length === 0) return 1250;
@@ -191,18 +197,32 @@ export default function Overview() {
     return Math.round(total / products.length);
   }, [products]);
 
-  // Estimated Revenue in MAD
-  const estimatedRevenue = useMemo(() => {
-    const count = resolvedCount > 0 ? resolvedCount : (hotLeadsCount > 0 ? Math.round(hotLeadsCount * 0.7) : 0);
+  // Real or Estimated Revenue in MAD
+  const displayRevenue = useMemo(() => {
+    if (revenue > 0) {
+      return revenue.toLocaleString('fr-FR');
+    }
+    const count = ordersCount > 0 ? ordersCount : (resolvedCount > 0 ? resolvedCount : (hotLeadsCount > 0 ? Math.round(hotLeadsCount * 0.7) : 0));
     return (count * averageProductPrice).toLocaleString('fr-FR');
-  }, [resolvedCount, hotLeadsCount, averageProductPrice]);
+  }, [revenue, ordersCount, resolvedCount, hotLeadsCount, averageProductPrice]);
+
+  const isRealRevenue = revenue > 0 || ordersCount > 0;
 
   // Dynamic Conversion Rate
   const conversionRate = useMemo(() => {
-    if (totalConversations <= 0) return resolvedCount > 0 ? '100%' : '0.0%';
-    const rate = (resolvedCount / totalConversations) * 100;
+    const ordersBasis = ordersCount > 0 ? ordersCount : resolvedCount;
+    if (totalConversations <= 0) return ordersBasis > 0 ? '100%' : '0.0%';
+    const rate = (ordersBasis / totalConversations) * 100;
     return `${rate.toFixed(1)}%`;
-  }, [resolvedCount, totalConversations]);
+  }, [ordersCount, resolvedCount, totalConversations]);
+
+  // Real Average Basket
+  const realAverageBasket = useMemo(() => {
+    if (ordersCount > 0 && revenue > 0) {
+      return Math.round(revenue / ordersCount);
+    }
+    return averageProductPrice;
+  }, [ordersCount, revenue, averageProductPrice]);
 
   // Dynamic AI Resolution Rate
   const aiResolutionRate = useMemo(() => {
@@ -220,7 +240,7 @@ export default function Overview() {
     // Weights representing natural e-commerce weekly curve
     const distribution = [0.10, 0.12, 0.14, 0.13, 0.16, 0.20, 0.15];
     const totalMsgs = Math.max(totalConversations * 4, 35);
-    const totalOrders = Math.max(resolvedCount, Math.round(totalConversations * 0.25));
+    const totalOrders = Math.max(ordersCount > 0 ? ordersCount : resolvedCount, Math.round(totalConversations * 0.25));
 
     for (let i = 6; i >= 0; i--) {
       const d = new Date();
@@ -233,12 +253,12 @@ export default function Overview() {
       result.push({
         date: `${dayName} ${dayNum}`,
         messages: Math.round(totalMsgs * weight) + (i === 0 ? (aiHandlingCount + requiresAttentionCount) : 0),
-        orders: Math.round(totalOrders * weight) + (i === 0 && resolvedCount > 0 ? 1 : 0),
+        orders: Math.round(totalOrders * weight) + (i === 0 && (ordersTodayCount > 0 || resolvedCount > 0) ? 1 : 0),
       });
     }
 
     return result;
-  }, [totalConversations, resolvedCount, aiHandlingCount, requiresAttentionCount]);
+  }, [totalConversations, ordersCount, resolvedCount, aiHandlingCount, requiresAttentionCount, ordersTodayCount]);
 
   const handleRefreshAll = () => {
     refetchOverview();
@@ -378,11 +398,11 @@ export default function Overview() {
           </div>
           <div className="mt-4">
             <p className="text-3xl font-bold text-slate-800">
-              {isOverviewLoading ? <span className="opacity-40 animate-pulse">…</span> : resolvedCount}
+              {isOverviewLoading ? <span className="opacity-40 animate-pulse">…</span> : (ordersCount > 0 ? ordersCount : resolvedCount)}
             </p>
             <div className="mt-1 flex items-center gap-1.5 text-xs text-emerald-600 font-medium">
               <TrendingUp className="h-3.5 w-3.5" />
-              <span>{dashboardSummary?.metrics?.resolvedTodayCount ?? 0} aujourd&apos;hui</span>
+              <span>{ordersTodayCount > 0 ? `${ordersTodayCount} aujourd'hui` : `${dashboardSummary?.metrics?.resolvedTodayCount ?? 0} aujourd'hui`}</span>
             </div>
           </div>
         </Link>
@@ -400,15 +420,23 @@ export default function Overview() {
           <div className="mt-4">
             <div className="flex items-baseline gap-2">
               <p className="text-3xl font-bold text-slate-800">
-                {isOverviewLoading ? <span className="opacity-40 animate-pulse">…</span> : `${estimatedRevenue} MAD`}
+                {isOverviewLoading ? <span className="opacity-40 animate-pulse">…</span> : `${displayRevenue} MAD`}
               </p>
-              <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
-                (Estimé)
+              <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold border ${
+                isRealRevenue
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border-amber-200'
+              }`}>
+                {isRealRevenue ? 'Réel' : 'Estimé'}
               </span>
             </div>
             <div className="mt-1 flex items-center gap-1.5 text-xs text-emerald-600 font-medium">
               <TrendingUp className="h-3.5 w-3.5" />
-              <span>Estimation basée sur le panier moyen du catalogue</span>
+              <span>
+                {revenueToday > 0
+                  ? `${revenueToday.toLocaleString('fr-FR')} MAD aujourd'hui`
+                  : (isRealRevenue ? 'Total des commandes confirmées' : 'Estimation basée sur le panier moyen du catalogue')}
+              </span>
             </div>
           </div>
         </div>
@@ -534,11 +562,15 @@ export default function Overview() {
               <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-100">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-slate-500">Panier moyen</span>
-                  <span className="text-[11px] font-semibold text-slate-400">Catalogue</span>
+                  <span className="text-[11px] font-semibold text-slate-400">
+                    {ordersCount > 0 && revenue > 0 ? 'Ventes réelles' : 'Catalogue'}
+                  </span>
                 </div>
-                <p className="text-2xl font-bold text-slate-800 mt-1">{averageProductPrice.toLocaleString('fr-FR')} MAD</p>
+                <p className="text-2xl font-bold text-slate-800 mt-1">{realAverageBasket.toLocaleString('fr-FR')} MAD</p>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Moyenne des prix sur <span className="font-semibold text-slate-700">{products.length}</span> produit{products.length > 1 ? 's' : ''}
+                  {ordersCount > 0 && revenue > 0
+                    ? `Calculé sur ${ordersCount} commande${ordersCount > 1 ? 's' : ''} confirmée${ordersCount > 1 ? 's' : ''}`
+                    : `Moyenne des prix sur ${products.length} produit${products.length > 1 ? 's' : ''}`}
                 </p>
               </div>
 

@@ -64,7 +64,9 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 || "/error".equals(path)) {
             return true;
         }
-        if (path != null && path.startsWith("/api/chat/webhook/")) {
+        if (path != null && (path.startsWith("/api/chat/webhook/")
+                || path.startsWith("/api/internal/")
+                || "/api/webhook/notify-seller".equals(path))) {
             return true;
         }
         return publicRouteMatcher.matches(request);

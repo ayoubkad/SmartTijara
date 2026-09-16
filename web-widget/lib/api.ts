@@ -470,4 +470,81 @@ export async function deleteCustomer(customerId: string): Promise<void> {
   await api.delete(`/api/customers/${customerId}`);
 }
 
+// ─── Orders ─────────────────────────────────────────────────────────────────
+
+export interface OrderItemDTO {
+  id: string;
+  productId?: string;
+  productName: string;
+  quantity: number;
+  catalogUnitPrice: number;
+  agreedUnitPrice: number;
+  discountAmount: number;
+  lineTotal: number;
+}
+
+export interface OrderDTO {
+  id: string;
+  orderNumber: number | string;
+  sellerId: string;
+  conversationId?: string;
+  customerPhone: string;
+  customerName?: string;
+  shippingAddress?: string;
+  shippingCity?: string;
+  status: 'CONFIRMED' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
+  subtotalAmount: number;
+  discountAmount: number;
+  totalAmount: number;
+  currency: string;
+  confirmedAt?: string;
+  deliveredAt?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  createdAt: string;
+  updatedAt: string;
+  items: OrderItemDTO[];
+}
+
+export interface GetCustomerOrdersParams {
+  conversationId?: string;
+  phone?: string;
+}
+
+export async function getCustomerOrders(
+  paramsOrPhone: string | GetCustomerOrdersParams
+): Promise<OrderDTO[]> {
+  if (typeof paramsOrPhone === 'string') {
+    const response = await api.get<OrderDTO[]>(`/api/orders/customer/${encodeURIComponent(paramsOrPhone)}`);
+    return response.data;
+  }
+  const { conversationId, phone } = paramsOrPhone;
+  const params: Record<string, string> = {};
+  if (conversationId) params.conversationId = conversationId;
+  if (phone) params.phone = phone;
+
+  const response = await api.get<OrderDTO[]>('/api/orders/customer', { params });
+  return response.data;
+}
+
+export async function listOrders(page = 0, size = 20): Promise<PageResponse<OrderDTO>> {
+  const response = await api.get<PageResponse<OrderDTO>>('/api/orders', {
+    params: { page, size },
+  });
+  return response.data;
+}
+
+export async function updateOrderStatus(
+  orderId: string,
+  status: OrderDTO['status'],
+  cancellationReason?: string
+): Promise<OrderDTO> {
+  const response = await api.patch<OrderDTO>(`/api/orders/${orderId}/status`, {
+    status,
+    cancellationReason,
+  });
+  return response.data;
+}
+
 export default api;
+

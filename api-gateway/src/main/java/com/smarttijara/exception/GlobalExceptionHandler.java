@@ -77,6 +77,16 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(EmailAlreadyExistsResponse.duplicateEmail());
     }
 
+    @ExceptionHandler(com.smarttijara.order.OrderServiceException.class)
+    public ResponseEntity<com.smarttijara.order.OrderDTOs.OrderErrorResponse> handleOrderServiceException(com.smarttijara.order.OrderServiceException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(new com.smarttijara.order.OrderDTOs.OrderErrorResponse(
+                exception.getErrorCode(),
+                exception.getMessage(),
+                exception.getFailedProductName(),
+                exception.getAvailableStock()
+        ));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<?> handleException(Exception exception, HttpServletRequest request) {
         String uri = request.getRequestURI();

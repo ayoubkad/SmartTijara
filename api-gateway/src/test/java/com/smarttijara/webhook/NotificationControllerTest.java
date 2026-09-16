@@ -78,10 +78,11 @@ class NotificationControllerTest {
 
         String message = messageCaptor.getValue();
         assertThat(message).contains("Mohamed Alami");
-        assertThat(message).contains("📞 *الهاتف:* 0612345678");
+        assertThat(message).contains("📞 *الهاتف:* \u200E0612345678\u200E");
         assertThat(message).contains("📍 *المدينة:* Casablanca");
         assertThat(message).contains("🏠 *العنوان:* Maarif Rue 10");
         assertThat(message).contains("📦 *المنتج:* Sneakers Air Max");
+        assertThat(message).contains("🔢 *الكمية:* 1");
     }
 
     @Test

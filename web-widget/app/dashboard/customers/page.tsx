@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useReducer } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Virtuoso } from 'react-virtuoso';
 import {
   AlertCircle,
@@ -39,6 +40,7 @@ import { sortConversations } from './utils/sortConversations';
 import { useConversationStream } from './hooks/useConversationStream';
 import { ConversationRow } from './components/ConversationRow';
 import { ChatHeader } from './components/ChatHeader';
+import { CustomerStatsStrip } from './components/CustomerStatsStrip';
 import { ChatBubble } from './components/ChatBubble';
 import { LoadingState } from './components/LoadingState';
 import { EmptyState } from './components/EmptyState';
@@ -240,6 +242,7 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
 }
 
 export default function CustomersPage() {
+  const queryClient = useQueryClient();
 
   const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('ALL');
   const activeStatusRef = useRef(activeStatus);
@@ -456,7 +459,8 @@ export default function CustomersPage() {
         return { ...prev, summary: incomingSummary };
       });
       void loadCounts();
-    }, [loadCounts]),
+      void queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
+    }, [loadCounts, queryClient]),
 
     onMessage: useCallback((conversationId: string, message: ChatMessage) => {
       const convKey = conversationIdKey(conversationId);
@@ -471,7 +475,8 @@ export default function CustomersPage() {
         dispatchMessages({ type: 'UPSERT', message, conversationId });
         return prev;
       });
-    }, [])
+      void queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
+    }, [queryClient])
   });
 
   const loadNextPage = useCallback(() => {
@@ -877,6 +882,11 @@ export default function CustomersPage() {
                         setActiveCustomerContext(selectedConversation);
                         setIsDeleteConfirmOpen(true);
                       }}
+                  />
+
+                  <CustomerStatsStrip
+                    customerPhone={selectedConversation.customerPhone}
+                    conversationId={selectedConversation.id}
                   />
 
                   <div

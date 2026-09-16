@@ -119,6 +119,8 @@ smarttijara:
       - GET:/api/internal/seller/*/prompt
       - PUT:/api/internal/conversations/upsert
       - POST:/api/internal/conversations/escalate
+      - POST:/api/internal/orders
+      - GET:/api/internal/orders/active
       - POST:/api/auth/register
       - POST:/api/auth/login
     tenant-header-name: X-Tenant-ID

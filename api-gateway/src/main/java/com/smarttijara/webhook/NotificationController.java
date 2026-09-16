@@ -3,6 +3,7 @@ package com.smarttijara.webhook;
 import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.common.PhoneNormalizer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -26,25 +27,69 @@ import org.springframework.web.bind.annotation.RestController;
 @Slf4j
 @RestController
 @RequestMapping("/api/webhook")
-@RequiredArgsConstructor
 public class NotificationController {
 
-    /**
-     * 24h is plenty for retry-collision protection. Long enough to absorb
-     * Gemini-driven duplicate function-calls during a single conversation,
-     * short enough that legitimate distinct orders for the same product reuse
-     * the slot the next day.
-     */
     private static final Duration IDEMPOTENCY_TTL = Duration.ofHours(24);
     private static final String IDEMPOTENCY_KEY_PREFIX = "smarttijara:notify:idempotency:";
 
     private final SellerRepository sellerRepository;
     private final EvolutionApiService evolutionApiService;
     private final StringRedisTemplate redisTemplate;
+    private com.smarttijara.order.OrderService orderService;
+
+    public NotificationController(SellerRepository sellerRepository,
+                                  EvolutionApiService evolutionApiService,
+                                  StringRedisTemplate redisTemplate) {
+        this.sellerRepository = sellerRepository;
+        this.evolutionApiService = evolutionApiService;
+        this.redisTemplate = redisTemplate;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NotificationController(SellerRepository sellerRepository,
+                                  EvolutionApiService evolutionApiService,
+                                  StringRedisTemplate redisTemplate,
+                                  @org.springframework.lang.Nullable com.smarttijara.order.OrderService orderService) {
+        this.sellerRepository = sellerRepository;
+        this.evolutionApiService = evolutionApiService;
+        this.redisTemplate = redisTemplate;
+        this.orderService = orderService;
+    }
 
     @PostMapping("/notify-seller")
     public ResponseEntity<Void> notifySeller(@Valid @RequestBody NotifySellerRequest request) {
         log.info("Received notify-seller request for sellerId={}", request.sellerId());
+
+        if (orderService != null) {
+            try {
+                String idempKey = StringUtils.hasText(request.idempotencyKey())
+                        ? request.idempotencyKey()
+                        : sha256Hex(request.sellerId() + "|" + request.customerPhone() + "|" + request.productName());
+                if (idempKey.length() > 64) {
+                    idempKey = sha256Hex(idempKey);
+                }
+                int qty = request.quantity() != null && request.quantity() > 0 ? request.quantity() : 1;
+                orderService.createOrder(new com.smarttijara.order.OrderDTOs.CreateOrderRequest(
+                        request.sellerId(),
+                        null,
+                        idempKey,
+                        request.customerName(),
+                        StringUtils.hasText(request.customerPhone()) ? request.customerPhone().trim() : "00000000",
+                        request.city(),
+                        request.address(),
+                        null,
+                        request.productName(),
+                        qty,
+                        null
+                ));
+                return ResponseEntity.ok().build();
+            } catch (com.smarttijara.order.InsufficientStockException | com.smarttijara.order.DiscountNotAllowedException e) {
+                log.warn("Order creation rejected via notify-seller: {}", e.getMessage());
+                throw e;
+            } catch (Exception e) {
+                log.warn("OrderService could not process notify-seller request directly (fallback to legacy notify): {}", e.getMessage());
+            }
+        }
 
         // Idempotency: AI agent retries (Gemini double-tool-call, Spring retry,
         // FastAPI retry) can deliver the same order twice within seconds. Only
@@ -70,14 +115,16 @@ public class NotificationController {
             return ResponseEntity.ok().build(); // Graceful
         }
 
-        String phoneDisplay = StringUtils.hasText(request.customerPhone()) ? request.customerPhone().trim() : "غير محدد";
+        int qty = request.quantity() != null && request.quantity() > 0 ? request.quantity() : 1;
+        String phoneDisplay = PhoneNormalizer.toLocalMoroccanDisplay(request.customerPhone());
         String message = String.format(
-                "🎉 *طلب جديد!* 🎉\n\n👤 *الزبون:* %s\n📞 *الهاتف:* %s\n📍 *المدينة:* %s\n🏠 *العنوان:* %s\n📦 *المنتج:* %s",
+                "🎉 *طلب جديد!* 🎉\n\n👤 *الزبون:* %s\n📞 *الهاتف:* %s\n📍 *المدينة:* %s\n🏠 *العنوان:* %s\n📦 *المنتج:* %s\n🔢 *الكمية:* %d",
                 request.customerName(),
                 phoneDisplay,
                 request.city(),
                 request.address(),
-                request.productName()
+                request.productName(),
+                qty
         );
 
         try {
@@ -137,6 +184,13 @@ public class NotificationController {
             @NotBlank @Size(max = 256) String city,
             @NotBlank @Size(max = 1_000) String address,
             @NotBlank @Size(max = 256) String productName,
-            @Size(max = 128) @Pattern(regexp = "[A-Za-z0-9._:-]*") String idempotencyKey
-    ) {}
+            @Size(max = 128) @Pattern(regexp = "[A-Za-z0-9._:-]*") String idempotencyKey,
+            @jakarta.validation.constraints.Positive Integer quantity
+    ) {
+        public NotifySellerRequest(UUID sellerId, String customerName, String customerPhone, String city, String address, String productName, String idempotencyKey) {
+            this(sellerId, customerName, customerPhone, city, address, productName, idempotencyKey, 1);
+        }
+    }
 }
+
+

@@ -18,12 +18,16 @@ export interface MetricSummary {
   hotLeadsCount: number;
   aiHandlingCount: number;
   resolvedTodayCount: number;
+  ordersTodayCount: number;
+  revenueToday: number;
 }
 
 export interface PerformanceWeeklySummary {
   conversationsCount: number;
   hotLeadsCount: number;
   resolvedCount: number;
+  ordersCount: number;
+  revenue: number;
 }
 
 export interface DashboardSummary {
@@ -54,12 +58,16 @@ export interface MetricSummaryApi {
   hot_leads_count: number;
   ai_handling_count: number;
   resolved_today_count: number;
+  orders_today_count?: number;
+  revenue_today?: number;
 }
 
 export interface PerformanceWeeklySummaryApi {
   conversations_count: number;
   hot_leads_count: number;
   resolved_count: number;
+  orders_count?: number;
+  revenue?: number;
 }
 
 export interface DashboardOverviewApiResponse {
@@ -90,11 +98,15 @@ const DEFAULT_DASHBOARD_SUMMARY: DashboardSummary = {
     hotLeadsCount: 0,
     aiHandlingCount: 0,
     resolvedTodayCount: 0,
+    ordersTodayCount: 0,
+    revenueToday: 0,
   },
   performanceWeekly: {
     conversationsCount: 0,
     hotLeadsCount: 0,
     resolvedCount: 0,
+    ordersCount: 0,
+    revenue: 0,
   },
   urgentConversations: [],
 };
@@ -121,11 +133,15 @@ async function fetchDashboardOverview(merchantId: string): Promise<DashboardSumm
       hotLeadsCount: data.metrics.hot_leads_count,
       aiHandlingCount: data.metrics.ai_handling_count,
       resolvedTodayCount: data.metrics.resolved_today_count,
+      ordersTodayCount: data.metrics.orders_today_count ?? 0,
+      revenueToday: Number(data.metrics.revenue_today ?? 0),
     },
     performanceWeekly: {
       conversationsCount: data.performance_weekly?.conversations_count ?? 0,
       hotLeadsCount: data.performance_weekly?.hot_leads_count ?? 0,
       resolvedCount: data.performance_weekly?.resolved_count ?? 0,
+      ordersCount: data.performance_weekly?.orders_count ?? 0,
+      revenue: Number(data.performance_weekly?.revenue ?? 0),
     },
     urgentConversations: (data.urgent_conversations ?? []).map((c) => ({
       id: c.id,

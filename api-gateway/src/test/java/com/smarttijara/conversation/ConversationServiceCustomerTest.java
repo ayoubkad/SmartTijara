@@ -118,7 +118,7 @@ class ConversationServiceCustomerTest {
         assertThat(summary.customerPhone()).isEqualTo(normalizedPhone);
         assertThat(summary.customerName()).isNull();
         verify(conversationRepository).save(any(Conversation.class));
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
     }
 
     @Test
@@ -228,7 +228,7 @@ class ConversationServiceCustomerTest {
         assertThat(existing.getPreviousStatus()).isNull();
         assertThat(existing.getLastActivity()).isNotNull();
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
     }
 
     @Test
@@ -261,7 +261,37 @@ class ConversationServiceCustomerTest {
         assertThat(result.lastMessageRole()).isEqualTo("CUSTOMER");
         assertThat(result.lastMessageId()).isEqualTo("wa-new-message");
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+    }
+
+    @Test
+    void upsertPreservesHotLeadStatusWhenNewMessageIsAiHandling() {
+        UUID conversationId = UUID.randomUUID();
+        stubConversationPublish();
+        Conversation existing = conversation(conversationId, "212658957078");
+        existing.setStatus(MessageClassifier.HOT_LEAD);
+        existing.setPriorityScore(20);
+
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.of(existing));
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ConversationDTOs.ConversationSummary result = conversationService.upsert(
+                sellerId,
+                "0658957078",
+                "Fatima",
+                "ok merci",
+                "CUSTOMER",
+                MessageClassifier.AI_HANDLING,
+                MessageClassifier.priorityDelta(MessageClassifier.AI_HANDLING),
+                false,
+                "wa-normal-message",
+                Instant.parse("2026-06-24T10:05:00Z")
+        );
+
+        assertThat(result.status()).isEqualTo(MessageClassifier.HOT_LEAD);
+        assertThat(existing.getStatus()).isEqualTo(MessageClassifier.HOT_LEAD);
+        verify(conversationRepository).save(existing);
     }
 
     @Test
@@ -291,7 +321,7 @@ class ConversationServiceCustomerTest {
         assertThat(existing.getLastMessageId()).isEqualTo("wa-reopen-msg");
         assertThat(existing.getPreviousStatus()).isNull();
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
     }
 
     @Test
@@ -331,7 +361,7 @@ class ConversationServiceCustomerTest {
 
         verify(conversationRepository).delete(existing);
         verify(redisTemplate).delete(startsWith("session:")); // historyKey cleanup
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
     }
 
     @Test

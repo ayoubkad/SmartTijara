@@ -859,6 +859,7 @@ class ChatWorker:
                 )
 
             custom_prompt = await self._fetch_custom_prompt(seller_id)
+            conv_id = str(conversation.get("id")) if (conversation and conversation.get("id")) else None
 
             if len(non_skipped_msgs) == 1:
                 msg = non_skipped_msgs[0]
@@ -872,6 +873,7 @@ class ChatWorker:
                     image_base64=msg.image_base64,
                     image_mimetype=msg.mimetype if msg.type == "image" else None,
                     persist_history=True,
+                    conversation_id=conv_id,
                 )
                 ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline),
                                                  timeout=AI_INFERENCE_TIMEOUT_SECONDS)
@@ -882,7 +884,8 @@ class ChatWorker:
                         seller_id=seller_id,
                         user_id=sender_phone,
                         custom_prompt=custom_prompt,
-                        deadline=deadline
+                        deadline=deadline,
+                        conversation_id=conv_id,
                     ),
                     timeout=AI_INFERENCE_TIMEOUT_SECONDS
                 )

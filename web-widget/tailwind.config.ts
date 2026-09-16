@@ -78,7 +78,7 @@ const config: Config = {
           foreground: "hsl(var(--accent-foreground))",
           teal: '#0F766E',
           emerald: '#059669',
-          violet: '#7C3AED',
+          violet: 'rgb(124, 58, 237)',
           fuchsia: '#C026D3',
           amber: '#D97706',
           rose: '#E11D48',
