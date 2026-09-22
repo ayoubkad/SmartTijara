@@ -55,7 +55,7 @@ public class MessageProcessingService {
     private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(60);
     private static final Duration WHATSAPP_QRCODE_ALERT_TTL = Duration.ofMinutes(30);
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
-    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v4:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
     private static final String WHATSAPP_STATUS_KEY_PREFIX = "smarttijara:wa:status:";
     private static final String WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX = "smarttijara:whatsapp:status:";
     private static final String WHATSAPP_QRCODE_KEY_PREFIX = "smarttijara:wa:qr:";

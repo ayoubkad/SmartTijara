@@ -4,9 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,6 +24,7 @@ import com.smarttijara.webhook.EvolutionApiService;
 import com.smarttijara.order.OrderDTOs.OrderItemResponse;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -74,6 +78,14 @@ class OrderServiceTest {
                 redisTemplate,
                 evolutionApiService
         );
+        lenient().when(conversationRepository.findBySellerIdAndId(eq(sellerId), any(UUID.class)))
+                .thenAnswer(invocation -> {
+                    Conversation conversation = new Conversation();
+                    conversation.setId(invocation.getArgument(1));
+                    conversation.setSellerId(sellerId);
+                    conversation.setCustomerPhone("212653219700");
+                    return Optional.of(conversation);
+                });
     }
 
     @Test
@@ -96,8 +108,8 @@ class OrderServiceTest {
         Order savedOrder = new Order();
         savedOrder.setId(UUID.randomUUID());
         savedOrder.setSellerId(sellerId);
-        savedOrder.setCustomerName("Ayoub");
-        savedOrder.setCustomerPhone("0612345678");
+        savedOrder.setDeliveryName("Ayoub");
+        savedOrder.setDeliveryPhone("0612345678");
         savedOrder.setShippingCity("Casablanca");
         savedOrder.setShippingAddress("Boulevard Anfa");
         savedOrder.setSubtotalAmount(new BigDecimal("6500.00"));
@@ -157,6 +169,12 @@ class OrderServiceTest {
         existingOrder.setId(UUID.randomUUID());
         existingOrder.setSellerId(sellerId);
         existingOrder.setIdempotencyKey("dup-key");
+        existingOrder.setDeliveryName("Ayoub");
+        existingOrder.setDeliveryPhone("0612345678");
+        existingOrder.setShippingCity("Casablanca");
+        existingOrder.setShippingAddress("Boulevard Anfa");
+        existingOrder.setSubtotalAmount(new BigDecimal("6500.00"));
+        existingOrder.setDiscountAmount(BigDecimal.ZERO);
         existingOrder.setTotalAmount(new BigDecimal("6500.00"));
         existingOrder.setStatus(OrderStatus.CONFIRMED);
         existingOrder.setCreatedAt(Instant.now());
@@ -180,7 +198,10 @@ class OrderServiceTest {
 
         OrderDTOs.OrderResponse response = orderService.createOrder(request);
 
+        assertThat(response).isNotNull();
         assertThat(response.duplicate()).isTrue();
+        assertThat(response.totalAmount()).isEqualByComparingTo("6500.00");
+
         verify(productRepository, never()).decrementStockAtomically(any(), any(), anyInt(), any());
         verify(orderItemRepository, never()).save(any());
     }
@@ -260,9 +281,7 @@ class OrderServiceTest {
         order.setSellerId(sellerId);
         order.setStatus(OrderStatus.CONFIRMED);
 
-        when(orderRepository.findBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
-        when(orderRepository.updateOrderStatusAtomically(eq(orderId), eq(sellerId), eq("CANCELLED"), any()))
-                .thenReturn(1);
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
 
         OrderItem item = new OrderItem();
         item.setId(UUID.randomUUID());
@@ -290,10 +309,8 @@ class OrderServiceTest {
         item.setProductId(productId);
         item.setQuantity(2);
 
-        when(orderRepository.findBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
         // Premier appel: update atomique réussit (1 ligne affectée) -> restock
-        when(orderRepository.updateOrderStatusAtomically(eq(orderId), eq(sellerId), eq("CANCELLED"), any()))
-                .thenReturn(1);
         when(orderItemRepository.findByOrderId(orderId)).thenReturn(List.of(item));
 
         OrderDTOs.OrderResponse res1 = orderService.updateOrderStatus(sellerId, orderId, OrderStatus.CANCELLED);
@@ -305,19 +322,6 @@ class OrderServiceTest {
         OrderDTOs.OrderResponse res2 = orderService.updateOrderStatus(sellerId, orderId, OrderStatus.CANCELLED);
         assertThat(res2.status()).isEqualTo(OrderStatus.CANCELLED);
 
-        // Troisième appel (concurrence/race condition): commande lue comme CONFIRMED mais update retourne 0 row (déjà passée) -> 0 restock
-        Order concurrentOrder = new Order();
-        concurrentOrder.setId(orderId);
-        concurrentOrder.setSellerId(sellerId);
-        concurrentOrder.setStatus(OrderStatus.CONFIRMED);
-
-        when(orderRepository.findBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(concurrentOrder));
-        when(orderRepository.updateOrderStatusAtomically(eq(orderId), eq(sellerId), eq("CANCELLED"), any()))
-                .thenReturn(0);
-
-        OrderDTOs.OrderResponse res3 = orderService.updateOrderStatus(sellerId, orderId, OrderStatus.CANCELLED);
-        assertThat(res3.status()).isEqualTo(OrderStatus.CONFIRMED);
-
         // Le stock est resté recrédité strictement 1 seule fois
         verify(productRepository, org.mockito.Mockito.times(1))
                 .restockAtomically(eq(productId), eq(sellerId), eq(2), any());
@@ -327,6 +331,7 @@ class OrderServiceTest {
     void multipleOrdersSameCustomer_recordsBothAndAccumulatesRevenue() {
         String customerPhone = "+212600112233";
         String normalizedPhone = "212600112233";
+        UUID customerId = UUID.randomUUID();
         UUID hpId = UUID.randomUUID();
         UUID macId = UUID.randomUUID();
 
@@ -358,8 +363,9 @@ class OrderServiceTest {
         Order hpOrder = new Order();
         hpOrder.setId(UUID.randomUUID());
         hpOrder.setSellerId(sellerId);
-        hpOrder.setCustomerPhone(normalizedPhone);
-        hpOrder.setCustomerName("Client WhatsApp");
+        hpOrder.setConversationId(customerId);
+        hpOrder.setDeliveryPhone(normalizedPhone);
+        hpOrder.setDeliveryName("Client WhatsApp");
         hpOrder.setTotalAmount(new BigDecimal("6500.00"));
         hpOrder.setStatus(OrderStatus.CONFIRMED);
         hpOrder.setCreatedAt(Instant.now());
@@ -375,8 +381,9 @@ class OrderServiceTest {
         Order macOrder = new Order();
         macOrder.setId(UUID.randomUUID());
         macOrder.setSellerId(sellerId);
-        macOrder.setCustomerPhone(normalizedPhone);
-        macOrder.setCustomerName("Client WhatsApp");
+        macOrder.setConversationId(customerId);
+        macOrder.setDeliveryPhone(normalizedPhone);
+        macOrder.setDeliveryName("Client WhatsApp");
         macOrder.setTotalAmount(new BigDecimal("12500.00"));
         macOrder.setStatus(OrderStatus.CONFIRMED);
         macOrder.setCreatedAt(Instant.now());
@@ -390,14 +397,14 @@ class OrderServiceTest {
 
         // Execute Order 1: HP Pavilion 15
         OrderDTOs.CreateOrderRequest req1 = new OrderDTOs.CreateOrderRequest(
-                sellerId, null, "idemp-hp-1", "Client WhatsApp", customerPhone,
+                sellerId, customerId, "idemp-hp-1", "Client WhatsApp", customerPhone,
                 "Casablanca", "Gauthier", hpId, "HP Pavilion 15", 1, new BigDecimal("6500.00")
         );
         OrderDTOs.OrderResponse res1 = orderService.createOrder(req1);
 
         // Execute Order 2: MacBook Air
         OrderDTOs.CreateOrderRequest req2 = new OrderDTOs.CreateOrderRequest(
-                sellerId, null, "idemp-mac-2", "Client WhatsApp", customerPhone,
+                sellerId, customerId, "idemp-mac-2", "Client WhatsApp", customerPhone,
                 "Casablanca", "Gauthier", macId, "MacBook Air", 1, new BigDecimal("12500.00")
         );
         OrderDTOs.OrderResponse res2 = orderService.createOrder(req2);
@@ -409,10 +416,16 @@ class OrderServiceTest {
         verify(productRepository).decrementStockAtomically(eq(macId), eq(sellerId), eq(1), any());
 
         // Verify Customer Orders List returns BOTH orders
-        when(orderRepository.findBySellerIdAndCustomerPhoneOrderByCreatedAtDesc(sellerId, normalizedPhone))
+        Conversation customer = new Conversation();
+        customer.setId(customerId);
+        customer.setSellerId(sellerId);
+        customer.setCustomerPhone(normalizedPhone);
+        when(conversationRepository.findBySellerIdAndId(sellerId, customerId))
+                .thenReturn(Optional.of(customer));
+        when(orderRepository.findBySellerIdAndConversationIdOrderByCreatedAtDesc(sellerId, customerId))
                 .thenReturn(List.of(macOrder, hpOrder));
 
-        List<OrderDTOs.OrderResponse> customerOrders = orderService.listCustomerOrders(sellerId, customerPhone);
+        List<OrderDTOs.OrderResponse> customerOrders = orderService.listCustomerOrders(sellerId, customerId);
         assertThat(customerOrders).hasSize(2);
 
         BigDecimal totalRevenue = customerOrders.stream()
@@ -424,15 +437,11 @@ class OrderServiceTest {
     }
 
     @Test
-    void listCustomerOrders_crossTenantPhone_returnsNotFound404() {
-        String crossTenantPhone = "+212699999999";
-        String normalizedPhone = "212699999999";
-        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, normalizedPhone))
+    void listCustomerOrders_crossTenantConversation_returnsNotFound404() {
+        UUID crossTenantConversationId = UUID.randomUUID();
+        when(conversationRepository.findBySellerIdAndId(sellerId, crossTenantConversationId))
                 .thenReturn(Optional.empty());
-        when(orderRepository.findBySellerIdAndCustomerPhoneOrderByCreatedAtDesc(sellerId, normalizedPhone))
-                .thenReturn(List.of());
-
-        assertThatThrownBy(() -> orderService.listCustomerOrders(sellerId, crossTenantPhone))
+        assertThatThrownBy(() -> orderService.listCustomerOrders(sellerId, crossTenantConversationId))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> {
                     ResponseStatusException rse = (ResponseStatusException) ex;
@@ -442,98 +451,68 @@ class OrderServiceTest {
 
     @Test
     void listCustomerOrders_existingCustomerWithoutOrders_returnsEmptyList200() {
-        String ownCustomerPhone = "+212611111111";
         String normalizedPhone = "212611111111";
         Conversation conv = new Conversation();
+        UUID customerId = UUID.randomUUID();
+        conv.setId(customerId);
         conv.setSellerId(sellerId);
         conv.setCustomerPhone(normalizedPhone);
 
-        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, normalizedPhone))
+        when(conversationRepository.findBySellerIdAndId(sellerId, customerId))
                 .thenReturn(Optional.of(conv));
-        when(orderRepository.findBySellerIdAndCustomerPhoneOrderByCreatedAtDesc(sellerId, normalizedPhone))
+        when(orderRepository.findBySellerIdAndConversationIdOrderByCreatedAtDesc(sellerId, customerId))
                 .thenReturn(List.of());
 
-        List<OrderDTOs.OrderResponse> result = orderService.listCustomerOrders(sellerId, ownCustomerPhone);
+        List<OrderDTOs.OrderResponse> result = orderService.listCustomerOrders(sellerId, customerId);
         assertThat(result).isEmpty();
     }
 
     @Test
-    void listCustomerOrders_withConversationIdAndPhone_callsFindOrdersByConversationOrPhone() {
+    void listCustomerOrders_withConversationId_usesCanonicalCustomerIdNotDeliveryPhone() {
         UUID conversationId = UUID.randomUUID();
-        String deliveryPhone = "0612345678";
         String normalizedPhone = "212612345678";
 
         Order order = new Order();
         order.setId(UUID.randomUUID());
         order.setSellerId(sellerId);
         order.setConversationId(conversationId);
-        order.setCustomerPhone(normalizedPhone);
+        order.setDeliveryPhone(normalizedPhone);
         order.setTotalAmount(new BigDecimal("6500.00"));
         order.setStatus(OrderStatus.CONFIRMED);
         order.setCreatedAt(Instant.now());
 
-        when(orderRepository.findOrdersByConversationOrPhone(sellerId, conversationId, normalizedPhone))
+        Conversation conversation = new Conversation();
+        conversation.setId(conversationId);
+        conversation.setSellerId(sellerId);
+        conversation.setCustomerPhone("212653219700");
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
+                .thenReturn(Optional.of(conversation));
+        when(orderRepository.findBySellerIdAndConversationIdOrderByCreatedAtDesc(sellerId, conversationId))
                 .thenReturn(List.of(order));
 
-        List<OrderDTOs.OrderResponse> result = orderService.listCustomerOrders(sellerId, conversationId, deliveryPhone);
+        List<OrderDTOs.OrderResponse> result = orderService.listCustomerOrders(sellerId, conversationId);
 
         assertThat(result).hasSize(1);
         assertThat(result.get(0).conversationId()).isEqualTo(conversationId);
-        assertThat(result.get(0).customerPhone()).isEqualTo(normalizedPhone);
-        verify(orderRepository).findOrdersByConversationOrPhone(sellerId, conversationId, normalizedPhone);
+        assertThat(result.get(0).deliveryPhone()).isEqualTo(normalizedPhone);
+        verify(orderRepository).findBySellerIdAndConversationIdOrderByCreatedAtDesc(sellerId, conversationId);
     }
 
     @Test
-    void createOrder_resolvesConversationIdFromWhatsappPhoneWhenNull() {
-        UUID conversationId = UUID.randomUUID();
+    void aiOrderWithoutConversationId_isRejectedWithoutPhoneFallback() {
         String whatsappPhone = "212658957078";
         String deliveryPhone = "0612345678";
 
-        Conversation conv = new Conversation();
-        conv.setId(conversationId);
-        conv.setSellerId(sellerId);
-        conv.setCustomerPhone(whatsappPhone);
-
-        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, whatsappPhone))
-                .thenReturn(Optional.of(conv));
-
-        UUID productId = UUID.randomUUID();
-        Product product = new Product();
-        product.setId(productId);
-        product.setName("HP Pavilion 15");
-        product.setPrice(new BigDecimal("6500.00"));
-        product.setStockQuantity(10);
-        when(productRepository.findBySellerIdAndId(sellerId, productId)).thenReturn(Optional.of(product));
-        when(productRepository.decrementStockAtomically(eq(productId), eq(sellerId), eq(1), any())).thenReturn(1);
-        when(orderRepository.insertOrderIfAbsent(any(), eq(sellerId), eq(conversationId), any(), any(), eq("212612345678"), any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(1);
-
-        Order saved = new Order();
-        saved.setId(UUID.randomUUID());
-        saved.setSellerId(sellerId);
-        saved.setConversationId(conversationId);
-        saved.setCustomerPhone(deliveryPhone);
-        saved.setTotalAmount(new BigDecimal("6500.00"));
-        saved.setStatus(OrderStatus.CONFIRMED);
-        saved.setCreatedAt(Instant.now());
-        when(orderRepository.findById(any())).thenReturn(Optional.of(saved));
-
-        Seller seller = new Seller();
-        seller.setId(sellerId);
-        seller.setPersonalPhone("+212600000000");
-        when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
-
         OrderDTOs.CreateOrderRequest req = new OrderDTOs.CreateOrderRequest(
-                sellerId, null, "idemp-wa-phone-resolve", "Kamal", deliveryPhone, whatsappPhone,
-                "Rabat", "Agdal", productId, "HP Pavilion 15", 1, new BigDecimal("6500.00")
+                sellerId, null, "idemp-wa-phone-rejected", "Kamal", deliveryPhone, whatsappPhone,
+                "Rabat", "Agdal", productId, "HP Pavilion 15", 1, new BigDecimal("6500.00"), null, "AI"
         );
 
-        OrderDTOs.OrderResponse resp = orderService.createOrder(req);
-
-        assertThat(resp.conversationId()).isEqualTo(conversationId);
-        verify(orderRepository).insertOrderIfAbsent(
-                any(), eq(sellerId), eq(conversationId), any(), any(), eq("212612345678"), any(), any(), any(), any(), any(), any(), any(), any(), any()
-        );
+        assertThatThrownBy(() -> orderService.createOrder(req))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+        verify(conversationRepository, never()).findBySellerIdAndCustomerPhone(any(), any());
     }
 
     @Test
@@ -557,8 +536,8 @@ class OrderServiceTest {
         Order savedOrder = new Order();
         savedOrder.setId(UUID.randomUUID());
         savedOrder.setSellerId(sellerId);
-        savedOrder.setCustomerName("Ayoub");
-        savedOrder.setCustomerPhone("212678901234");
+        savedOrder.setDeliveryName("Ayoub");
+        savedOrder.setDeliveryPhone("212678901234");
         savedOrder.setShippingCity("Casablanca");
         savedOrder.setShippingAddress("Boulevard Anfa");
         savedOrder.setSubtotalAmount(new BigDecimal("6500.00"));
@@ -597,7 +576,7 @@ class OrderServiceTest {
     }
 
     @Test
-    void createOrder_activeExistingOrderForSameProduct_returnsDuplicateWithoutStockDecrement() {
+    void createOrder_activeExistingOrderForSameCartButDifferentIdempotencyKey_createsIntentionalReorder() {
         Product product = new Product();
         product.setId(productId);
         product.setSellerId(sellerId);
@@ -612,8 +591,9 @@ class OrderServiceTest {
         existingActiveOrder.setId(UUID.randomUUID());
         existingActiveOrder.setSellerId(sellerId);
         existingActiveOrder.setConversationId(convId);
-        existingActiveOrder.setCustomerName("Youssef");
-        existingActiveOrder.setCustomerPhone("212678901234");
+        existingActiveOrder.setIdempotencyKey("original-message-idemp-key");
+        existingActiveOrder.setDeliveryName("Youssef");
+        existingActiveOrder.setDeliveryPhone("212678901234");
         existingActiveOrder.setTotalAmount(new BigDecimal("12500.00"));
         existingActiveOrder.setStatus(OrderStatus.CONFIRMED);
 
@@ -624,8 +604,29 @@ class OrderServiceTest {
         existingItem.setQuantity(1);
         existingActiveOrder.setItems(List.of(existingItem));
 
-        when(orderRepository.findActiveOrdersForConversation(eq(sellerId), eq(convId), eq("212678901234"), any()))
-                .thenReturn(List.of(existingActiveOrder));
+
+        when(orderRepository.insertOrderIfAbsent(any(), eq(sellerId), eq(convId), eq("new-message-idemp-key-2"),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(1);
+        when(productRepository.decrementStockAtomically(eq(productId), eq(sellerId), eq(1), any()))
+                .thenReturn(1);
+
+        Order reordered = new Order();
+        reordered.setId(UUID.randomUUID());
+        reordered.setSellerId(sellerId);
+        reordered.setConversationId(convId);
+        reordered.setIdempotencyKey("new-message-idemp-key-2");
+        reordered.setDeliveryName("Youssef");
+        reordered.setDeliveryPhone("212678901234");
+        reordered.setShippingCity("Oued Zem");
+        reordered.setShippingAddress("Hay El Wahda");
+        reordered.setSubtotalAmount(new BigDecimal("12500.00"));
+        reordered.setDiscountAmount(BigDecimal.ZERO);
+        reordered.setTotalAmount(new BigDecimal("12500.00"));
+        reordered.setStatus(OrderStatus.CONFIRMED);
+        reordered.setCreatedAt(Instant.now());
+        when(orderRepository.findById(any())).thenReturn(Optional.of(reordered));
+        when(orderItemRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
                 sellerId,
@@ -644,10 +645,12 @@ class OrderServiceTest {
         OrderDTOs.OrderResponse response = orderService.createOrder(request);
 
         assertThat(response).isNotNull();
-        assertThat(response.duplicate()).isTrue();
-        assertThat(response.id()).isEqualTo(existingActiveOrder.getId());
-        verify(orderRepository, never()).insertOrderIfAbsent(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
-        verify(productRepository, never()).decrementStockAtomically(any(), any(), anyInt(), any());
+        assertThat(response.duplicate()).isFalse();
+        assertThat(response.id()).isEqualTo(reordered.getId());
+        assertThat(response.id()).isNotEqualTo(existingActiveOrder.getId());
+        verify(orderRepository).insertOrderIfAbsent(any(), eq(sellerId), eq(convId), eq("new-message-idemp-key-2"),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(productRepository).decrementStockAtomically(eq(productId), eq(sellerId), eq(1), any());
     }
 
     @Test
@@ -670,7 +673,7 @@ class OrderServiceTest {
     @Test
     void updateOrderStatus_crossTenantOrderId_returnsNotFound404() {
         UUID crossTenantOrderId = UUID.randomUUID();
-        when(orderRepository.findBySellerIdAndId(sellerId, crossTenantOrderId))
+        when(orderRepository.lockBySellerIdAndId(sellerId, crossTenantOrderId))
                 .thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> orderService.updateOrderStatus(sellerId, crossTenantOrderId, OrderStatus.SHIPPED))
@@ -694,8 +697,7 @@ class OrderServiceTest {
         when(productRepository.findBySellerIdAndId(sellerId, productId)).thenReturn(Optional.of(product));
 
         // When finding active orders (excluding DELIVERED, CANCELLED, SHIPPED), none are found
-        when(orderRepository.findActiveOrdersForConversation(eq(sellerId), eq(convId), eq("212678901234"), any()))
-                .thenReturn(List.of());
+
 
         when(orderRepository.insertOrderIfAbsent(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(1);
@@ -706,8 +708,8 @@ class OrderServiceTest {
         newOrder.setId(UUID.randomUUID());
         newOrder.setSellerId(sellerId);
         newOrder.setConversationId(convId);
-        newOrder.setCustomerName("Youssef");
-        newOrder.setCustomerPhone("212678901234");
+        newOrder.setDeliveryName("Youssef");
+        newOrder.setDeliveryPhone("212678901234");
         newOrder.setTotalAmount(new BigDecimal("12500.00"));
         newOrder.setStatus(OrderStatus.CONFIRMED);
 
@@ -735,7 +737,7 @@ class OrderServiceTest {
     }
 
     @Test
-    void orderAmendmentQuantityMismatchSendsWhatsAppAlertAndReturnsExistingQty() {
+    void explicitCreationWithDifferentQuantityCreatesNewOrder() {
         UUID productId = UUID.randomUUID();
         UUID convId = UUID.randomUUID();
 
@@ -750,8 +752,8 @@ class OrderServiceTest {
         existingOrder.setId(UUID.randomUUID());
         existingOrder.setSellerId(sellerId);
         existingOrder.setConversationId(convId);
-        existingOrder.setCustomerName("Fatima");
-        existingOrder.setCustomerPhone("212658957078");
+        existingOrder.setDeliveryName("Fatima");
+        existingOrder.setDeliveryPhone("212658957078");
         existingOrder.setShippingCity("Casablanca");
         existingOrder.setTotalAmount(new BigDecimal("13000.00"));
         existingOrder.setStatus(OrderStatus.CONFIRMED);
@@ -763,14 +765,17 @@ class OrderServiceTest {
         item.setQuantity(2);
         existingOrder.setItems(List.of(item));
 
-        when(orderRepository.findActiveOrdersForConversation(eq(sellerId), eq(convId), eq("212658957078"), any()))
-                .thenReturn(List.of(existingOrder));
+
 
         Seller seller = new Seller();
         seller.setId(sellerId);
         seller.setPersonalPhone("212600000000");
         when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
 
+        when(orderRepository.insertOrderIfAbsent(any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any())).thenReturn(1);
+        when(productRepository.decrementStockAtomically(eq(productId),eq(sellerId),eq(3),any())).thenReturn(1);
+        Order created = new Order(); created.setId(UUID.randomUUID()); created.setSellerId(sellerId);
+        when(orderRepository.findById(any())).thenReturn(Optional.of(created));
         // Customer sends request for 3 pieces (qty mismatch with existing 2)
         OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
                 sellerId,
@@ -788,9 +793,9 @@ class OrderServiceTest {
 
         OrderDTOs.OrderResponse response = orderService.createOrder(request);
 
-        assertThat(response.duplicate()).isTrue();
-        assertThat(response.existingQuantity()).isEqualTo(2);
-        verify(evolutionApiService).sendTextMessage(eq(sellerId), eq("212600000000"), contains("طلب تعديل كمية طلبيّة"));
+        assertThat(response.duplicate()).isFalse();
+        assertThat(response.id()).isNotEqualTo(existingOrder.getId());
+        verify(evolutionApiService).sendTextMessage(eq(sellerId), eq("212600000000"), contains("طلب جديد"));
     }
 
     @Test
@@ -849,8 +854,8 @@ class OrderServiceTest {
         Order savedOrder = new Order();
         savedOrder.setId(UUID.randomUUID());
         savedOrder.setSellerId(sellerId);
-        savedOrder.setCustomerName("Radouane");
-        savedOrder.setCustomerPhone("212670112233");
+        savedOrder.setDeliveryName("Radouane");
+        savedOrder.setDeliveryPhone("212670112233");
         savedOrder.setShippingCity("Tangier");
         savedOrder.setShippingAddress("Mesnana");
         savedOrder.setSubtotalAmount(new BigDecimal("7950.00"));
@@ -946,8 +951,8 @@ class OrderServiceTest {
         Order savedOrder = new Order();
         savedOrder.setId(UUID.randomUUID());
         savedOrder.setSellerId(sellerId);
-        savedOrder.setCustomerName("Radouane");
-        savedOrder.setCustomerPhone("212670112233");
+        savedOrder.setDeliveryName("Radouane");
+        savedOrder.setDeliveryPhone("212670112233");
         savedOrder.setSubtotalAmount(new BigDecimal("2050.00"));
         savedOrder.setDiscountAmount(BigDecimal.ZERO);
         savedOrder.setTotalAmount(new BigDecimal("2050.00"));
@@ -975,9 +980,10 @@ class OrderServiceTest {
     }
 
     @Test
-    void partialCartOverlap_createsOnlyNonOverlappingItems() {
+    void partialCartOverlap_createsCompleteNewCart() {
         UUID p1 = UUID.randomUUID();
         UUID p2 = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
 
         Product prod1 = new Product(); prod1.setId(p1); prod1.setSellerId(sellerId); prod1.setName("Ryzen 5"); prod1.setPrice(new BigDecimal("1850.00")); prod1.setStockQuantity(5);
         Product prod2 = new Product(); prod2.setId(p2); prod2.setSellerId(sellerId); prod2.setName("RTX 3060"); prod2.setPrice(new BigDecimal("3600.00")); prod2.setStockQuantity(4);
@@ -987,7 +993,8 @@ class OrderServiceTest {
         Order existingOrder = new Order();
         existingOrder.setId(UUID.randomUUID());
         existingOrder.setSellerId(sellerId);
-        existingOrder.setCustomerPhone("212670112233");
+        existingOrder.setConversationId(conversationId);
+        existingOrder.setDeliveryPhone("212670112233");
         existingOrder.setStatus(OrderStatus.CONFIRMED);
 
         OrderItem existingItem = new OrderItem();
@@ -997,17 +1004,17 @@ class OrderServiceTest {
         existingItem.setQuantity(1);
         existingOrder.setItems(List.of(existingItem));
 
-        when(orderRepository.findActiveOrdersForConversation(eq(sellerId), any(), eq("212670112233"), any()))
-                .thenReturn(List.of(existingOrder));
+
 
         when(orderRepository.insertOrderIfAbsent(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(1);
         when(productRepository.decrementStockAtomically(eq(p2), eq(sellerId), eq(1), any())).thenReturn(1);
 
+        when(productRepository.decrementStockAtomically(eq(p1), eq(sellerId), eq(1), any())).thenReturn(1);
         Order newOrder = new Order();
         newOrder.setId(UUID.randomUUID());
         newOrder.setSellerId(sellerId);
-        newOrder.setCustomerPhone("212670112233");
+        newOrder.setDeliveryPhone("212670112233");
         newOrder.setStatus(OrderStatus.CONFIRMED);
         newOrder.setTotalAmount(new BigDecimal("3600.00"));
 
@@ -1015,7 +1022,7 @@ class OrderServiceTest {
         when(orderItemRepository.save(any())).thenAnswer(i -> i.getArgument(0));
 
         OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
-                sellerId, null, "partial-overlap-key", "Radouane", "0670112233", null, "Tangier", "Mesnana", null, null, null, null,
+                sellerId, conversationId, "partial-overlap-key", "Radouane", "0670112233", null, "Tangier", "Mesnana", null, null, null, null,
                 List.of(
                         new OrderDTOs.OrderItemRequest(p1, "Ryzen 5", 1, new BigDecimal("1850.00")),
                         new OrderDTOs.OrderItemRequest(p2, "RTX 3060", 1, new BigDecimal("3600.00"))
@@ -1025,10 +1032,10 @@ class OrderServiceTest {
         OrderDTOs.OrderResponse response = orderService.createOrder(request);
 
         assertThat(response).isNotNull();
-        verify(productRepository, never()).decrementStockAtomically(eq(p1), any(), anyInt(), any());
+        verify(productRepository).decrementStockAtomically(eq(p1), eq(sellerId), eq(1), any());
         verify(productRepository).decrementStockAtomically(eq(p2), eq(sellerId), eq(1), any());
-        assertThat(response.items()).hasSize(1);
-        assertThat(response.items().get(0).productName()).isEqualTo("RTX 3060");
+        assertThat(response.items()).hasSize(2);
+        assertThat(response.items()).extracting(OrderItemResponse::productName).containsExactly("Ryzen 5", "RTX 3060");
     }
 
     @Test
@@ -1048,5 +1055,334 @@ class OrderServiceTest {
                     assertThat(ose.getErrorCode()).isEqualTo(OrderDTOs.OrderErrorCode.LOCK_TIMEOUT);
                 });
     }
-}
 
+    @Test
+    void aiOrderWithUncatalogedItem_throwsUncatalogedItemException() {
+        UUID conversationId = UUID.randomUUID();
+        when(productRepository.findFirstBySellerIdAndNameIgnoreCase(sellerId, "Unknown Laptop Cooler"))
+                .thenReturn(Optional.empty());
+
+        OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
+                sellerId, conversationId, "ai-uncataloged-key", "Radouane", "0670112233", null, "Tangier", "Mesnana",
+                null, null, null, null,
+                List.of(new OrderDTOs.OrderItemRequest(null, "Unknown Laptop Cooler", 1, new BigDecimal("150.00"))),
+                "AI"
+        );
+
+        assertThatThrownBy(() -> orderService.createOrder(request))
+                .isInstanceOf(UncatalogedItemException.class)
+                .satisfies(ex -> {
+                    UncatalogedItemException uie = (UncatalogedItemException) ex;
+                    assertThat(uie.getErrorCode()).isEqualTo(OrderDTOs.OrderErrorCode.UNCATALOGED_ITEM);
+                    assertThat(uie.getFailedProductName()).isEqualTo("Unknown Laptop Cooler");
+                });
+    }
+
+    @Test
+    void aiOrderWith5Items_decrementsStockForEachItemAndPersists() {
+        UUID conversationId = UUID.randomUUID();
+        List<UUID> productIds = new ArrayList<>();
+        List<Product> products = new ArrayList<>();
+        List<OrderDTOs.OrderItemRequest> itemRequests = new ArrayList<>();
+
+        String[] names = {
+                "Processeur AMD Ryzen 5 5600X",
+                "Carte Graphique MSI RTX 3060 Ventus 2X 12G",
+                "RAM Corsair Vengeance LPX 16Go (2x8Go) DDR4",
+                "SSD NVMe M.2 Samsung 980 1To",
+                "Boîtier PC Gamer Corsair 4000D Airflow"
+        };
+        BigDecimal[] prices = {
+                new BigDecimal("1850.00"),
+                new BigDecimal("3600.00"),
+                new BigDecimal("550.00"),
+                new BigDecimal("850.00"),
+                new BigDecimal("1100.00")
+        };
+
+        for (int i = 0; i < 5; i++) {
+            UUID pid = UUID.randomUUID();
+            productIds.add(pid);
+            Product p = new Product();
+            p.setId(pid);
+            p.setSellerId(sellerId);
+            p.setName(names[i]);
+            p.setPrice(prices[i]);
+            p.setStockQuantity(10);
+            products.add(p);
+            when(productRepository.findBySellerIdAndId(sellerId, pid)).thenReturn(Optional.of(p));
+            when(productRepository.decrementStockAtomically(eq(pid), eq(sellerId), eq(1), any())).thenReturn(1);
+            itemRequests.add(new OrderDTOs.OrderItemRequest(pid, names[i], 1, prices[i]));
+        }
+
+        when(orderRepository.insertOrderIfAbsent(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(1);
+
+        Order savedOrder = new Order();
+        savedOrder.setId(UUID.randomUUID());
+        savedOrder.setSellerId(sellerId);
+        savedOrder.setDeliveryPhone("212658957078");
+        savedOrder.setStatus(OrderStatus.CONFIRMED);
+        savedOrder.setTotalAmount(new BigDecimal("7950.00"));
+
+        when(orderRepository.findById(any())).thenReturn(Optional.of(savedOrder));
+        when(orderItemRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
+                sellerId, conversationId, "pc-build-5-items-key", "Hamza", "0658957078", null, "Tangier", "Centre Ville",
+                null, null, null, null,
+                itemRequests,
+                "AI"
+        );
+
+        OrderDTOs.OrderResponse response = orderService.createOrder(request);
+
+        assertThat(response).isNotNull();
+        assertThat(response.items()).hasSize(5);
+        for (UUID pid : productIds) {
+            verify(productRepository).decrementStockAtomically(eq(pid), eq(sellerId), eq(1), any());
+        }
+        verify(orderItemRepository, times(5)).save(any());
+    }
+
+    @Test
+    @DisplayName("orderCreated_evictsV5CacheKey asserts Redis key smarttijara:dashboard:overview:v5:{sellerId} is deleted upon order creation")
+    void orderCreated_evictsV5CacheKey() {
+        Product product = new Product();
+        product.setId(productId);
+        product.setSellerId(sellerId);
+        product.setName("HP Pavilion 15");
+        product.setPrice(new BigDecimal("6500.00"));
+        product.setStockQuantity(5);
+
+        when(productRepository.findBySellerIdAndId(sellerId, productId)).thenReturn(Optional.of(product));
+        when(orderRepository.insertOrderIfAbsent(any(), eq(sellerId), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), eq("CONFIRMED"), any(), any()))
+                .thenReturn(1);
+        when(productRepository.decrementStockAtomically(eq(productId), eq(sellerId), eq(1), any()))
+                .thenReturn(1);
+
+        Order savedOrder = new Order();
+        savedOrder.setId(UUID.randomUUID());
+        savedOrder.setSellerId(sellerId);
+        savedOrder.setStatus(OrderStatus.CONFIRMED);
+        savedOrder.setTotalAmount(new BigDecimal("6500.00"));
+        when(orderRepository.findById(any())).thenReturn(Optional.of(savedOrder));
+
+        OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
+                sellerId, null, "v5-cache-evict-key", "Ayoub", "0612345678", "Casablanca", "Bd Anfa",
+                productId, "HP Pavilion 15", 1, new BigDecimal("6500.00")
+        );
+
+        orderService.createOrder(request);
+
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+    }
+
+    @Test
+    @DisplayName("orderCreated_publishesOrderCreatedEvent verifies payload published to inbox:pub:{sellerId}")
+    void orderCreated_publishesOrderCreatedEvent() {
+        Product product = new Product();
+        product.setId(productId);
+        product.setSellerId(sellerId);
+        product.setName("HP Pavilion 15");
+        product.setPrice(new BigDecimal("6500.00"));
+        product.setStockQuantity(5);
+
+        when(productRepository.findBySellerIdAndId(sellerId, productId)).thenReturn(Optional.of(product));
+        when(orderRepository.insertOrderIfAbsent(any(), eq(sellerId), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), eq("CONFIRMED"), any(), any()))
+                .thenReturn(1);
+        when(productRepository.decrementStockAtomically(eq(productId), eq(sellerId), eq(1), any()))
+                .thenReturn(1);
+
+        Order savedOrder = new Order();
+        UUID orderId = UUID.randomUUID();
+        savedOrder.setId(orderId);
+        savedOrder.setSellerId(sellerId);
+        savedOrder.setStatus(OrderStatus.CONFIRMED);
+        savedOrder.setTotalAmount(new BigDecimal("6500.00"));
+        when(orderRepository.findById(any())).thenReturn(Optional.of(savedOrder));
+
+        OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
+                sellerId, null, "sse-publish-key", "Ayoub", "0612345678", "Casablanca", "Bd Anfa",
+                productId, "HP Pavilion 15", 1, new BigDecimal("6500.00")
+        );
+
+        orderService.createOrder(request);
+
+        verify(redisTemplate).convertAndSend(
+                eq("inbox:pub:" + sellerId),
+                contains("\"event\":\"order.created\"")
+        );
+    }
+
+    @Test
+    @DisplayName("orderStatusUpdated_evictsV5CacheKeyAndPublishesOrderUpdatedEvent verifies eviction and order.updated event")
+    void orderStatusUpdated_evictsV5CacheKeyAndPublishesOrderUpdatedEvent() {
+        UUID orderId = UUID.randomUUID();
+        Order existingOrder = new Order();
+        existingOrder.setId(orderId);
+        existingOrder.setSellerId(sellerId);
+        existingOrder.setStatus(OrderStatus.CONFIRMED);
+        existingOrder.setTotalAmount(new BigDecimal("6500.00"));
+
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(existingOrder));
+
+        orderService.updateOrderStatus(sellerId, orderId, OrderStatus.SHIPPED);
+
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).convertAndSend(
+                eq("inbox:pub:" + sellerId),
+                contains("\"event\":\"order.updated\"")
+        );
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "CANCELLED, CONFIRMED",
+            "CANCELLED, SHIPPED",
+            "CANCELLED, DELIVERED",
+            "SHIPPED, CONFIRMED",
+            "SHIPPED, CANCELLED",
+            "DELIVERED, CONFIRMED",
+            "DELIVERED, SHIPPED",
+            "DELIVERED, CANCELLED"
+    })
+    @DisplayName("Invalid lifecycle transitions are strictly rejected and produce zero side effects")
+    void invalidLifecycleTransitions_rejectedWithZeroSideEffects(OrderStatus from, OrderStatus to) {
+        UUID orderId = UUID.randomUUID();
+        Order order = new Order();
+        order.setId(orderId);
+        order.setSellerId(sellerId);
+        order.setStatus(from);
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> orderService.updateOrderStatus(sellerId, orderId, to))
+                .isInstanceOf(OrderServiceException.class)
+                .satisfies(ex -> {
+                    OrderServiceException ose = (OrderServiceException) ex;
+                    assertThat(ose.getErrorCode()).isEqualTo(OrderDTOs.OrderErrorCode.INVALID_ORDER_STATUS_TRANSITION);
+                    assertThat(ose.getMessage()).contains("Cannot transition order");
+                });
+
+        assertThat(order.getStatus()).isEqualTo(from);
+        verify(productRepository, org.mockito.Mockito.never()).restockAtomically(any(), any(), anyInt(), any());
+        verify(productRepository, org.mockito.Mockito.never()).decrementStockAtomically(any(), any(), anyInt(), any());
+        verify(redisTemplate, org.mockito.Mockito.never()).delete(anyString());
+        verify(redisTemplate, org.mockito.Mockito.never()).convertAndSend(anyString(), anyString());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(OrderStatus.class)
+    @DisplayName("Same-state no-ops are idempotent and produce zero side effects across all statuses")
+    void sameStateNoOps_produceZeroSideEffects(OrderStatus status) {
+        UUID orderId = UUID.randomUUID();
+        Order order = new Order();
+        order.setId(orderId);
+        order.setSellerId(sellerId);
+        order.setStatus(status);
+        order.setCancelReason("Existing Reason");
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
+
+        OrderDTOs.OrderResponse res = orderService.updateOrderStatus(sellerId, orderId, status, "New Attempted Reason");
+        assertThat(res.status()).isEqualTo(status);
+        assertThat(order.getCancelReason()).isEqualTo("Existing Reason");
+
+        verify(productRepository, org.mockito.Mockito.never()).restockAtomically(any(), any(), anyInt(), any());
+        verify(productRepository, org.mockito.Mockito.never()).decrementStockAtomically(any(), any(), anyInt(), any());
+        verify(redisTemplate, org.mockito.Mockito.never()).delete(anyString());
+        verify(redisTemplate, org.mockito.Mockito.never()).convertAndSend(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("CONFIRMED -> DELIVERED direct delivery is supported and does not alter stock")
+    void confirmedToDelivered_isSupportedDirectDelivery() {
+        UUID orderId = UUID.randomUUID();
+        Order order = new Order();
+        order.setId(orderId);
+        order.setSellerId(sellerId);
+        order.setStatus(OrderStatus.CONFIRMED);
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
+
+        OrderDTOs.OrderResponse res = orderService.updateOrderStatus(sellerId, orderId, OrderStatus.DELIVERED);
+        assertThat(res.status()).isEqualTo(OrderStatus.DELIVERED);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.DELIVERED);
+
+        verify(productRepository, org.mockito.Mockito.never()).restockAtomically(any(), any(), anyInt(), any());
+        verify(productRepository, org.mockito.Mockito.never()).decrementStockAtomically(any(), any(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("Cancellation persists trimmed cancellationReason and normalizes whitespace to null")
+    void cancellation_persistsReasonAndNormalizesWhitespace() {
+        UUID orderId = UUID.randomUUID();
+        Order order = new Order();
+        order.setId(orderId);
+        order.setSellerId(sellerId);
+        order.setStatus(OrderStatus.CONFIRMED);
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
+        when(orderItemRepository.findByOrderId(orderId)).thenReturn(List.of());
+
+        orderService.updateOrderStatus(sellerId, orderId, OrderStatus.CANCELLED, "  Client changed mind  ");
+        assertThat(order.getCancelReason()).isEqualTo("Client changed mind");
+
+        // Whitespace only
+        Order order2 = new Order();
+        order2.setId(UUID.randomUUID());
+        order2.setSellerId(sellerId);
+        order2.setStatus(OrderStatus.CONFIRMED);
+        when(orderRepository.lockBySellerIdAndId(sellerId, order2.getId())).thenReturn(Optional.of(order2));
+        when(orderItemRepository.findByOrderId(order2.getId())).thenReturn(List.of());
+
+        orderService.updateOrderStatus(sellerId, order2.getId(), OrderStatus.CANCELLED, "   ");
+        assertThat(order2.getCancelReason()).isNull();
+    }
+
+    @Test
+    @DisplayName("Cancellation reason exceeding 100 characters throws IllegalArgumentException without mutation")
+    void cancellationReasonTooLong_throwsException() {
+        UUID orderId = UUID.randomUUID();
+        Order order = new Order();
+        order.setId(orderId);
+        order.setSellerId(sellerId);
+        order.setStatus(OrderStatus.CONFIRMED);
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
+
+        String longReason = "a".repeat(101);
+        assertThatThrownBy(() -> orderService.updateOrderStatus(sellerId, orderId, OrderStatus.CANCELLED, longReason))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cancellationReason must not exceed 100 characters");
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(order.getCancelReason()).isNull();
+        verify(productRepository, org.mockito.Mockito.never()).restockAtomically(any(), any(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("When restock fails during cancellation, exception propagates and zero events/cache are triggered")
+    void cancellation_restockFails_abortsAndZeroEventsPublished() {
+        UUID orderId = UUID.randomUUID();
+        Order order = new Order();
+        order.setId(orderId);
+        order.setSellerId(sellerId);
+        order.setStatus(OrderStatus.CONFIRMED);
+        when(orderRepository.lockBySellerIdAndId(sellerId, orderId)).thenReturn(Optional.of(order));
+
+        OrderItem item = new OrderItem();
+        item.setOrder(order);
+        item.setProductId(productId);
+        item.setQuantity(2);
+        when(orderItemRepository.findByOrderId(orderId)).thenReturn(List.of(item));
+
+        when(productRepository.restockAtomically(eq(productId), eq(sellerId), eq(2), any()))
+                .thenThrow(new RuntimeException("Simulated restock database failure"));
+
+        assertThatThrownBy(() -> orderService.updateOrderStatus(sellerId, orderId, OrderStatus.CANCELLED, "Client cancelled"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("Simulated restock database failure");
+
+        verify(redisTemplate, never()).delete(anyString());
+        verify(redisTemplate, never()).convertAndSend(anyString(), anyString());
+    }
+}

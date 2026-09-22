@@ -54,7 +54,7 @@ class InternalConversationControllerTest {
                 .contains("تنبيه عاجل من SmartTijara: عطل تقني")
                 .contains("تفاصيل الخطأ: Gemini terminal failure")
                 .contains("المحادثة تحولت الآن إلى الوضع اليدوي");
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test
@@ -200,7 +200,7 @@ class InternalConversationControllerTest {
         assertThat(conversationService.sellerId).isEqualTo(sellerId);
         assertThat(conversationService.customerPhone).isEqualTo(userId);
         assertThat(evolutionApiService.calls).isEqualTo(1);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test
@@ -223,7 +223,7 @@ class InternalConversationControllerTest {
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         assertThat(evolutionApiService.calls).isZero();
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test

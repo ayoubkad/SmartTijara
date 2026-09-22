@@ -37,8 +37,7 @@ import org.springframework.data.jpa.domain.support.AuditingEntityListener;
         indexes = {
                 @Index(name = "idx_orders_seller_status", columnList = "seller_id,status"),
                 @Index(name = "idx_orders_seller_created_at", columnList = "seller_id,created_at"),
-                @Index(name = "idx_orders_customer_phone", columnList = "seller_id,customer_phone"),
-                @Index(name = "idx_orders_conversation_id", columnList = "conversation_id")
+                @Index(name = "idx_orders_seller_conversation_id", columnList = "seller_id,conversation_id")
         }
 )
 @EntityListeners(AuditingEntityListener.class)
@@ -62,11 +61,11 @@ public class Order {
     @Column(name = "idempotency_key", nullable = false, length = 64)
     private String idempotencyKey;
 
-    @Column(name = "customer_name", nullable = false, length = 150)
-    private String customerName;
+    @Column(name = "delivery_name", nullable = false, length = 150)
+    private String deliveryName;
 
-    @Column(name = "customer_phone", nullable = false, length = 30)
-    private String customerPhone;
+    @Column(name = "delivery_phone", nullable = false, length = 30)
+    private String deliveryPhone;
 
     @Column(name = "shipping_city", nullable = false, length = 100)
     private String shippingCity;
@@ -103,6 +102,10 @@ public class Order {
 
     @Column(name = "cancel_reason", length = 100)
     private String cancelReason;
+
+    @jakarta.persistence.Version
+    @Column(nullable = false)
+    private long version;
 
     public void addItem(OrderItem item) {
         items.add(item);

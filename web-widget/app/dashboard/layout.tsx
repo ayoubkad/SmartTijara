@@ -183,17 +183,17 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }, [router]);
 
   const navItems = [
-    { icon: LayoutDashboard, label: 'Overview', href: '/dashboard' },
-    { label: 'Customers', href: '/dashboard/customers', icon: Users },
-    { icon: Package, label: 'Products', href: '/dashboard/products' },
-    { icon: Bot, label: 'Agent Setup', href: '/dashboard/personalization' },
-    { icon: Settings, label: 'Settings', href: '/dashboard/settings' },
+    { icon: LayoutDashboard, label: 'Pilotage', href: '/dashboard' },
+    { label: 'Clients', href: '/dashboard/customers', icon: Users },
+    { icon: Package, label: 'Produits', href: '/dashboard/products' },
+    { icon: Bot, label: 'Agent IA', href: '/dashboard/personalization' },
+    { icon: Settings, label: 'Paramètres', href: '/dashboard/settings' },
   ];
 
   if (!onboardingChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
-        <p className="text-sm font-medium">Loading your workspace…</p>
+        <p className="text-sm font-medium">Chargement de votre espace…</p>
       </div>
     );
   }
@@ -242,7 +242,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             className={`sidebar-item w-full hover:bg-destructive/15 hover:text-red-100 ${isCollapsed ? 'justify-center' : ''}`}
           >
             <LogOut className="h-5 w-5 shrink-0" />
-            {!isCollapsed && <span>Logout</span>}
+            {!isCollapsed && <span>Déconnexion</span>}
           </button>
 
           <div className={`flex items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/70 p-2 ${isCollapsed ? 'justify-center' : ''}`}>
@@ -256,8 +256,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 ) : (
                   <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
                 )}
-                <p className={`truncate text-[10px] font-bold uppercase ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-blue-400' : 'text-slate-400'}`}>
-                  {sellerPlan} Plan
+                <p className={`truncate text-[10px] font-bold uppercase ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-slate-400'}`}>
+                  Plan {sellerPlan}
                 </p>
               </div>
             )}
@@ -330,7 +330,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             className="sidebar-item mb-4 w-full hover:bg-destructive/15 hover:text-red-100"
           >
             <LogOut className="h-5 w-5 shrink-0" />
-            <span>Logout</span>
+            <span>Déconnexion</span>
           </button>
           <div className="flex items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/70 p-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-white/10 text-sidebar-foreground shadow-sm">
@@ -342,8 +342,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               ) : (
                 <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
               )}
-              <p className={`text-xs font-semibold ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-blue-400' : 'text-slate-400'}`}>
-                {sellerPlan === 'PRO' ? 'Pro Plan Member' : sellerPlan === 'STARTER' ? 'Starter Plan Member' : 'Free Plan Member'}
+              <p className={`text-xs font-semibold ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-slate-400'}`}>
+                {sellerPlan === 'PRO' ? 'Membre Pro' : sellerPlan === 'STARTER' ? 'Membre Starter' : 'Membre Gratuit'}
               </p>
             </div>
           </div>
@@ -367,13 +367,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <Link href="/dashboard/settings" className="flex items-center gap-3 pl-2 group cursor-pointer">
               <div className="hidden sm:block text-right">
                 {sellerName ? (
-                  <p className="text-sm font-semibold text-slate-900 transition-colors group-hover:text-blue-700">{sellerName}</p>
+                  <p className="text-sm font-semibold text-slate-900 transition-colors group-hover:text-primaire">{sellerName}</p>
                 ) : (
                   <p className="text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
                 )}
-                <p className="text-[10px] font-bold uppercase text-emerald-700">Online</p>
+                <p className="text-[10px] font-bold uppercase text-emerald-700">En ligne</p>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-100 bg-blue-50 text-blue-800 shadow-sm transition-transform group-hover:scale-105">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-bordure bg-surface text-primaire shadow-sm transition-transform group-hover:scale-105">
                 <User className="h-5 w-5" />
               </div>
             </Link>

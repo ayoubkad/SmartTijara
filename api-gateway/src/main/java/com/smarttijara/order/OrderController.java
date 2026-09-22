@@ -38,10 +38,9 @@ public class OrderController {
     @GetMapping("/api/internal/orders/active")
     public ResponseEntity<List<OrderDTOs.OrderResponse>> getActiveInternalOrders(
             @RequestParam UUID sellerId,
-            @RequestParam(required = false) UUID conversationId,
-            @RequestParam(required = false) String phone
+            @RequestParam UUID conversationId
     ) {
-        return ResponseEntity.ok(orderService.listActiveCustomerOrders(sellerId, conversationId, phone));
+        return ResponseEntity.ok(orderService.listActiveCustomerOrders(sellerId, conversationId));
     }
 
     // --- Merchant Authenticated APIs ---
@@ -58,20 +57,10 @@ public class OrderController {
     @GetMapping("/api/orders/customer")
     public ResponseEntity<List<OrderDTOs.OrderResponse>> getCustomerOrders(
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
-            @RequestParam(required = false) UUID conversationId,
-            @RequestParam(required = false) String phone
+            @RequestParam UUID conversationId
     ) {
         UUID sellerId = requireSellerId(authenticatedSeller);
-        return ResponseEntity.ok(orderService.listCustomerOrders(sellerId, conversationId, phone));
-    }
-
-    @GetMapping("/api/orders/customer/{phone}")
-    public ResponseEntity<List<OrderDTOs.OrderResponse>> getCustomerOrders(
-            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
-            @PathVariable String phone
-    ) {
-        UUID sellerId = requireSellerId(authenticatedSeller);
-        return ResponseEntity.ok(orderService.listCustomerOrders(sellerId, phone));
+        return ResponseEntity.ok(orderService.listCustomerOrders(sellerId, conversationId));
     }
 
     @PatchMapping("/api/orders/{orderId}/status")
@@ -81,6 +70,9 @@ public class OrderController {
             @Valid @RequestBody OrderDTOs.UpdateOrderStatusRequest request
     ) {
         UUID sellerId = requireSellerId(authenticatedSeller);
+        if (request.cancellationReason() != null) {
+            return ResponseEntity.ok(orderService.updateOrderStatus(sellerId, orderId, request.status(), request.cancellationReason()));
+        }
         return ResponseEntity.ok(orderService.updateOrderStatus(sellerId, orderId, request.status()));
     }
 

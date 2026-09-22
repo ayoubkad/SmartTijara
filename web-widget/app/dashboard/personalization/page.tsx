@@ -140,7 +140,7 @@ export default function PersonalizationPage() {
               } ${
                 validationError
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-100'
-                  : 'border-slate-200 focus:border-blue-600 focus:ring-blue-100'
+                  : 'border-slate-200 focus:border-primaire focus:ring-primaire/20'
               }`}
             />
             <div className="flex items-center justify-between text-xs">

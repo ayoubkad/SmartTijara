@@ -12,13 +12,13 @@ export function ChatBubble({ message }: { message: ChatMessage }) {
   const bubbleTone = isCustomer
     ? 'border border-slate-200 bg-white text-slate-800'
     : isHuman
-      ? 'bg-blue-700 text-white'
+      ? 'bg-primaire text-white'
       : 'bg-slate-700 text-white';
 
   const tailTone = isCustomer
     ? 'bg-white border-b border-l border-slate-200'
     : isHuman
-      ? 'bg-blue-700'
+      ? 'bg-primaire'
       : 'bg-slate-700';
 
   const senderLabel = isCustomer ? 'Client' : isHuman ? 'Vous' : 'Agent IA';
@@ -26,7 +26,7 @@ export function ChatBubble({ message }: { message: ChatMessage }) {
   return (
     <div className={`flex ${isCustomer ? 'justify-start' : 'justify-end'}`} aria-label={`Message de ${senderLabel}`}>
       <div
-        className={`relative max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-6 shadow-sm sm:max-w-[72%] ${
+        className={`relative max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-6 shadow-sm sm:max-w-[72%] ${
           isCustomer ? 'rounded-bl-md' : 'rounded-br-md'
         } ${bubbleTone}`}
       >

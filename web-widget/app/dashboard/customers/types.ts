@@ -10,7 +10,7 @@ export const TABS: Array<{
   { value: 'REQUIRES_ATTENTION', label: 'Action requise', badgeClass: 'bg-red-500', countKey: 'requiresAttention' },
   { value: 'HOT_LEAD', label: 'Hot Leads', badgeClass: 'bg-amber-500', countKey: 'hotLead' },
   { value: 'AI_HANDLING', label: 'Géré par l’IA', badgeClass: 'bg-sky-500', countKey: 'aiHandling' },
-  { value: 'HUMAN_TAKEN', label: 'Pris en charge', badgeClass: 'bg-blue-500', countKey: 'humanTaken' },
+  { value: 'HUMAN_TAKEN', label: 'Pris en charge', badgeClass: 'bg-primaire', countKey: 'humanTaken' },
   { value: 'RESOLVED', label: 'Résolu', badgeClass: 'bg-emerald-500', countKey: 'resolved' },
 ];
 
@@ -32,8 +32,8 @@ export const STATUS_META: Record<ConversationStatus, { label: string; className:
   },
   HUMAN_TAKEN: {
     label: 'Pris en charge',
-    className: 'border-blue-200 bg-blue-50 text-blue-700',
-    dotClass: 'bg-blue-500',
+    className: 'border-bordure bg-surface text-primaire',
+    dotClass: 'bg-primaire',
   },
   RESOLVED: {
     label: 'Résolu',

@@ -192,7 +192,14 @@ public class LiveChatDebouncer {
         log.info("🚀 Flushing debounced messages (count={}) for sellerId={} phone={}",
                 messages.size(), sellerId, LogSanitizer.sanitize(phone));
 
-        submitAiInference(sellerId, phone, combinedContent);
+        InternalChatController.LogMessageRequest lastMessage = messages.get(messages.size() - 1);
+        submitAiInference(
+                sellerId,
+                phone,
+                combinedContent,
+                lastMessage.conversationId(),
+                lastMessage.messageId()
+        );
     }
 
     private FlushResult drainDueMessages(UUID sellerId, String phone) {
@@ -258,10 +265,16 @@ public class LiveChatDebouncer {
         }
     }
 
-    private void submitAiInference(UUID sellerId, String phone, String combinedContent) {
+    private void submitAiInference(
+            UUID sellerId,
+            String phone,
+            String combinedContent,
+            UUID conversationId,
+            String messageId
+    ) {
         try {
             CompletableFuture.runAsync(
-                    () -> triggerAiInference(sellerId, phone, combinedContent),
+                    () -> triggerAiInference(sellerId, phone, combinedContent, conversationId, messageId),
                     aiCallExecutor
             );
         } catch (RejectedExecutionException e) {
@@ -287,7 +300,13 @@ public class LiveChatDebouncer {
     private record DebounceKey(UUID sellerId, String phone) {
     }
 
-    private void triggerAiInference(UUID sellerId, String phone, String message) {
+    private void triggerAiInference(
+            UUID sellerId,
+            String phone,
+            String message,
+            UUID conversationId,
+            String messageId
+    ) {
         try {
             String sellerName = sellerRepository.findById(sellerId)
                     .map(s -> s.getName())
@@ -297,7 +316,9 @@ public class LiveChatDebouncer {
                     sellerId,
                     phone,
                     message,
-                    sellerName
+                    sellerName,
+                    conversationId,
+                    messageId
             );
 
             AiModels.ChatResponse aiResponse = aiServiceClient.chat(aiRequest);

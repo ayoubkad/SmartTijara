@@ -885,7 +885,6 @@ export default function CustomersPage() {
                   />
 
                   <CustomerStatsStrip
-                    customerPhone={selectedConversation.customerPhone}
                     conversationId={selectedConversation.id}
                   />
 

@@ -34,9 +34,8 @@ async def test_submit_order_duplicate_same_quantity():
             seller_id=seller_id,
             conversation_id="conv-1",
             user_id="212612345678",
-            customer_name="Ahmed",
-            phone_number="0612345678",
-            whatsapp_phone="212612345678",
+            delivery_name="Ahmed",
+            delivery_phone="0612345678",
             city="Casablanca",
             address="Maarif",
             product_name="MacBook Air M4",
@@ -52,7 +51,37 @@ async def test_submit_order_duplicate_same_quantity():
 
 
 @pytest.mark.asyncio
-async def test_submit_order_amendment_different_quantity():
+@pytest.mark.parametrize(
+    ("conversation_id", "message_id", "expected_error"),
+    [
+        ("conv-1", None, "message_id is required for AI order idempotency"),
+        (None, "msg-1", "conversation_id is required for AI order idempotency"),
+    ],
+)
+async def test_submit_order_requires_stable_message_and_conversation_identity(
+    conversation_id, message_id, expected_error
+):
+    with patch("app.main.http_post", new_callable=AsyncMock) as mock_post:
+        with pytest.raises(ValueError, match=expected_error):
+            await submit_order_to_gateway(
+                seller_id="dfc1efb4-28b9-42b0-804d-9971f96ec441",
+                conversation_id=conversation_id,
+                user_id="212612345678",
+                message_id=message_id,
+                delivery_name="Ahmed",
+                delivery_phone="0612345678",
+                city="Casablanca",
+                address="Maarif",
+                product_name="MacBook Air M4",
+                target_product_id="prod-1",
+                quantity=1,
+            )
+
+        mock_post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_creation_retry_never_claims_amendment():
     seller_id = "dfc1efb4-28b9-42b0-804d-9971f96ec441"
     
     mock_resp = MagicMock()
@@ -72,9 +101,8 @@ async def test_submit_order_amendment_different_quantity():
             seller_id=seller_id,
             conversation_id="conv-1",
             user_id="212612345678",
-            customer_name="Fatima",
-            phone_number="0658957078",
-            whatsapp_phone="212658957078",
+            delivery_name="Fatima",
+            delivery_phone="0658957078",
             city="Casablanca",
             address="Maarif",
             product_name="HP Pavilion 15",
@@ -84,8 +112,8 @@ async def test_submit_order_amendment_different_quantity():
             message_id="msg-amend"
         )
         
-        assert "طلبك السابق برقم (#CMD-000004) مسجل بكمية 1" in reply
-        assert "تم إشعار التاجر برغبتك في تعديل الكمية إلى 3 قطعة" in reply
+        assert "لم يتم تكرار الطلب" in reply
+        assert "تم إشعار التاجر" not in reply
 
 
 @pytest.mark.asyncio
@@ -115,9 +143,8 @@ async def test_submit_order_multi_item_cart():
             seller_id=seller_id,
             conversation_id="conv-pc",
             user_id="212670112233",
-            customer_name="Radouane",
-            phone_number="0670112233",
-            whatsapp_phone="212670112233",
+            delivery_name="Radouane",
+            delivery_phone="0670112233",
             city="Tangier",
             address="Mesnana",
             items=pc_items,
@@ -129,6 +156,11 @@ async def test_submit_order_multi_item_cart():
         called_args, called_kwargs = mock_post.call_args
         sent_payload = called_kwargs["json"]
         assert sent_payload["sellerId"] == seller_id
+        assert sent_payload["conversationId"] == "conv-pc"
+        assert sent_payload["deliveryName"] == "Radouane"
+        assert sent_payload["deliveryPhone"] == "0670112233"
+        assert "customerId" not in sent_payload
+        assert "whatsappPhone" not in sent_payload
         assert len(sent_payload["items"]) == 5
         assert sent_payload["items"][0]["productName"] == "AMD Ryzen 5 5600X"
         assert sent_payload["items"][1]["agreedUnitPrice"] == 3600.0
@@ -156,9 +188,8 @@ async def test_submit_order_409_insufficient_stock():
             seller_id=seller_id,
             conversation_id="conv-stockout",
             user_id="212670112233",
-            customer_name="Radouane",
-            phone_number="0670112233",
-            whatsapp_phone="212670112233",
+            delivery_name="Radouane",
+            delivery_phone="0670112233",
             city="Tangier",
             address="Mesnana",
             product_name="MSI RTX 3060",
@@ -206,9 +237,8 @@ async def test_submit_order_409_recheck_success():
             seller_id=seller_id,
             conversation_id="conv-1",
             user_id="212612345678",
-            customer_name="Youssef",
-            phone_number="0612345678",
-            whatsapp_phone="212612345678",
+            delivery_name="Youssef",
+            delivery_phone="0612345678",
             city="Casablanca",
             address="Centre",
             product_name="MacBook Air M4",
@@ -218,8 +248,8 @@ async def test_submit_order_409_recheck_success():
             message_id="msg-409"
         )
         
-        mock_sleep.assert_called_once_with(1.5)
-        assert "طلبك مسجل ومأكد بالفعل برقم (#CMD-000004)" in reply
+        mock_get.assert_not_awaited()
+        assert "طلبك قيد المعالجة" in reply
 
 
 @pytest.mark.asyncio
@@ -246,9 +276,8 @@ async def test_submit_order_409_fallback_not_found():
             seller_id=seller_id,
             conversation_id="conv-1",
             user_id="212612345678",
-            customer_name="Youssef",
-            phone_number="0612345678",
-            whatsapp_phone="212612345678",
+            delivery_name="Youssef",
+            delivery_phone="0612345678",
             city="Casablanca",
             address="Centre",
             product_name="MacBook Air M4",
@@ -258,8 +287,8 @@ async def test_submit_order_409_fallback_not_found():
             message_id="msg-409-fallback"
         )
         
-        mock_sleep.assert_called_once_with(1.5)
-        assert "طلبك قيد المعالجة حالياً. سيتم إشعارك فور اكتمال التأكيد." in reply
+        mock_get.assert_not_awaited()
+        assert "طلبك قيد المعالجة حالياً" in reply
 
 
 @pytest.mark.asyncio
@@ -294,9 +323,8 @@ async def test_submit_order_409_signature_mismatch_returns_in_progress():
             seller_id=seller_id,
             conversation_id="conv-1",
             user_id="212612345678",
-            customer_name="Youssef",
-            phone_number="0612345678",
-            whatsapp_phone="212612345678",
+            delivery_name="Youssef",
+            delivery_phone="0612345678",
             city="Casablanca",
             address="Centre",
             product_name="MacBook Air M4",
@@ -386,18 +414,38 @@ def test_canonical_idempotency_key_aggregation_and_ordering():
     assert key_a == key_c, "Split duplicate items should aggregate and produce identical key"
 
 
-def test_idempotency_key_msg_id_scoping():
+@pytest.mark.asyncio
+async def test_idempotency_key_msg_id_scoping():
     seller_id = "dfc1efb4-28b9-42b0-804d-9971f96ec441"
     conv_id = "conv-1"
-    prod_id = "prod-1"
-    qty = 2
-    
-    key1 = hashlib.sha256(f"{seller_id}:{conv_id}:{prod_id}:{qty}:msg-100".encode()).hexdigest()
-    key2 = hashlib.sha256(f"{seller_id}:{conv_id}:{prod_id}:{qty}:msg-101".encode()).hexdigest()
-    key_same = hashlib.sha256(f"{seller_id}:{conv_id}:{prod_id}:{qty}:msg-100".encode()).hexdigest()
-    
-    assert key1 != key2
-    assert key1 == key_same
+    cart = [{"product_id": "prod-1", "product_name": "Item 1", "quantity": 2}]
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 201
+    mock_resp.content = b'{"duplicate": false, "orderNumber": "CMD-000100"}'
+    mock_resp.json.return_value = {"duplicate": False, "orderNumber": "CMD-000100"}
+
+    async def submit(message_id):
+        await submit_order_to_gateway(
+            seller_id=seller_id,
+            conversation_id=conv_id,
+            user_id="212612345678",
+            message_id=message_id,
+            delivery_name="Ahmed",
+            delivery_phone="0612345678",
+            city="Casablanca",
+            address="Maarif",
+            items=cart,
+        )
+
+    with patch("app.main.http_post", new_callable=AsyncMock, return_value=mock_resp) as mock_post:
+        await submit("msg-100")
+        await submit("msg-101")
+        await submit("msg-100")
+
+    keys = [call.kwargs["json"]["idempotencyKey"] for call in mock_post.await_args_list]
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
 
 
 def test_phone_normalization_3way_parity():
@@ -415,3 +463,39 @@ def test_phone_normalization_3way_parity():
     ]
     for raw, expected in test_vectors:
         assert normalize_moroccan_phone_py(raw) == expected, f"Failed for {raw}"
+
+@pytest.mark.asyncio
+async def test_explicit_delivery_amendment_omits_cart_and_uses_stable_identity():
+    from app.main import amend_order_to_gateway
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"amended": True, "duplicate": False}
+    with patch("app.main.http_post", new_callable=AsyncMock, return_value=response) as post:
+        await amend_order_to_gateway("seller", "conv", "M2", {"address": "New", "amendmentKey": "untrusted"})
+        payload = post.call_args.kwargs["json"]
+        assert payload == {"sellerId": "seller", "conversationId": "conv", "messageId": "M2", "shippingAddress": "New"}
+        assert post.call_args.args[0].endswith("/api/internal/orders/amend")
+
+@pytest.mark.asyncio
+async def test_amendment_ambiguity_returns_order_choices():
+    from app.main import amend_order_to_gateway
+    response = MagicMock(status_code=409)
+    response.json.return_value = {"errorCode": "AMBIGUOUS_TARGET_ORDER"}
+    active = MagicMock(status_code=200)
+    active.json.return_value = [{"orderNumber": "CMD-000001", "items": [{"productName": "A", "quantity": 1}]}]
+    with patch("app.main.http_post", new_callable=AsyncMock, return_value=response) as post, patch("app.main.http_get", new_callable=AsyncMock, return_value=active):
+        reply = await amend_order_to_gateway("s", "c", "M2", {"desired_items": [{"product_id": "a", "quantity": 2}]})
+        assert "CMD-000001" in reply and "never guess" in reply
+        assert post.call_count == 1
+        assert post.call_args.kwargs["json"]["desiredItems"] == [{"productId": "a", "quantity": 2}]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["ORDER_NOT_AMENDABLE", "EMPTY_CART_NOT_ALLOWED", "NO_AMENDABLE_ORDER", "INSUFFICIENT_STOCK"])
+async def test_amendment_rejection_never_creates_new_order(code):
+    from app.main import amend_order_to_gateway
+    response = MagicMock(status_code=409)
+    response.json.return_value = {"errorCode": code}
+    with patch("app.main.http_post", new_callable=AsyncMock, return_value=response) as post:
+        reply = await amend_order_to_gateway("s", "c", "M", {"desired_items": []})
+        assert code in reply
+        assert post.call_count == 1
+        assert post.call_args.args[0].endswith("/amend")

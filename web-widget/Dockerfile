@@ -1,8 +1,10 @@
+FROM smarttijara-web-widget AS base
+
 FROM node:20-alpine
 
 WORKDIR /app
+COPY --from=base /app/node_modules ./node_modules
 COPY package.json package-lock.json ./
-RUN npm install
 
 COPY . .
 

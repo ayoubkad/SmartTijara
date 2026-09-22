@@ -3,6 +3,7 @@ import axios, {
   InternalAxiosRequestConfig,
   AxiosResponse,
 } from 'axios';
+import { installReadRateLimitRetry } from './rateLimitRetry';
 
 // ─── Auth Storage ────────────────────────────────────────────────────────────
 
@@ -304,6 +305,7 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
 // ─── Request Interceptor ─────────────────────────────────────────────────────
 
 [api, longRunningApi].forEach(instance => {
+  installReadRateLimitRetry(instance);
   instance.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
     if (isUnsafeMethod(config.method)) {
       await ensureCsrfCookie();
@@ -401,20 +403,8 @@ export async function getConversationDetail(
   url.searchParams.set('limit', limit.toString());
   if (cacheBuster) url.searchParams.set('_t', cacheBuster.toString());
 
-  const token = authStorage.getToken();
-  const res = await fetch(url.toString(), {
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {})
-    },
-    cache: 'no-store'
-  });
-  
-  if (!res.ok) {
-    throw new Error('Failed to load conversation details');
-  }
-  return res.json();
+  const response = await api.get<ConversationDetail>(url.toString());
+  return response.data;
 }
 
 export async function takeoverConversation(conversationId: string): Promise<ConversationSummary> {
@@ -507,23 +497,19 @@ export interface OrderDTO {
 }
 
 export interface GetCustomerOrdersParams {
-  conversationId?: string;
-  phone?: string;
+  conversationId: string;
 }
 
 export async function getCustomerOrders(
-  paramsOrPhone: string | GetCustomerOrdersParams
+  paramsOrId: string | GetCustomerOrdersParams
 ): Promise<OrderDTO[]> {
-  if (typeof paramsOrPhone === 'string') {
-    const response = await api.get<OrderDTO[]>(`/api/orders/customer/${encodeURIComponent(paramsOrPhone)}`);
-    return response.data;
+  const conversationId = typeof paramsOrId === 'string' ? paramsOrId : paramsOrId?.conversationId;
+  if (!conversationId) {
+    throw new Error('conversationId is required to fetch customer orders');
   }
-  const { conversationId, phone } = paramsOrPhone;
-  const params: Record<string, string> = {};
-  if (conversationId) params.conversationId = conversationId;
-  if (phone) params.phone = phone;
-
-  const response = await api.get<OrderDTO[]>('/api/orders/customer', { params });
+  const response = await api.get<OrderDTO[]>('/api/orders/customer', {
+    params: { conversationId },
+  });
   return response.data;
 }
 
@@ -547,4 +533,3 @@ export async function updateOrderStatus(
 }
 
 export default api;
-

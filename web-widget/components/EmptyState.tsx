@@ -27,7 +27,7 @@ export function EmptyState({
 
   return (
     <div className={`flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-10 text-center shadow-premium ${className}`}>
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-700 ring-1 ring-blue-100">
+      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-fond text-primaire ring-1 ring-bordure">
         <Icon className="h-6 w-6" />
       </div>
       <h3 className="mt-4 text-base font-semibold tracking-tight text-slate-900">{title}</h3>

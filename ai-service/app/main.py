@@ -50,6 +50,11 @@ class GeminiMaxQuotaExhaustedError(Exception):
     pass
 
 
+class GeminiDailyQuotaExceededError(Exception):
+    """Raised when the daily requests-per-day (RPD) limit for the AI provider is exceeded."""
+    pass
+
+
 class GeminiServerUnavailableError(Exception):
     """Raised when 503 ServerError backoff violates the outer lock time budget."""
     pass
@@ -93,12 +98,14 @@ GEMINI_MODEL = "gemini-2.5-flash"
 GEMINI_DEFAULT_DEADLINE_SECONDS = float(os.getenv("GEMINI_DEFAULT_DEADLINE_SECONDS", "55"))
 GEMINI_SINGLE_CALL_TIMEOUT_SECONDS = float(os.getenv("GEMINI_SINGLE_CALL_TIMEOUT_SECONDS", "20"))
 DEFAULT_FALLBACK_REPLY = "سمح ليا بزاف، كاين شوية د الـضغط على الـطلبات فهاد الـدقيقة ومـا دازش الـرد ديالي. غير واحد شويا وعـاود هـضر معايا لله احفظك"
+DAILY_QUOTA_EXHAUSTED_REPLY = "سمح ليا بزاف، كاين ضغط كبير على الخدمة اليوم ومـا قدرتش نجاوبك دابا. غادي نتواصلو معاك فـ أقرب وقت ممكن إن شاء الله."
 UNCLEAR_MESSAGE_REPLY = "سمح ليا، ما فهمتش مزيان الرسالة ديالك. عاود كتب ليا شنو بغيتي بوضوح، مثلاً اسم المنتج ولا السؤال ديالك."
 AI_SERVICE_ROLE = os.getenv("AI_SERVICE_ROLE", "all").strip().lower()
 RUN_BACKGROUND_WORKERS = AI_SERVICE_ROLE in {"all", "worker", "workers", "background"}
 HTTP_MAX_CONNECTIONS = int(os.getenv("AI_HTTP_MAX_CONNECTIONS", "200"))
 HTTP_MAX_KEEPALIVE_CONNECTIONS = int(os.getenv("AI_HTTP_MAX_KEEPALIVE_CONNECTIONS", "50"))
-AI_PROVIDER_CONCURRENCY = int(os.getenv("AI_PROVIDER_CONCURRENCY", "8"))
+AI_PROVIDER_CONCURRENCY = int(os.getenv("AI_PROVIDER_CONCURRENCY", "4"))
+AI_PROVIDER_MAX_RPD = int(os.getenv("AI_PROVIDER_MAX_RPD", "0"))
 AI_PROVIDER_LIMIT_MODE = os.getenv("AI_PROVIDER_LIMIT_MODE", "redis").strip().lower()
 AI_PROVIDER_SLOT_TTL_SECONDS = float(os.getenv("AI_PROVIDER_SLOT_TTL_SECONDS", "90.0"))
 AI_PROVIDER_WAIT_POLL_SECONDS = float(os.getenv("AI_PROVIDER_WAIT_POLL_SECONDS", "0.05"))
@@ -221,6 +228,40 @@ def normalize_phone(phone: Optional[str]) -> str:
     if len(digits) == 9 and digits[0] in ("5", "6", "7"):
         return "212" + digits
     return digits
+
+
+async def check_and_increment_daily_quota(provider: str = "gemini") -> int:
+    """
+    Checks and pre-increments the daily provider request counter in Redis.
+    Uses UTC date (YYYY-MM-DD). Google AI Studio resets quota at midnight Pacific Time,
+    which corresponds to early morning UTC; using UTC gives a clean, consistent 24h rolling budget.
+    Raises GeminiDailyQuotaExceededError if AI_PROVIDER_MAX_RPD > 0 and the limit has been reached.
+    """
+    if AI_PROVIDER_MAX_RPD <= 0:
+        return 0
+
+    now_utc = datetime.now(timezone.utc)
+    date_str = now_utc.strftime("%Y-%m-%d")
+    key = f"smarttijara:ai_provider:daily_requests:{provider}:{date_str}"
+    try:
+        current_count = await dashboard_redis.incr(key)
+        if current_count == 1:
+            await dashboard_redis.expire(key, 172800)  # 48 hours TTL
+
+        if current_count > AI_PROVIDER_MAX_RPD:
+            log.warning(
+                "Daily quota reached for %s: %d/%d requests on %s. Cut-off triggered.",
+                provider, current_count, AI_PROVIDER_MAX_RPD, date_str
+            )
+            raise GeminiDailyQuotaExceededError(
+                f"Daily quota reached for {provider}: {current_count}/{AI_PROVIDER_MAX_RPD} RPD"
+            )
+        return current_count
+    except GeminiDailyQuotaExceededError:
+        raise
+    except Exception as err:
+        log.debug("Failed to check daily quota counter in Redis: %s", err)
+        return 0
 
 
 async def _acquire_distributed_provider_slot(provider: str, deadline: float) -> tuple[str, str]:
@@ -454,11 +495,12 @@ Existing confirmed orders already recorded for this customer in this conversatio
 {active_orders_context}
 
 CRITICAL RULES FOR ACTIVE ORDERS:
-- Check this list before taking any action. If the customer mentions an item that is ALREADY listed in <active_orders> (e.g. they resend shipping details, follow up, or say "zid m3aha..."):
-  1. DO NOT call `submit_order` again for this item! Calling it again creates a duplicate order and charges the customer twice.
-  2. Reassure the customer that this item is ALREADY confirmed and recorded under its order number, and will be shipped together to their address.
-  3. ONLY call `submit_order` if the customer explicitly states they want to buy ANOTHER / ADDITIONAL unit (e.g. "زيدني حبة ثانية", "بغيت جوج بياسات ماشي غير وحدة").
-- In your reply, always state the exact, accurate count of all items ordered so far without contradiction.
+- `submit_order` creates a NEW purchase, even when its cart matches an existing order.
+- For an explicit change to an existing order, call `amend_order`. Cart similarity never determines intent.
+- For quantity/add/remove changes, desired_items is the COMPLETE final cart. For delivery-only changes omit desired_items.
+- Only CONFIRMED orders can be amended. Never create an order as fallback for a rejected amendment.
+- If multiple confirmed orders exist, ask the customer to choose by order number and concise item summaries. Never guess.
+- A follow-up or retry is not a new purchase; report the recorded order accurately.
 </active_orders>
 """
 
@@ -497,8 +539,8 @@ Language: Professional, friendly Moroccan Darija (الدارجة المغربي�
      * MULTI-ITEM ORDERS & PC BUILDS (سلة الشراء أو تجميعات البيسي):
        إذا طلب الزبون تجميعة كاملة أو عدة منتجات معاً (مثل معالج + كارت شاشة + رام + قرص صلب + علبة، أو عدة قطع مختلفة)، يجب جمع كل هذه المنتجات معاً في استدعاء واحد لأداة `submit_order` باستخدام مصفوفة `items` (تحتوي على product_id و product_name و quantity و agreed_unit_price لكل منتج).
        إياك أن تسجل منتجاً واحداً وتتجاهل البقية! وإياك أن تستدعي submit_order عدة مرات منفصلة لنفس التجميعة!
-     * Check if product was already ordered in <active_orders> or in recent conversation turns: if already ordered, DO NOT call `submit_order`. Reassure the customer that it is already registered.
-     * Once all fields are ready and product is NOT a duplicate, call `submit_order`.
+     * Distinguish explicit NEW purchase intent (submit_order), explicit changes (amend_order), and follow-up questions. Never infer intent from cart similarity.
+     * Once all fields are ready and the customer confirms a NEW purchase, call `submit_order`.
 
 3. [PRODUCT_DISCOVERY]
    - Trigger: Inquiries about price, specs, stock, photos, or recommendations.
@@ -571,8 +613,8 @@ submit_order_tool = types.Tool(
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
-                    "customer_name": types.Schema(type="STRING", description="اسم الزبون الكامل"),
-                    "phone_number": types.Schema(type="STRING", description="رقم هاتف الزبون للتوصيل"),
+                    "delivery_name": types.Schema(type="STRING", description="اسم مستلم الطلب للتوصيل، وقد يختلف عن صاحب المحادثة"),
+                    "delivery_phone": types.Schema(type="STRING", description="رقم الاتصال بمستلم الطلب للتوصيل فقط، وليس هوية صاحب المحادثة"),
                     "city": types.Schema(type="STRING", description="مدينة الزبون"),
                     "address": types.Schema(type="STRING", description="عنوان التوصيل"),
                     "product_name": types.Schema(type="STRING", description="اسم المنتج (في حال طلب منتج واحد فقط)"),
@@ -594,11 +636,56 @@ submit_order_tool = types.Tool(
                         )
                     )
                 },
-                required=["customer_name", "phone_number", "city", "address"]
+                required=["delivery_name", "delivery_phone", "city", "address"]
             )
         )
     ]
 )
+
+
+amend_order_tool = types.Tool(function_declarations=[types.FunctionDeclaration(
+    name="amend_order",
+    description="Explicitly amend an existing CONFIRMED order. Preserve its number. desired_items is optional and, when supplied, is the COMPLETE final cart, never an incremental addition. Omit it for delivery-only changes. Ask which order if ambiguous. Never fall back to submit_order.",
+    parameters=types.Schema(type="OBJECT", properties={
+        "order_number": types.Schema(type="STRING", description="Customer-selected CMD order number; omit only when exactly one confirmed order exists"),
+        "desired_items": types.Schema(type="ARRAY", items=types.Schema(type="OBJECT", properties={
+            "product_id": types.Schema(type="STRING"),
+            "quantity": types.Schema(type="INTEGER"),
+        }, required=["product_id", "quantity"])),
+        "delivery_name": types.Schema(type="STRING"),
+        "delivery_phone": types.Schema(type="STRING"),
+        "city": types.Schema(type="STRING"),
+        "address": types.Schema(type="STRING"),
+    })
+)])
+
+async def amend_order_to_gateway(seller_id, conversation_id, message_id, args):
+    if not conversation_id or not message_id:
+        raise ValueError("Stable conversation_id and message_id are required for amendment")
+    payload = {"sellerId": seller_id, "conversationId": conversation_id, "messageId": message_id}
+    for source, target in {"order_number": "orderNumber", "delivery_name": "deliveryName",
+                           "delivery_phone": "deliveryPhone", "city": "shippingCity", "address": "shippingAddress"}.items():
+        if source in args:
+            payload[target] = args[source]
+    if "desired_items" in args:
+        payload["desiredItems"] = [{"productId": i.get("product_id"), "quantity": i.get("quantity")}
+                                   for i in args["desired_items"]]
+    try:
+        response = await http_post(f"{get_gateway_internal_base_url()}/api/internal/orders/amend", json=payload, timeout=10.0)
+        data = response.json()
+        if response.status_code == 200:
+            return json.dumps(data, ensure_ascii=False)
+        if data.get("errorCode") == "AMBIGUOUS_TARGET_ORDER":
+            active = await http_get(f"{get_gateway_internal_base_url()}/api/internal/orders/active",
+                                    params={"sellerId": seller_id, "conversationId": conversation_id}, timeout=3.0)
+            active.raise_for_status()
+            choices = [{"orderNumber": o.get("orderNumber"), "items": [
+                {"productName": i.get("productName"), "quantity": i.get("quantity")} for i in o.get("items", [])
+            ]} for o in active.json()]
+            return json.dumps({"errorCode": "AMBIGUOUS_TARGET_ORDER", "instruction": "Ask the customer to choose an order; never guess or submit a new order", "orders": choices}, ensure_ascii=False)
+        return json.dumps({"error": data, "instruction": "Amendment did not succeed. Explain the error; do not create a new order."}, ensure_ascii=False)
+    except (httpx.HTTPError, ValueError):
+        return "تعذر تأكيد تعديل الطلب. أعد المحاولة بنفس الطلب؛ لا تسجل طلباً جديداً."
 
 
 # ─────────────────────────────────────────────
@@ -617,6 +704,20 @@ class MetricSummary(BaseModel):
     hot_leads_count: int
     ai_handling_count: int
     resolved_today_count: int
+    converted_customers_count: int = 0
+    whatsapp_conversations_count: int = 0
+    confirmed_orders_count: int = 0
+    orders_today_count: int = 0
+    confirmed_revenue: float = 0.0
+    revenue_today: float = 0.0
+    average_order_value: Optional[float] = None
+    trend_percentage: Optional[float] = None
+
+
+class DailyPoint(BaseModel):
+    day: str
+    orders: int
+    revenue: float
 
 
 class UrgentConversationOut(BaseModel):
@@ -632,17 +733,21 @@ class PerformanceWeeklySummary(BaseModel):
     conversations_count: int
     hot_leads_count: int
     resolved_count: int
+    orders_count: int = 0
+    revenue: float = 0.0
 
 
 class DashboardMetricsCachePayload(BaseModel):
     """Postgres-backed dashboard slice. WhatsApp/agent flags are never cached."""
 
-    cache_version: int = 3
+    cache_version: int = 5
     cached_at: str = Field(default_factory=utc_now_iso)
     last_message_at: Optional[str] = None
     metrics: MetricSummary
     urgent_conversations: List[UrgentConversationOut]
     performance_weekly: PerformanceWeeklySummary
+    orders_daily: List[DailyPoint] = Field(default_factory=list)
+    customers_count: int = 0
 
 
 class DashboardOverviewResponse(BaseModel):
@@ -657,6 +762,8 @@ class DashboardOverviewResponse(BaseModel):
     metrics: MetricSummary
     urgent_conversations: List[UrgentConversationOut]
     performance_weekly: PerformanceWeeklySummary
+    orders_daily: List[DailyPoint] = Field(default_factory=list)
+    customers_count: int = 0
 
 
 class WhatsAppStatusResponse(BaseModel):
@@ -726,7 +833,7 @@ class BufferedMessage(BaseModel):
     timestamp: float  # Unix timestamp
     seller_id: str
     sender_phone: str
-    message_id: Optional[str] = None
+    message_id: str = Field(..., min_length=1)
     audio_base64: Optional[str] = None
     image_base64: Optional[str] = None
     mimetype: Optional[str] = None
@@ -820,7 +927,15 @@ def load_dashboard_metrics_cache(cached_data: str, merchant_id: str) -> Optional
     if not isinstance(payload, dict) or "performance_weekly" not in payload:
         log.info("Dashboard overview cache payload is stale for merchant %s; refreshing from Postgres.", merchant_id)
         return None
-    if payload.get("cache_version") != 3 or "whatsapp_connected" in payload or "whatsapp_qrcode" in payload:
+    cached_metrics = payload.get("metrics")
+    if (
+        payload.get("cache_version") != 5
+        or "whatsapp_connected" in payload
+        or "whatsapp_qrcode" in payload
+        or not isinstance(cached_metrics, dict)
+        or "converted_customers_count" not in cached_metrics
+        or "whatsapp_conversations_count" not in cached_metrics
+    ):
         log.info("Dashboard overview cache payload is legacy for merchant %s; refreshing from Postgres.", merchant_id)
         return None
     try:
@@ -895,6 +1010,8 @@ def build_dashboard_overview_response(
         metrics: MetricSummary,
         urgent_conversations: List[UrgentConversationOut],
         performance_weekly: PerformanceWeeklySummary,
+        orders_daily: Optional[List[DailyPoint]] = None,
+        customers_count: int = 0,
 ) -> DashboardOverviewResponse:
     return DashboardOverviewResponse(
         agent_online=agent_online,
@@ -908,6 +1025,8 @@ def build_dashboard_overview_response(
         metrics=metrics,
         urgent_conversations=urgent_conversations,
         performance_weekly=performance_weekly,
+        orders_daily=orders_daily or [],
+        customers_count=customers_count,
     )
 
 
@@ -925,6 +1044,8 @@ async def merge_dashboard_with_live_connectivity(
         metrics=metrics_cache.metrics,
         urgent_conversations=metrics_cache.urgent_conversations,
         performance_weekly=metrics_cache.performance_weekly,
+        orders_daily=metrics_cache.orders_daily,
+        customers_count=metrics_cache.customers_count,
     )
 
 
@@ -956,7 +1077,7 @@ EVOLUTION_DISCONNECTED_STATES = frozenset(
 WA_STATUS_READY = "READY"
 WA_STATUS_DISCONNECTED = "DISCONNECTED"
 WA_STATUS_AWAITING_SCAN = "AWAITING_SCAN"
-DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:"
+DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:"
 DASHBOARD_CACHE_TTL_CONNECTED_SEC = 1800
 DASHBOARD_CACHE_TTL_DISCONNECTED_SEC = 1800
 DASHBOARD_CACHE_FRESH_TTL_SEC = max(
@@ -1217,43 +1338,105 @@ async def finalize_whatsapp_refresh_redis(redis, merchant_id: str) -> None:
 
 
 DASHBOARD_OVERVIEW_POSTGRES_QUERY = """
-                                    WITH aggregate_metrics
-                                        AS (SELECT COUNT(*) FILTER (WHERE status = 'REQUIRES_ATTENTION') AS requires_attention_count, COUNT(*) FILTER (WHERE status = 'HOT_LEAD') AS hot_leads_count, COUNT(*) FILTER (WHERE status = 'AI_HANDLING') AS ai_handling_count, COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $2) AS resolved_today_count, COUNT(*) FILTER (WHERE updated_at >= $3) AS weekly_conversations_count, COUNT(*) FILTER (WHERE status = 'HOT_LEAD' AND updated_at >= $3) AS weekly_hot_leads_count, COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $3) AS weekly_resolved_count, MAX(last_activity) AS last_message_at
-                                            FROM conversations
-                                            WHERE seller_id = $1
-                                        ::uuid
-                                        )
-                                       , urgent_conversations AS (
-                                    SELECT COALESCE (
-                                        jsonb_agg(
-                                        jsonb_build_object(
-                                        'id', id, 'customer_name', customer_name, 'phone', customer_phone, 'last_message_content', last_message, 'classification', status, 'updated_at', updated_at
-                                        )
-                                        ORDER BY updated_at DESC
-                                        ), '[]'::jsonb
-                                        ) AS rows
-                                    FROM (
-                                        SELECT
-                                        id, customer_name, customer_phone, last_message, status, updated_at
-                                        FROM conversations
-                                        WHERE seller_id = $1::uuid
-                                        AND status = 'REQUIRES_ATTENTION'
-                                        ORDER BY updated_at DESC
-                                        LIMIT 5
-                                        ) urgent
-                                        )
-                                    SELECT aggregate_metrics.requires_attention_count,
-                                           aggregate_metrics.hot_leads_count,
-                                           aggregate_metrics.ai_handling_count,
-                                           aggregate_metrics.resolved_today_count,
-                                           aggregate_metrics.weekly_conversations_count,
-                                           aggregate_metrics.weekly_hot_leads_count,
-                                           aggregate_metrics.weekly_resolved_count,
-                                           aggregate_metrics.last_message_at,
-                                           urgent_conversations.rows::text AS urgent_conversations
-                                    FROM aggregate_metrics
-                                             CROSS JOIN urgent_conversations; \
-                                    """
+WITH conv_metrics AS (
+    SELECT
+        COUNT(*) FILTER (WHERE status = 'REQUIRES_ATTENTION') AS requires_attention_count,
+        COUNT(*) FILTER (WHERE status = 'HOT_LEAD') AS hot_leads_count,
+        COUNT(*) FILTER (WHERE status = 'AI_HANDLING') AS ai_handling_count,
+        COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $2) AS resolved_today_count,
+        COUNT(*) FILTER (
+            WHERE last_message_id IS NOT NULL OR last_message IS NOT NULL
+        ) AS whatsapp_conversations_count,
+        COUNT(*) FILTER (
+            WHERE (last_message_id IS NOT NULL OR last_message IS NOT NULL)
+              AND EXISTS (
+                SELECT 1
+                FROM orders converted_order
+                WHERE converted_order.seller_id = conversations.seller_id
+                  AND converted_order.status != 'CANCELLED'
+                  AND converted_order.conversation_id = conversations.id
+            )
+        ) AS converted_customers_count,
+        COUNT(*) FILTER (
+            WHERE (last_message_id IS NOT NULL OR last_message IS NOT NULL)
+              AND created_at >= $3 AND created_at <= $4
+        ) AS weekly_conversations_count,
+        COUNT(*) FILTER (WHERE status = 'HOT_LEAD' AND updated_at >= $3 AND updated_at <= $4) AS weekly_hot_leads_count,
+        COUNT(*) FILTER (WHERE status = 'RESOLVED' AND updated_at >= $3 AND updated_at <= $4) AS weekly_resolved_count,
+        COUNT(*) AS customers_count,
+        MAX(last_activity) AS last_message_at
+    FROM conversations
+    WHERE seller_id = $1::uuid
+),
+order_metrics AS (
+    SELECT
+        COUNT(*) AS confirmed_orders_count,
+        COALESCE(SUM(total_amount), 0.00) AS confirmed_revenue,
+        COUNT(*) FILTER (WHERE created_at >= $2) AS orders_today_count,
+        COALESCE(SUM(total_amount) FILTER (WHERE created_at >= $2), 0.00) AS revenue_today,
+        COUNT(*) FILTER (WHERE created_at >= $3 AND created_at <= $4) AS weekly_orders_count,
+        COALESCE(SUM(total_amount) FILTER (WHERE created_at >= $3 AND created_at <= $4), 0.00) AS weekly_revenue,
+        COUNT(*) FILTER (WHERE created_at >= $5 AND created_at < $3) AS prev_weekly_orders_count,
+        COALESCE(SUM(total_amount) FILTER (WHERE created_at >= $5 AND created_at < $3), 0.00) AS prev_weekly_revenue
+    FROM orders
+    WHERE seller_id = $1::uuid
+      AND status != 'CANCELLED'
+),
+urgent_conversations AS (
+    SELECT COALESCE (
+        jsonb_agg(
+            jsonb_build_object(
+                'id', id, 'customer_name', customer_name, 'phone', customer_phone, 'last_message_content', last_message, 'classification', status, 'updated_at', updated_at
+            )
+            ORDER BY updated_at DESC
+        ), '[]'::jsonb
+    ) AS rows
+    FROM (
+        SELECT id, customer_name, customer_phone, last_message, status, updated_at
+        FROM conversations
+        WHERE seller_id = $1::uuid
+          AND status = 'REQUIRES_ATTENTION'
+        ORDER BY updated_at DESC
+        LIMIT 5
+    ) urgent
+)
+SELECT
+    conv_metrics.requires_attention_count,
+    conv_metrics.hot_leads_count,
+    conv_metrics.ai_handling_count,
+    conv_metrics.resolved_today_count,
+    conv_metrics.converted_customers_count,
+    conv_metrics.whatsapp_conversations_count,
+    conv_metrics.weekly_conversations_count,
+    conv_metrics.weekly_hot_leads_count,
+    conv_metrics.weekly_resolved_count,
+    conv_metrics.customers_count,
+    conv_metrics.last_message_at,
+    order_metrics.confirmed_orders_count,
+    order_metrics.confirmed_revenue,
+    order_metrics.orders_today_count,
+    order_metrics.revenue_today,
+    order_metrics.weekly_orders_count,
+    order_metrics.weekly_revenue,
+    order_metrics.prev_weekly_orders_count,
+    order_metrics.prev_weekly_revenue,
+    urgent_conversations.rows::text AS urgent_conversations
+FROM conv_metrics
+CROSS JOIN order_metrics
+CROSS JOIN urgent_conversations;
+"""
+
+DASHBOARD_DAILY_ORDERS_QUERY = """
+SELECT
+    (created_at AT TIME ZONE 'Africa/Casablanca')::date AS order_date,
+    COUNT(*) AS orders_count,
+    COALESCE(SUM(total_amount), 0.00) AS daily_revenue
+FROM orders
+WHERE seller_id = $1::uuid
+  AND status != 'CANCELLED'
+  AND created_at >= $2
+GROUP BY 1;
+"""
 
 
 def decode_dashboard_urgent_conversations(raw_urgent_rows: Any) -> List[UrgentConversationOut]:
@@ -1283,29 +1466,83 @@ def decode_dashboard_urgent_conversations(raw_urgent_rows: Any) -> List[UrgentCo
     return conversations
 
 
-def build_dashboard_metrics_cache_payload(row: Any) -> DashboardMetricsCachePayload:
+def build_dashboard_metrics_cache_payload(
+        row: Any,
+        daily_rows: Any = None,
+        today_start_casa: Any = None,
+) -> DashboardMetricsCachePayload:
     if row is None:
         raise ValueError("Dashboard overview aggregate query returned no row")
 
+    row_dict = dict(row) if hasattr(row, "keys") else (row if isinstance(row, dict) else {})
+
+    confirmed_orders = int(row_dict.get("confirmed_orders_count") or row_dict.get("orders_today_count") or 0)
+    confirmed_rev = float(row_dict.get("confirmed_revenue") or row_dict.get("revenue_today") or 0.0)
+    orders_today = int(row_dict.get("orders_today_count") or 0)
+    rev_today = float(row_dict.get("revenue_today") or 0.0)
+    aov = round(confirmed_rev / confirmed_orders, 2) if confirmed_orders > 0 else None
+
+    weekly_orders = int(row_dict.get("weekly_orders_count") or row_dict.get("orders_today_count") or 0)
+    prev_weekly_orders = row_dict.get("prev_weekly_orders_count")
+    if prev_weekly_orders is not None:
+        prev_orders_cnt = int(prev_weekly_orders)
+    else:
+        prev_orders_cnt = None
+
+    if prev_orders_cnt is not None and prev_orders_cnt > 0:
+        trend_percentage = round(((weekly_orders - prev_orders_cnt) / prev_orders_cnt) * 100.0, 1)
+    else:
+        trend_percentage = None
+
     metrics = MetricSummary(
-        requires_attention_count=row["requires_attention_count"] or 0,
-        hot_leads_count=row["hot_leads_count"] or 0,
-        ai_handling_count=row["ai_handling_count"] or 0,
-        resolved_today_count=row["resolved_today_count"] or 0,
+        requires_attention_count=int(row_dict.get("requires_attention_count") or 0),
+        hot_leads_count=int(row_dict.get("hot_leads_count") or 0),
+        ai_handling_count=int(row_dict.get("ai_handling_count") or 0),
+        resolved_today_count=int(row_dict.get("resolved_today_count") or 0),
+        converted_customers_count=int(row_dict.get("converted_customers_count") or 0),
+        whatsapp_conversations_count=int(row_dict.get("whatsapp_conversations_count") or 0),
+        confirmed_orders_count=confirmed_orders,
+        orders_today_count=orders_today,
+        confirmed_revenue=confirmed_rev,
+        revenue_today=rev_today,
+        average_order_value=aov,
+        trend_percentage=trend_percentage,
     )
     performance_weekly = PerformanceWeeklySummary(
-        conversations_count=row["weekly_conversations_count"] or 0,
-        hot_leads_count=row["weekly_hot_leads_count"] or 0,
-        resolved_count=row["weekly_resolved_count"] or 0,
+        conversations_count=int(row_dict.get("weekly_conversations_count") or 0),
+        hot_leads_count=int(row_dict.get("weekly_hot_leads_count") or 0),
+        resolved_count=int(row_dict.get("weekly_resolved_count") or 0),
+        orders_count=weekly_orders,
+        revenue=float(row_dict.get("weekly_revenue") or row_dict.get("revenue_today") or 0.0),
     )
-    urgent_conversations = decode_dashboard_urgent_conversations(row["urgent_conversations"])
+    urgent_conversations = decode_dashboard_urgent_conversations(row_dict.get("urgent_conversations"))
+
+    # 7-day daily breakdown zero-filled
+    daily_map = {}
+    if daily_rows:
+        for r in daily_rows:
+            r_d = dict(r) if hasattr(r, "keys") else (r if isinstance(r, dict) else {})
+            d_key = str(r_d.get("order_date"))
+            daily_map[d_key] = (int(r_d.get("orders_count") or 0), float(r_d.get("daily_revenue") or 0.0))
+
+    orders_daily = []
+    base_casa = today_start_casa if today_start_casa is not None else datetime.now(timezone.utc)
+    for i in range(6, -1, -1):
+        day_str = (base_casa - timedelta(days=i)).strftime("%Y-%m-%d")
+        cnt, rev = daily_map.get(day_str, (0, 0.0))
+        orders_daily.append(DailyPoint(day=day_str, orders=cnt, revenue=rev))
+
+    customers_count = int(row_dict.get("customers_count") or 0)
 
     return DashboardMetricsCachePayload(
+        cache_version=5,
         cached_at=utc_now_iso(),
-        last_message_at=datetime_to_utc_iso(row["last_message_at"]),
+        last_message_at=datetime_to_utc_iso(row_dict.get("last_message_at")),
         metrics=metrics,
         urgent_conversations=urgent_conversations,
         performance_weekly=performance_weekly,
+        orders_daily=orders_daily,
+        customers_count=customers_count,
     )
 
 
@@ -1313,19 +1550,41 @@ async def fetch_dashboard_metrics_cache_payload(merchant_id: str, db) -> Dashboa
     if db is None:
         raise HTTPException(status_code=503, detail="Database service temporarily unavailable")
 
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    week_start = datetime.now(timezone.utc) - timedelta(days=7)
+    from zoneinfo import ZoneInfo
+    casa_tz = ZoneInfo("Africa/Casablanca")
+    now_casa = datetime.now(casa_tz)
+    now_utc = datetime.now(timezone.utc)
+    today_start_casa = now_casa.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start = today_start_casa.astimezone(timezone.utc)
+    week_start = today_start - timedelta(days=6)
+
+    # Equal adjacent 7-day windows:
+    # Current window: [now_utc - 7d, now_utc] (168 hours)
+    # Previous window: [now_utc - 14d, now_utc - 7d) (168 hours)
+    current_end = now_utc
+    current_start = current_end - timedelta(days=7)
+    prev_start = current_start - timedelta(days=7)
 
     async with db.acquire() as conn:
-
         row = await conn.fetchrow(
             DASHBOARD_OVERVIEW_POSTGRES_QUERY,
             merchant_id,
             today_start,
-            week_start,
+            current_start,
+            current_end,
+            prev_start,
         )
+        try:
+            daily_rows = await conn.fetch(
+                DASHBOARD_DAILY_ORDERS_QUERY,
+                merchant_id,
+                week_start,
+            )
+        except Exception as e:
+            log.warning("Could not fetch daily orders for merchant %s: %s", merchant_id, e)
+            daily_rows = []
 
-    return build_dashboard_metrics_cache_payload(row)
+    return build_dashboard_metrics_cache_payload(row, daily_rows=daily_rows, today_start_casa=today_start_casa)
 
 
 async def store_dashboard_metrics_cache(
@@ -1817,6 +2076,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 else:
                     attempt_gen = None
 
+                await check_and_increment_daily_quota("gemini")
                 async with ai_provider_slot("gemini", deadline):
                     remaining_after_wait = deadline - time.time()
                     if remaining_after_wait <= 0:
@@ -2607,29 +2867,181 @@ def items_signature_match(active_order: Dict[str, Any], incoming_items: List[Dic
     return agg_active == agg_incoming
 
 
+async def resolve_and_anchor_order_items(
+    seller_id: str,
+    raw_items: List[Dict[str, Any]],
+    max_discount_pct: float = 0.15,
+) -> Dict[str, Any]:
+    """
+    Strict All-or-Nothing server-side catalog resolution & price anchoring.
+    - 100% of items must resolve to a single, unambiguous catalog product.
+    - 0 match -> reject whole order with PRODUCT_NOT_FOUND.
+    - > 1 match -> reject whole order with AMBIGUOUS_PRODUCT (never guess).
+    - Requested discount > max_discount_pct -> reject whole order with DISCOUNT_EXCEEDED (no silent clamp).
+    - Injects exact canonical UUID, catalog product name, and verified catalog price.
+    """
+    if not raw_items:
+        return {
+            "outcome": "PRODUCT_NOT_FOUND",
+            "error_msg": "عذراً، قائمة المنتجات فارغة. يرجى تحديد المنتجات المطلوبة.",
+        }
+
+    catalog = await postgres_db.get_seller_products(seller_id=seller_id, limit=200)
+    if not catalog:
+        log.warning("Catalog empty or Postgres unavailable for seller_id=%s", sanitize_log_value(seller_id))
+        return {
+            "outcome": "PRODUCT_NOT_FOUND",
+            "error_msg": "عذراً، تعذر الوصول إلى كتالوج المنتجات حالياً. يرجى المحاولة لاحقاً.",
+        }
+
+    resolved_items = []
+
+    for it in raw_items:
+        raw_name = str(it.get("product_name") or it.get("name") or "").strip()
+        candidate_id = str(it.get("product_id") or it.get("productId") or "").strip()
+        requested_qty = int(it.get("quantity") or 1)
+        if requested_qty < 1:
+            requested_qty = 1
+        requested_price = it.get("agreed_unit_price") if it.get("agreed_unit_price") is not None else it.get("agreedUnitPrice")
+        if requested_price is not None:
+            try:
+                requested_price = float(requested_price)
+            except (ValueError, TypeError):
+                requested_price = None
+
+        matched_prod = None
+
+        # 1. Match by valid UUID if provided
+        if candidate_id:
+            for p in catalog:
+                if str(p.get("id")).lower() == candidate_id.lower():
+                    matched_prod = p
+                    break
+
+        # 2. If not matched by UUID, match by name against catalog
+        if not matched_prod:
+            if not raw_name:
+                return {
+                    "outcome": "PRODUCT_NOT_FOUND",
+                    "unresolved_item": "منتج غير محدد",
+                    "error_msg": "عذراً، يجب تحديد اسم كل منتج بدقة لإتمام الطلب.",
+                }
+
+            norm_raw = normalize_arabic_item_name(raw_name).lower()
+            tokens_raw = set(re.findall(r"\w+", norm_raw))
+
+            # Exact name match
+            exact_matches = [
+                p for p in catalog
+                if normalize_arabic_item_name(str(p.get("name", ""))).lower() == norm_raw
+            ]
+
+            if len(exact_matches) == 1:
+                matched_prod = exact_matches[0]
+            elif len(exact_matches) > 1:
+                return {
+                    "outcome": "AMBIGUOUS_PRODUCT",
+                    "unresolved_item": raw_name,
+                    "candidates": [p["name"] for p in exact_matches],
+                    "error_msg": f"عذراً، يوجد أكثر من منتج مطابق لـ '{raw_name}'. يرجى التحديد بدقة.",
+                }
+            else:
+                # Substring / Token matching
+                token_matches = []
+                for p in catalog:
+                    norm_pname = normalize_arabic_item_name(str(p.get("name", ""))).lower()
+                    tokens_pname = set(re.findall(r"\w+", norm_pname))
+                    if norm_raw in norm_pname or norm_pname in norm_raw:
+                        token_matches.append(p)
+                    elif tokens_raw and tokens_raw.issubset(tokens_pname):
+                        token_matches.append(p)
+
+                if len(token_matches) == 1:
+                    matched_prod = token_matches[0]
+                elif len(token_matches) > 1:
+                    return {
+                        "outcome": "AMBIGUOUS_PRODUCT",
+                        "unresolved_item": raw_name,
+                        "candidates": [p["name"] for p in token_matches],
+                        "error_msg": f"عذراً، يوجد أكثر من خيار لـ '{raw_name}' ({', '.join(p['name'] for p in token_matches[:3])}). يرجى تحديد النسخة المطلوبة بدقة.",
+                    }
+
+        # 3. If still no match -> PRODUCT_NOT_FOUND (All-or-Nothing policy)
+        if not matched_prod:
+            log.warning("Item '%s' (id=%s) not found in catalog for seller=%s", sanitize_log_value(raw_name), sanitize_log_value(candidate_id), sanitize_log_value(seller_id))
+            return {
+                "outcome": "PRODUCT_NOT_FOUND",
+                "unresolved_item": raw_name or candidate_id,
+                "error_msg": f"عذراً، المنتج '{raw_name or candidate_id}' غير متوفر في الكتالوج حالياً.",
+            }
+
+        # 4. Price & Discount Verification
+        catalog_price = float(matched_prod.get("price") or 0.0)
+        final_price = catalog_price
+
+        if requested_price is not None:
+            if requested_price < catalog_price:
+                unit_discount = catalog_price - requested_price
+                if catalog_price > 0:
+                    discount_pct = unit_discount / catalog_price
+                    if discount_pct > max_discount_pct:
+                        pct_display = int(discount_pct * 100)
+                        max_pct_display = int(max_discount_pct * 100)
+                        log.warn("Discount %d%% exceeds seller cap %d%% for product '%s'", pct_display, max_pct_display, matched_prod["name"])
+                        return {
+                            "outcome": "DISCOUNT_EXCEEDED",
+                            "product_name": matched_prod["name"],
+                            "discount_pct": pct_display,
+                            "error_msg": f"عذراً، نسبة التخفيض المطلوبة على '{matched_prod['name']}' ({pct_display}%) تتجاوز الحد الأقصى المسموح به متجراً ({max_pct_display}%).",
+                        }
+                final_price = requested_price
+            elif requested_price > catalog_price:
+                final_price = catalog_price
+
+        resolved_items.append({
+            "product_id": str(matched_prod["id"]),
+            "productId": str(matched_prod["id"]),
+            "product_name": matched_prod["name"],
+            "productName": matched_prod["name"],
+            "quantity": requested_qty,
+            "agreed_unit_price": final_price,
+            "agreedUnitPrice": final_price,
+            "catalog_price": catalog_price,
+        })
+
+    return {
+        "outcome": "SUCCESS",
+        "items": resolved_items,
+    }
+
+
 async def submit_order_to_gateway(
     seller_id: str,
-    conversation_id: Optional[str],
+    conversation_id: str,
     user_id: str,
-    customer_name: str,
-    phone_number: str,
-    whatsapp_phone: str,
+    message_id: str,
+    delivery_name: str,
+    delivery_phone: str,
     city: str,
     address: str,
     product_name: Optional[str] = None,
     target_product_id: Optional[str] = None,
     quantity: int = 1,
     agreed_unit_price: Optional[float] = None,
-    message_id: Optional[str] = None,
     items: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
+    if not conversation_id or not str(conversation_id).strip():
+        raise ValueError("conversation_id is required for AI order idempotency")
+    if not message_id or not str(message_id).strip():
+        raise ValueError("message_id is required for AI order idempotency")
+
     effective_items: List[Dict[str, Any]] = []
     if items:
         for it in items:
-            p_name = it.get("product_name") or it.get("name") or product_name or "المنتج"
-            p_id = it.get("product_id") or it.get("id")
+            p_name = it.get("product_name") or it.get("productName") or it.get("name") or product_name or "المنتج"
+            p_id = it.get("product_id") or it.get("productId") or it.get("id")
             q = int(it.get("quantity") or 1)
-            p_price = float(it.get("agreed_unit_price")) if it.get("agreed_unit_price") is not None else None
+            p_price = float(it.get("agreed_unit_price") if it.get("agreed_unit_price") is not None else it.get("agreedUnitPrice")) if (it.get("agreed_unit_price") is not None or it.get("agreedUnitPrice") is not None) else None
             effective_items.append({
                 "productId": str(p_id) if p_id else None,
                 "productName": p_name,
@@ -2644,8 +3056,8 @@ async def submit_order_to_gateway(
             "agreedUnitPrice": float(agreed_unit_price) if agreed_unit_price is not None else None,
         })
 
-    conv_key = conversation_id or user_id or "conv"
-    msg_id = message_id or "msg"
+    conv_key = str(conversation_id).strip()
+    msg_id = str(message_id).strip()
 
     # Aggregated canonical JSON signature for idempotency
     agg: Dict[str, int] = {}
@@ -2659,15 +3071,15 @@ async def submit_order_to_gateway(
     payload: Dict[str, Any] = {
         "sellerId": seller_id,
         "conversationId": conversation_id,
-        "customerName": customer_name,
-        "customerPhone": phone_number,
-        "whatsappPhone": whatsapp_phone,
+        "deliveryName": delivery_name,
+        "deliveryPhone": delivery_phone,
         "shippingCity": city,
         "shippingAddress": address,
         "city": city,
         "address": address,
         "idempotencyKey": idempotency_key,
         "items": effective_items,
+        "source": "AI",
     }
     if len(effective_items) == 1:
         payload["productName"] = effective_items[0]["productName"]
@@ -2682,20 +3094,21 @@ async def submit_order_to_gateway(
             order_num = order_data.get("orderNumber") or order_data.get("existingOrderNumber") or ""
             num_str = f" (#{order_num})" if order_num else ""
             if order_data.get("duplicate") or order_data.get("isDuplicate"):
-                existing_qty = order_data.get("existingQuantity")
-                if existing_qty is not None and int(existing_qty) != int(quantity):
-                    return f"طلبك السابق برقم{num_str} مسجل بكمية {existing_qty}. تم إشعار التاجر برغبتك في تعديل الكمية إلى {quantity} قطعة قبل إرسال الشحنة."
-                else:
-                    return f"هذا الطلب مسجل ومأكد بالفعل مسبقاً برقم{num_str}. لم يتم تكرار الطلب، وسيتم شحن المنتجات المحددة معاً."
+                return f"هذا الطلب مسجل ومأكد بالفعل مسبقاً برقم{num_str}. لم يتم تكرار الطلب، وسيتم شحن المنتجات المحددة معاً."
             else:
                 return f"تم تسجيل طلبك بنجاح{num_str}. سيتم التواصل معك قريباً لتأكيد التوصيل."
-        elif resp.status_code == 409:
+        elif resp.status_code in (409, 422):
             error_data = {}
             try:
                 error_data = resp.json()
             except Exception:
                 pass
             err_code = error_data.get("errorCode")
+
+            if err_code == "UNCATALOGED_ITEM":
+                failed_name = error_data.get("failedProductName") or "أحد المنتجات"
+                log.warning("Order rejected UNCATALOGED_ITEM for '%s'", failed_name)
+                return f"عذراً، المنتج '{failed_name}' غير مسجل في الكتالوج الرسمي للبائع. يرجى التأكد من المنتجات المتاحة لإتمام الطلب."
 
             if err_code == "INSUFFICIENT_STOCK":
                 failed_name = error_data.get("failedProductName") or product_name or "أحد المنتجات المطلوبة"
@@ -2704,24 +3117,8 @@ async def submit_order_to_gateway(
                 log.warning("Order 409 INSUFFICIENT_STOCK for product '%s' avail=%s", failed_name, avail)
                 return f"عذراً، المنتج '{failed_name}' غير متوفر بالكمية المطلوبة في المخزون حالياً{avail_str}. هل ترغب في تعديل الكمية أو حذفه من السلة لإتمام الطلب؟"
 
-            # LOCK_TIMEOUT only -> re-check active orders with signature match
-            log.warning("Received 409 (code=%s), checking active orders with items signature match...", err_code)
-            await asyncio.sleep(1.5)
-            orders_url = f"{get_gateway_internal_base_url()}/api/internal/orders/active"
-            check_resp = await http_get(orders_url, params={"sellerId": seller_id, "conversationId": conversation_id or "", "phone": phone_number or user_id or ""}, timeout=3.0)
-            matched_order = None
-            if check_resp.status_code == 200:
-                orders_list = check_resp.json()
-                for o in orders_list:
-                    if items_signature_match(o, effective_items):
-                        matched_order = o
-                        break
-            if matched_order:
-                ord_num = matched_order.get("orderNumber") or ""
-                num_str = f" (#{ord_num})" if ord_num else ""
-                return f"طلبك مسجل ومأكد بالفعل برقم{num_str}. جاري معالجة الطلب للتوصيل."
-            else:
-                return "طلبك قيد المعالجة حالياً. سيتم إشعارك فور اكتمال التأكيد."
+            # A similar active cart is not evidence this request committed.
+            return "طلبك قيد المعالجة حالياً. أعد المحاولة بنفس الطلب لتأكيد النتيجة."
         elif resp.status_code == 422:
             log.warning("Discount not allowed for order")
             return "عذراً، هذا التخفيض غير متاح حالياً للمنتجات المطلوبة."
@@ -2837,7 +3234,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
         is_small_catalog = in_context_catalog is not None
         active_orders_ctx = await get_active_orders_context(req.seller_id, req.conversation_id, req.user_id)
 
-        tools_list = [submit_order_tool] if is_small_catalog else [search_store_tool, submit_order_tool]
+        tools_list = [submit_order_tool, amend_order_tool] if is_small_catalog else [search_store_tool, submit_order_tool, amend_order_tool]
         available_products_for_turn: List[Dict[str, Any]] = list(seller_products) if is_small_catalog else []
 
         # Handoff protection: skip forced search_store when escalation to human is likely or catalog is in-context.
@@ -2857,7 +3254,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
             ),
             tools=tools_list,
             temperature=0.1,
-            max_output_tokens=1000,
+            max_output_tokens=4096,
             tool_config=tool_config
         )
 
@@ -2872,17 +3269,18 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
         # 4. Check for Function Calls
         candidate = response.candidates[0]
 
-        # Récupération sécurisée des parts
+        # Récupération sécurisée des parts et initialisation systématique de all_fcs
         parts = candidate.content.parts if candidate.content and getattr(candidate.content, "parts", None) else []
-        fc = None
+        all_fcs = []
         for part in parts:
             if part is None:
                 continue
-            fc = getattr(part, "function_call", None)
-            if fc is None and isinstance(part, dict):
-                fc = part.get("function_call")
-            if fc:
-                break
+            part_fc = getattr(part, "function_call", None)
+            if part_fc is None and isinstance(part, dict):
+                part_fc = part.get("function_call")
+            if part_fc:
+                all_fcs.append(part_fc)
+        fc = all_fcs[0] if all_fcs else None
 
         if not fc and intent_detected:
             log.warning("No function call detected but message indicates product intent. Forcing search_store tool.")
@@ -2891,7 +3289,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 system_instruction=get_system_prompt(req.seller_name, custom_instructions=req.custom_prompt),
                 tools=[search_store_tool],
                 temperature=0.1,
-                max_output_tokens=1000,
+                max_output_tokens=4096,
                 tool_config=types.ToolConfig(
                     function_calling_config=types.FunctionCallingConfig(
                         mode="ANY",
@@ -2965,27 +3363,30 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 else:
                     db_text = "عذراً، لم يتم العثور على أي منتجات مطابقة في الكتالوج."
 
-            elif fc.name == "submit_order":
-                submit_fcs = [f for f in all_fcs if f.name == "submit_order"] if all_fcs else [fc]
-                combined_items = []
-                base_cust_name = None
-                base_phone = None
+            elif fc.name == "amend_order":
+                db_text = await amend_order_to_gateway(req.seller_id, req.conversation_id, req.message_id, fc.args or {})
+
+            elif fc.name in ("submit_order", "SubmitOrderItems", "submit_order_items"):
+                submit_fcs = [f for f in all_fcs if f.name in ("submit_order", "SubmitOrderItems", "submit_order_items")] if all_fcs else [fc]
+                raw_items = []
+                base_delivery_name = None
+                base_delivery_phone = None
                 base_city = None
                 base_addr = None
 
                 for s_fc in submit_fcs:
                     s_args = s_fc.args or {}
-                    base_cust_name = base_cust_name or s_args.get("customer_name")
-                    raw_p = s_args.get("phone_number") or s_args.get("customer_phone") or s_args.get("phone")
-                    if raw_p and not base_phone:
-                        base_phone = normalize_phone(raw_p)
+                    base_delivery_name = base_delivery_name or s_args.get("delivery_name") or s_args.get("customer_name")
+                    raw_p = s_args.get("delivery_phone") or s_args.get("phone_number") or s_args.get("customer_phone") or s_args.get("phone")
+                    if raw_p and not base_delivery_phone:
+                        base_delivery_phone = normalize_phone(raw_p)
                     base_city = base_city or s_args.get("city")
                     base_addr = base_addr or s_args.get("address")
 
                     items_arg = s_args.get("items")
                     if items_arg and isinstance(items_arg, list):
                         for it in items_arg:
-                            combined_items.append({
+                            raw_items.append({
                                 "product_id": it.get("product_id"),
                                 "product_name": it.get("product_name"),
                                 "quantity": it.get("quantity") or 1,
@@ -2996,47 +3397,41 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                         p_name = s_args.get("product_name")
                         p_qty = s_args.get("quantity") or 1
                         p_price = s_args.get("agreed_unit_price")
-                        combined_items.append({
+                        if not p_id:
+                            redis_key = f"last_product:{session_key}"
+                            p_id = await redis_store.get_value(redis_key)
+                        raw_items.append({
                             "product_id": p_id,
                             "product_name": p_name,
                             "quantity": p_qty,
                             "agreed_unit_price": p_price,
                         })
 
-                customer_name = base_cust_name or fc.args.get("customer_name")
-                phone_number = base_phone or normalize_phone(fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get("phone") or str(req.user_id or ""))
-                whatsapp_phone = normalize_phone(req.user_id)
+                delivery_name = base_delivery_name or fc.args.get("delivery_name") or fc.args.get("customer_name")
+                delivery_phone = base_delivery_phone or normalize_phone(fc.args.get("delivery_phone") or fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get("phone") or str(req.user_id or ""))
                 city = base_city or fc.args.get("city")
                 address = base_addr or fc.args.get("address")
 
-                if len(combined_items) == 1:
-                    it0 = combined_items[0]
-                    redis_key = f"last_product:{session_key}"
-                    last_product_id = await redis_store.get_value(redis_key)
-                    target_product_id = it0.get("product_id") or last_product_id
-                    if target_product_id:
-                        it0["product_id"] = target_product_id
-                        expected_products = await postgres_db.get_products_by_ids([target_product_id], seller_id=req.seller_id)
-                        if expected_products:
-                            exp_name = expected_products[0].get("name", "")
-                            if exp_name and it0.get("product_name") and str(it0["product_name"]).lower() != exp_name.lower():
-                                it0["product_name"] = exp_name
+                # Strict All-or-Nothing server-side catalog resolution & price anchoring
+                resolution = await resolve_and_anchor_order_items(seller_id=req.seller_id, raw_items=raw_items)
+                if resolution.get("outcome") != "SUCCESS":
+                    db_text = resolution.get("error_msg") or "عذراً، تعذر التحقق من المنتجات في الكتالوج."
+                else:
+                    anchored_items = resolution["items"]
+                    log.info("Function Call: consolidated submit_order with %d resolved items for %s (%s)",
+                             len(anchored_items), sanitize_log_value(delivery_name), sanitize_log_value(delivery_phone))
 
-                log.info("Function Call: consolidated submit_order with %d items for %s (%s)",
-                         len(combined_items), sanitize_log_value(customer_name), sanitize_log_value(phone_number))
-
-                db_text = await submit_order_to_gateway(
-                    seller_id=req.seller_id,
-                    conversation_id=req.conversation_id,
-                    user_id=req.user_id,
-                    customer_name=customer_name,
-                    phone_number=phone_number,
-                    whatsapp_phone=whatsapp_phone,
-                    city=city,
-                    address=address,
-                    items=combined_items,
-                    message_id=req.message_id,
-                )
+                    db_text = await submit_order_to_gateway(
+                        seller_id=req.seller_id,
+                        conversation_id=req.conversation_id,
+                        user_id=req.user_id,
+                        delivery_name=delivery_name,
+                        delivery_phone=delivery_phone,
+                        city=city,
+                        address=address,
+                        items=anchored_items,
+                        message_id=req.message_id,
+                    )
 
             if db_text:
                 # e. Call Gemini again (Final Reply) with Retry
@@ -3047,7 +3442,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                     system_instruction=config.system_instruction,
                     response_mime_type="application/json",
                     temperature=0.1,
-                    max_output_tokens=1000,
+                    max_output_tokens=4096,
                 )
                 response = await call_gemini_with_retry(
                     contents=history + [
@@ -3105,6 +3500,32 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
             "session_key": session_key
         }
 
+    except GeminiDailyQuotaExceededError as e:
+        log.warning("Daily quota exceeded in chat_with_agent: %s", e)
+        debounce_key = f"smarttijara:alert:daily_quota:{req.seller_id}"
+        try:
+            is_new = await redis_store.client.set(debounce_key, "1", ex=7200, nx=True)
+            if is_new:
+                await alert_human_intervention(
+                    req.seller_id, req.user_id, "QUOTA_EXHAUSTED",
+                    f"تم استهلاك الكوطا اليومية لطلبات Gemini ({AI_PROVIDER_MAX_RPD} RPD). المرجو تفعيل الفوترة على Google Cloud."
+                )
+        except Exception:
+            pass
+        return {
+            "agent_reply": DAILY_QUOTA_EXHAUSTED_REPLY,
+            "media_url": None,
+            "media_type": None,
+            "session_key": session_key
+        }
+    except (GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError) as e:
+        log.warning("Quota or upstream capacity error in chat_with_agent: %s", e)
+        return {
+            "agent_reply": DEFAULT_FALLBACK_REPLY,
+            "media_url": None,
+            "media_type": None,
+            "session_key": session_key
+        }
     except Exception as e:
         exc = e
         corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
@@ -3251,7 +3672,7 @@ async def chat_with_agent_batch(
         is_small_catalog = in_context_catalog is not None
         active_orders_ctx = await get_active_orders_context(seller_id, conversation_id, user_id)
 
-        tools_list = [submit_order_tool] if is_small_catalog else [search_store_tool, submit_order_tool]
+        tools_list = [submit_order_tool, amend_order_tool] if is_small_catalog else [search_store_tool, submit_order_tool, amend_order_tool]
         available_products_for_turn: List[Dict[str, Any]] = list(seller_products) if is_small_catalog else []
 
         is_escalation = detects_escalation_request(combined_text_for_escalation)
@@ -3272,7 +3693,7 @@ async def chat_with_agent_batch(
             ),
             tools=tools_list,
             temperature=0.1,
-            max_output_tokens=1000,
+            max_output_tokens=4096,
             tool_config=None
         )
 
@@ -3304,7 +3725,7 @@ async def chat_with_agent_batch(
                 system_instruction=get_system_prompt(seller_name, custom_instructions=custom_prompt),
                 tools=[search_store_tool],
                 temperature=0.1,
-                max_output_tokens=1000,
+                max_output_tokens=4096,
                 tool_config=types.ToolConfig(
                     function_calling_config=types.FunctionCallingConfig(
                         mode="ANY",
@@ -3377,27 +3798,31 @@ async def chat_with_agent_batch(
                 else:
                     db_text = "عذراً، لم يتم العثور على أي منتجات مطابقة في الكتالوج."
 
-            elif fc.name == "submit_order":
-                submit_fcs = [f for f in all_fcs if f.name == "submit_order"] if all_fcs else [fc]
-                combined_items = []
-                base_cust_name = None
-                base_phone = None
+            elif fc.name == "amend_order":
+                msg_id = next((m.message_id for m in reversed(messages) if m.message_id), None)
+                db_text = await amend_order_to_gateway(seller_id, conversation_id, msg_id, fc.args or {})
+
+            elif fc.name in ("submit_order", "SubmitOrderItems", "submit_order_items"):
+                submit_fcs = [f for f in all_fcs if f.name in ("submit_order", "SubmitOrderItems", "submit_order_items")] if all_fcs else [fc]
+                raw_items = []
+                base_delivery_name = None
+                base_delivery_phone = None
                 base_city = None
                 base_addr = None
 
                 for s_fc in submit_fcs:
                     s_args = s_fc.args or {}
-                    base_cust_name = base_cust_name or s_args.get("customer_name")
-                    raw_p = s_args.get("phone_number") or s_args.get("customer_phone") or s_args.get("phone")
-                    if raw_p and not base_phone:
-                        base_phone = normalize_phone(raw_p)
+                    base_delivery_name = base_delivery_name or s_args.get("delivery_name") or s_args.get("customer_name")
+                    raw_p = s_args.get("delivery_phone") or s_args.get("phone_number") or s_args.get("customer_phone") or s_args.get("phone")
+                    if raw_p and not base_delivery_phone:
+                        base_delivery_phone = normalize_phone(raw_p)
                     base_city = base_city or s_args.get("city")
                     base_addr = base_addr or s_args.get("address")
 
                     items_arg = s_args.get("items")
                     if items_arg and isinstance(items_arg, list):
                         for it in items_arg:
-                            combined_items.append({
+                            raw_items.append({
                                 "product_id": it.get("product_id"),
                                 "product_name": it.get("product_name"),
                                 "quantity": it.get("quantity") or 1,
@@ -3408,48 +3833,42 @@ async def chat_with_agent_batch(
                         p_name = s_args.get("product_name")
                         p_qty = s_args.get("quantity") or 1
                         p_price = s_args.get("agreed_unit_price")
-                        combined_items.append({
+                        if not p_id:
+                            redis_key = f"last_product:{session_key}"
+                            p_id = await redis_store.get_value(redis_key)
+                        raw_items.append({
                             "product_id": p_id,
                             "product_name": p_name,
                             "quantity": p_qty,
                             "agreed_unit_price": p_price,
                         })
 
-                customer_name = base_cust_name or fc.args.get("customer_name")
-                phone_number = base_phone or normalize_phone(fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get("phone") or str(user_id or ""))
-                whatsapp_phone = normalize_phone(user_id)
+                delivery_name = base_delivery_name or fc.args.get("delivery_name") or fc.args.get("customer_name")
+                delivery_phone = base_delivery_phone or normalize_phone(fc.args.get("delivery_phone") or fc.args.get("phone_number") or fc.args.get("customer_phone") or fc.args.get("phone") or str(user_id or ""))
                 city = base_city or fc.args.get("city")
                 address = base_addr or fc.args.get("address")
 
-                if len(combined_items) == 1:
-                    it0 = combined_items[0]
-                    redis_key = f"last_product:{session_key}"
-                    last_product_id = await redis_store.get_value(redis_key)
-                    target_product_id = it0.get("product_id") or last_product_id
-                    if target_product_id:
-                        it0["product_id"] = target_product_id
-                        expected_products = await postgres_db.get_products_by_ids([target_product_id], seller_id=seller_id)
-                        if expected_products:
-                            exp_name = expected_products[0].get("name", "")
-                            if exp_name and it0.get("product_name") and str(it0["product_name"]).lower() != exp_name.lower():
-                                it0["product_name"] = exp_name
+                # Strict All-or-Nothing server-side catalog resolution & price anchoring
+                resolution = await resolve_and_anchor_order_items(seller_id=seller_id, raw_items=raw_items)
+                if resolution.get("outcome") != "SUCCESS":
+                    db_text = resolution.get("error_msg") or "عذراً، تعذر التحقق من المنتجات في الكتالوج."
+                else:
+                    anchored_items = resolution["items"]
+                    log.info("Function Call: consolidated submit_order with %d resolved items for %s (%s)",
+                             len(anchored_items), sanitize_log_value(delivery_name), sanitize_log_value(delivery_phone))
 
-                log.info("Function Call: consolidated submit_order with %d items for %s (%s)",
-                         len(combined_items), sanitize_log_value(customer_name), sanitize_log_value(phone_number))
-
-                msg_id = next((m.message_id for m in reversed(messages) if m.message_id), None)
-                db_text = await submit_order_to_gateway(
-                    seller_id=seller_id,
-                    conversation_id=conversation_id,
-                    user_id=user_id,
-                    customer_name=customer_name,
-                    phone_number=phone_number,
-                    whatsapp_phone=whatsapp_phone,
-                    city=city,
-                    address=address,
-                    items=combined_items,
-                    message_id=msg_id,
-                )
+                    msg_id = next((m.message_id for m in reversed(messages) if m.message_id), None)
+                    db_text = await submit_order_to_gateway(
+                        seller_id=seller_id,
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        delivery_name=delivery_name,
+                        delivery_phone=delivery_phone,
+                        city=city,
+                        address=address,
+                        items=anchored_items,
+                        message_id=msg_id,
+                    )
 
             if db_text:
                 candidate.content.role = "model"
@@ -3457,7 +3876,7 @@ async def chat_with_agent_batch(
                     system_instruction=config.system_instruction,
                     response_mime_type="application/json",
                     temperature=0.1,
-                    max_output_tokens=1000,
+                    max_output_tokens=4096,
                 )
                 response = await call_gemini_with_retry(
                     contents=history_without_new + [
@@ -3516,6 +3935,32 @@ async def chat_with_agent_batch(
             "session_key": session_key
         }
 
+    except GeminiDailyQuotaExceededError as e:
+        log.warning("Daily quota exceeded in chat_with_agent_batch: %s", e)
+        debounce_key = f"smarttijara:alert:daily_quota:{seller_id}"
+        try:
+            is_new = await redis_store.client.set(debounce_key, "1", ex=7200, nx=True)
+            if is_new:
+                await alert_human_intervention(
+                    seller_id, user_id, "QUOTA_EXHAUSTED",
+                    f"تم استهلاك الكوطا اليومية لطلبات Gemini ({AI_PROVIDER_MAX_RPD} RPD). المرجو تفعيل الفوترة على Google Cloud."
+                )
+        except Exception:
+            pass
+        return {
+            "agent_reply": DAILY_QUOTA_EXHAUSTED_REPLY,
+            "media_url": None,
+            "media_type": None,
+            "session_key": session_key
+        }
+    except (GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError) as e:
+        log.warning("Quota or upstream capacity error in chat_with_agent_batch: %s", e)
+        return {
+            "agent_reply": DEFAULT_FALLBACK_REPLY,
+            "media_url": None,
+            "media_type": None,
+            "session_key": session_key
+        }
     except Exception as e:
         exc = e
         corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
@@ -3876,3 +4321,66 @@ async def ready():
     if not is_ready:
         return JSONResponse(status_code=503, content=payload)
     return payload
+
+
+# ─────────────────────────────────────────────
+# 6. DLQ ADMIN ENDPOINTS
+# ─────────────────────────────────────────────
+class DlqReplayRequest(BaseModel):
+    entry_id: Optional[str] = None
+    filter_term: Optional[str] = None
+    batch_size: int = 5
+    dry_run: bool = False
+    force: bool = False
+
+
+@app.get("/api/admin/dlq/list")
+async def list_dlq_entries(filter_term: Optional[str] = None):
+    from scripts.replay_dlq import check_conversation_drift, parse_raw_messages, DEAD_LETTER_KEY
+    from app.metrics import CHAT_DEAD_LETTER_LENGTH
+    entries = await dashboard_redis.xrange(DEAD_LETTER_KEY, "-", "+")
+    CHAT_DEAD_LETTER_LENGTH.set(float(len(entries)))
+    items = []
+    for entry_id, data in entries:
+        err = data.get("final_error", "")
+        corr = data.get("correlation_id", "")
+        phone = data.get("sender_phone", "")
+        seller = data.get("seller_id", "")
+        raw_msgs = parse_raw_messages(data.get("raw_messages"))
+        first_msg = raw_msgs[0] if raw_msgs else {}
+        content_snippet = (first_msg.get("content") or "")[:80].replace("\n", " ")
+        msg_ts = first_msg.get("timestamp") or 0.0
+
+        search_corpus = f"{err} {corr} {phone} {seller} {content_snippet}".lower()
+        if filter_term and filter_term.lower() not in search_corpus:
+            continue
+
+        verdict, row = await check_conversation_drift(postgres_db.pool, seller, phone, msg_ts)
+        items.append({
+            "entry_id": entry_id,
+            "correlation_id": corr,
+            "sender_phone": phone,
+            "seller_id": seller,
+            "final_error": err,
+            "content_snippet": content_snippet,
+            "verdict": verdict,
+            "is_eligible": verdict in ("ELIGIBLE", "NO_DB_RECORD"),
+            "conversation_status": row.get("status") if row else None,
+            "last_activity": str(row.get("last_activity")) if row else None,
+        })
+    return {"total_in_dlq": len(entries), "matching_count": len(items), "entries": items}
+
+
+@app.post("/api/admin/dlq/replay")
+async def replay_dlq_entries(req: DlqReplayRequest):
+    from scripts.replay_dlq import run_replay
+    res = await run_replay(
+        redis=dashboard_redis,
+        pool=postgres_db.pool,
+        entry_id=req.entry_id,
+        filter_term=req.filter_term,
+        batch_size=req.batch_size,
+        dry_run=req.dry_run,
+        force=req.force,
+    )
+    return res

@@ -110,7 +110,7 @@
   }
 
   body {
-    @apply bg-background text-foreground font-sans antialiased selection:bg-blue-100 selection:text-blue-950;
+    @apply bg-background text-foreground font-sans antialiased selection:bg-primaire/20 selection:text-encre;
     letter-spacing: -0.01em;
   }
 
@@ -138,11 +138,11 @@
   }
 
   .stat-card {
-    @apply card-solid rounded-xl p-5 hover:border-blue-200;
+    @apply card-solid rounded-xl p-5 hover:border-bordure;
   }
 
   .input-premium {
-    @apply w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm transition-all duration-200 placeholder:text-slate-400 hover:border-slate-400 focus:border-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-100;
+    @apply w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm transition-all duration-200 placeholder:text-slate-400 hover:border-slate-400 focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20;
   }
 
   .input-premium--error {
@@ -154,7 +154,7 @@
   }
 
   .btn-brand {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground shadow-premium transition-all duration-200 hover:bg-blue-800 active:bg-blue-900 disabled:cursor-not-allowed disabled:opacity-60;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-primaire px-5 py-3 text-sm font-semibold text-white shadow-premium transition-all duration-200 hover:bg-primaire/90 active:bg-primaire/95 disabled:cursor-not-allowed disabled:opacity-60;
   }
 
   .btn-ghost {
@@ -171,7 +171,7 @@
 
   .sidebar-item--active::before {
     content: '';
-    @apply absolute -left-3 h-5 w-0.5 rounded-r-full bg-blue-200;
+    @apply absolute -left-3 h-5 w-0.5 rounded-r-full bg-or;
   }
 
   .skip-link {

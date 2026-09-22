@@ -118,7 +118,7 @@ class ConversationServiceCustomerTest {
         assertThat(summary.customerPhone()).isEqualTo(normalizedPhone);
         assertThat(summary.customerName()).isNull();
         verify(conversationRepository).save(any(Conversation.class));
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test
@@ -228,7 +228,7 @@ class ConversationServiceCustomerTest {
         assertThat(existing.getPreviousStatus()).isNull();
         assertThat(existing.getLastActivity()).isNotNull();
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test
@@ -261,7 +261,7 @@ class ConversationServiceCustomerTest {
         assertThat(result.lastMessageRole()).isEqualTo("CUSTOMER");
         assertThat(result.lastMessageId()).isEqualTo("wa-new-message");
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test
@@ -321,7 +321,7 @@ class ConversationServiceCustomerTest {
         assertThat(existing.getLastMessageId()).isEqualTo("wa-reopen-msg");
         assertThat(existing.getPreviousStatus()).isNull();
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test
@@ -361,7 +361,7 @@ class ConversationServiceCustomerTest {
 
         verify(conversationRepository).delete(existing);
         verify(redisTemplate).delete(startsWith("session:")); // historyKey cleanup
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test

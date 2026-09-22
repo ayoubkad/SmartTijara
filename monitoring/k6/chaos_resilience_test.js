@@ -257,8 +257,11 @@ function buildWebhookPayload(sellerId, phone, message) {
 // VU-SCOPED INIT CONSTANTS  (evaluated once per VU, before any iteration)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const VU_SELLER_ID = __ENV.SELLER_ID                       || '00000000-0000-0000-0000-000000000000';
-const VU_SECRET    = __ENV.SMARTTIJARA_SECURITY_JWT_SECRET || 'SmartTijara_JWT_Secret_MinLength32Chars!';
+const VU_SELLER_ID = __ENV.SELLER_ID || '00000000-0000-0000-0000-000000000000';
+const VU_SECRET    = __ENV.SMARTTIJARA_SECURITY_JWT_SECRET;
+if (!VU_SECRET) {
+  throw new Error('SMARTTIJARA_SECURITY_JWT_SECRET environment variable is required');
+}
 const VU_JWT       = generateMockJWT(VU_SELLER_ID, VU_SECRET); // signed ONCE here
 
 // ─────────────────────────────────────────────────────────────────────────────

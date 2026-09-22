@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Tuple, cast
 
 import redis.asyncio as aioredis
 from app.config import ALLOWED_MEDIA_TYPES, sanitize_log_value
-from app.metrics import CHAT_DEBOUNCE_TASKS, REDIS_STREAM_LAG, REDIS_STREAM_PENDING
+from app.metrics import CHAT_DEBOUNCE_TASKS, REDIS_STREAM_LAG, REDIS_STREAM_PENDING, CHAT_DEAD_LETTER_LENGTH
 
 log = logging.getLogger(__name__)
 
@@ -301,6 +301,8 @@ class ChatWorker:
                 lag = group.get("lag", 0) or 0
                 REDIS_STREAM_PENDING.labels(stream=STREAM_KEY, group=GROUP_NAME).set(float(pending or 0))
                 REDIS_STREAM_LAG.labels(stream=STREAM_KEY, group=GROUP_NAME).set(float(lag or 0))
+            dlq_len = await self.redis.xlen(DEAD_LETTER_KEY)
+            CHAT_DEAD_LETTER_LENGTH.set(float(dlq_len))
         except Exception as metric_err:
             log.debug("Failed to record chat stream metrics: %s", metric_err)
 
@@ -659,7 +661,9 @@ class ChatWorker:
             BufferedMessage,
             ChatRequest,
             GeminiMaxQuotaExhaustedError,
+            GeminiDailyQuotaExceededError,
             GeminiServerUnavailableError,
+            DAILY_QUOTA_EXHAUSTED_REPLY,
             InferenceEngineError,
             chat_with_agent,
             chat_with_agent_batch,
@@ -701,7 +705,7 @@ class ChatWorker:
 
             dt = datetime.datetime.fromtimestamp(msg.timestamp, datetime.timezone.utc)
             created_at_iso = dt.isoformat().replace("+00:00", "Z")
-            effective_msg_id = msg.message_id or str(uuid.uuid4())
+            effective_msg_id = msg.message_id
 
             log_tasks.append(
                 self._log_customer_message_to_gateway(
@@ -809,7 +813,7 @@ class ChatWorker:
         last_msg = non_skipped_msgs[-1]
         dt = datetime.datetime.fromtimestamp(last_msg.timestamp, datetime.timezone.utc)
         last_created_at = dt.isoformat().replace("+00:00", "Z")
-        last_effective_msg_id = last_msg.message_id or str(uuid.uuid4())
+        last_effective_msg_id = last_msg.message_id
 
         try:
             conversation = await self._upsert_conversation(
@@ -828,35 +832,17 @@ class ChatWorker:
                 log.info(f"Seller was deleted; skipping AI batch seller={seller_id} user={sender_phone}")
                 return
 
-            if conversation.get("status") == "HUMAN_TAKEN":
+            if conversation.get("status") in ("HUMAN_TAKEN", "REQUIRES_ATTENTION"):
                 log.info(
-                    f"Conversation is HUMAN_TAKEN; aborting batch AI call for seller={seller_id}, user={sender_phone}")
+                    f"Conversation status is {conversation.get('status')}; aborting batch AI call for seller={seller_id}, user={sender_phone}")
                 return
 
+            # Java Gateway ConversationService already guarantees monotonic preservation of HOT_LEAD
+            # (preventing downgrade to AI_HANDLING). We update local variable without a redundant second network upsert (fixes P4).
             current_db_status = conversation.get("status")
-            status_needs_update = False
-
-            if current_db_status == "REQUIRES_ATTENTION" and combined_status != "REQUIRES_ATTENTION":
-                combined_status = "REQUIRES_ATTENTION"
-                combined_delta = 50
-                status_needs_update = True
-            elif current_db_status == "HOT_LEAD" and combined_status not in ("HOT_LEAD", "REQUIRES_ATTENTION"):
+            if current_db_status == "HOT_LEAD" and combined_status not in ("HOT_LEAD", "REQUIRES_ATTENTION"):
                 combined_status = "HOT_LEAD"
                 combined_delta = 20
-                status_needs_update = True
-
-            if status_needs_update:
-                conversation = await self._upsert_conversation(
-                    seller_id=seller_id,
-                    sender_phone=sender_phone,
-                    customer_name=customer_name,
-                    last_message=preview_text,
-                    status=combined_status,
-                    delta=combined_delta,
-                    record_history=False,
-                    message_id=last_effective_msg_id,
-                    created_at=last_created_at,
-                )
 
             custom_prompt = await self._fetch_custom_prompt(seller_id)
             conv_id = str(conversation.get("id")) if (conversation and conversation.get("id")) else None
@@ -874,6 +860,7 @@ class ChatWorker:
                     image_mimetype=msg.mimetype if msg.type == "image" else None,
                     persist_history=True,
                     conversation_id=conv_id,
+                    message_id=last_effective_msg_id,
                 )
                 ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline),
                                                  timeout=AI_INFERENCE_TIMEOUT_SECONDS)
@@ -966,6 +953,21 @@ class ChatWorker:
                 await self._send_managed_error_reply(seller_id, sender_phone)
                 return
 
+        except GeminiDailyQuotaExceededError as e:
+            log.warning(f"⚠️ [Daily Quota Fallback] Daily RPD quota limit reached for {seller_id}/{sender_phone}: {e}")
+            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
+            reply_payload = {
+                "sellerId": seller_id,
+                "phone": sender_phone,
+                "agentReply": DAILY_QUOTA_EXHAUSTED_REPLY,
+                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
+            }
+            try:
+                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
+            except Exception as sb_err:
+                log.error(f"Failed to send daily quota fallback reply: {sb_err}")
+            return
+
         except GeminiMaxQuotaExhaustedError as e:
             log.error(f"⚠️ [Managed Fallback] Quota boundary hit for {seller_id}/{sender_phone}: {e}")
             spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
@@ -1011,6 +1013,8 @@ class ChatWorker:
             }
             try:
                 await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
+                dlq_len = await self.redis.xlen(DEAD_LETTER_KEY)
+                CHAT_DEAD_LETTER_LENGTH.set(float(dlq_len))
             except Exception as dlq_err:
                 log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
 

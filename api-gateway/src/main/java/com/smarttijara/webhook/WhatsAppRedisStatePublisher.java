@@ -30,7 +30,7 @@ public class WhatsAppRedisStatePublisher {
     private static final String QR_KEY_PREFIX = "smarttijara:wa:qr:";
     private static final String ERROR_KEY_PREFIX = "smarttijara:wa:error:";
     private static final String LEGACY_QR_KEY_PREFIX = "smarttijara:whatsapp:qrcode:";
-    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v4:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
     private static final String WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX = "smarttijara:whatsapp:status:";
     private static final String REVISION_KEY_PREFIX = "smarttijara:wa:revision:";
     private static final String QR_UPDATED_AT_KEY_PREFIX = "smarttijara:wa:qr:updated_at:";

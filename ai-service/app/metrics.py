@@ -54,6 +54,11 @@ REDIS_STREAM_LAG = Gauge(
     labelnames=["stream", "group"]
 )
 
+CHAT_DEAD_LETTER_LENGTH = Gauge(
+    "smarttijara_chat_dead_letter_length",
+    "Total count of dead letters in chat:dead stream"
+)
+
 class InstrumentedPipeline:
     """
     Transparent proxy wrapping aioredis pipelines to measure batch execute latency and errors.

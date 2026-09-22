@@ -18,8 +18,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getCustomerOrders, updateOrderStatus, type OrderDTO } from '@/lib/api';
 
 interface CustomerStatsStripProps {
-  customerPhone?: string;
-  conversationId?: string;
+  conversationId: string;
 }
 
 function renderOrderStatusBadge(status: OrderDTO['status']) {
@@ -33,8 +32,8 @@ function renderOrderStatusBadge(status: OrderDTO['status']) {
       );
     case 'SHIPPED':
       return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 border border-blue-200">
-          <Truck className="h-3 w-3 text-blue-600" />
+        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-200">
+          <Truck className="h-3 w-3 text-slate-600" />
           Expédiée
         </span>
       );
@@ -61,17 +60,17 @@ function renderOrderStatusBadge(status: OrderDTO['status']) {
   }
 }
 
-export function CustomerStatsStrip({ customerPhone, conversationId }: CustomerStatsStripProps) {
+export function CustomerStatsStrip({ conversationId }: CustomerStatsStripProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const queryClient = useQueryClient();
 
   const { data: orders = [], isLoading } = useQuery<OrderDTO[]>({
-    queryKey: ['customer-orders', conversationId, customerPhone],
+    queryKey: ['customer-orders', conversationId],
     queryFn: () => {
-      if (!conversationId && !customerPhone) return Promise.resolve([]);
-      return getCustomerOrders({ conversationId, phone: customerPhone });
+      if (!conversationId) return Promise.resolve([]);
+      return getCustomerOrders({ conversationId });
     },
-    enabled: !!conversationId || !!customerPhone,
+    enabled: !!conversationId,
     staleTime: 5_000,
     refetchInterval: 10_000,
   });
@@ -80,15 +79,15 @@ export function CustomerStatsStrip({ customerPhone, conversationId }: CustomerSt
     mutationFn: ({ orderId, status }: { orderId: string; status: OrderDTO['status'] }) =>
       updateOrderStatus(orderId, status),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-orders', conversationId] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
   });
 
-  const activeOrders = orders.filter((o) => o.status !== 'CANCELLED');
-  const totalOrdersCount = orders.length;
-  const totalSpent = activeOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
-  const avgBasket = activeOrders.length > 0 ? Math.round(totalSpent / activeOrders.length) : 0;
+  const validOrders = orders.filter((o) => o.status !== 'CANCELLED');
+  const validOrdersCount = validOrders.length;
+  const totalSpent = validOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+  const avgBasket = validOrdersCount > 0 ? Math.round((totalSpent / validOrdersCount) * 100) / 100 : null;
 
   const latestOrder = orders.length > 0 ? orders[0] : null;
   const latestOrderDate = latestOrder?.createdAt
@@ -114,15 +113,15 @@ export function CustomerStatsStrip({ customerPhone, conversationId }: CustomerSt
                 Commandes
               </div>
               <div className="truncate text-sm font-bold text-slate-900">
-                {isLoading ? '…' : `${totalOrdersCount} commande${totalOrdersCount > 1 ? 's' : ''}`}
+                {isLoading ? '…' : `${validOrdersCount} commande${validOrdersCount > 1 ? 's' : ''}`}
               </div>
             </div>
           </div>
-          {totalOrdersCount > 0 && (
+          {orders.length > 0 && (
             <button
               type="button"
               onClick={() => setIsExpanded(!isExpanded)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold text-[#2563EB] hover:bg-blue-50 transition-colors"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold text-primaire hover:bg-fond transition-colors"
             >
               <span>{isExpanded ? 'Masquer' : 'Détails'}</span>
               {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
@@ -143,9 +142,9 @@ export function CustomerStatsStrip({ customerPhone, conversationId }: CustomerSt
               {isLoading ? '…' : `${totalSpent.toLocaleString('fr-FR')} MAD`}
             </div>
           </div>
-          {avgBasket > 0 && (
+          {avgBasket !== null && (
             <div className="ml-auto text-[10px] font-medium text-slate-400">
-              Moy. {avgBasket.toLocaleString('fr-FR')} MAD
+              Moy. {avgBasket.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} MAD
             </div>
           )}
         </div>
@@ -216,29 +215,10 @@ export function CustomerStatsStrip({ customerPhone, conversationId }: CustomerSt
                   {/* Phone & Delivery details */}
                   {order.customerPhone && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                      {customerPhone && order.customerPhone !== customerPhone ? (
-                        <>
-                          <span
-                            className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 font-medium"
-                            title="Numéro WhatsApp de contact"
-                          >
-                            <span>📱 WhatsApp:</span>
-                            <span className="font-mono" dir="ltr">{customerPhone}</span>
-                          </span>
-                          <span
-                            className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-amber-800 font-semibold border border-amber-200"
-                            title="Numéro de livraison renseigné par le client pour le livreur"
-                          >
-                            <span>🚚 Livraison:</span>
-                            <span className="font-mono" dir="ltr">{order.customerPhone}</span>
-                          </span>
-                        </>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-slate-500 font-medium">
-                          <span>📞 Tél:</span>
-                          <span className="font-mono" dir="ltr">{order.customerPhone}</span>
-                        </span>
-                      )}
+                      <span className="inline-flex items-center gap-1 text-slate-500 font-medium" title="Numéro de livraison">
+                        <span>🚚 Livraison:</span>
+                        <span className="font-mono" dir="ltr">{order.customerPhone}</span>
+                      </span>
 
                       {order.shippingAddress && (
                         <span className="text-slate-400 truncate max-w-xs" title={order.shippingAddress}>
@@ -273,7 +253,7 @@ export function CustomerStatsStrip({ customerPhone, conversationId }: CustomerSt
                             status: 'SHIPPED',
                           })
                         }
-                        className="rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 transition-colors"
+                        className="rounded border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 transition-colors"
                         title="Marquer comme expédiée"
                       >
                         Expédier

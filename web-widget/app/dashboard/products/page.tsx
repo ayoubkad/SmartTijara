@@ -56,9 +56,10 @@ function getAxiosErrorMessage(error: unknown, fallback: string): string {
   return axiosError.response?.data?.detail || axiosError.response?.data?.message || fallback;
 }
 
-async function fetchProductsPage(page: number): Promise<PageResponse<Product>> {
+async function fetchProductsPage(page: number, signal?: AbortSignal): Promise<PageResponse<Product>> {
   const response = await api.get<PageResponse<Product>>('/api/products', {
     params: { page, size: PRODUCTS_PAGE_SIZE },
+    signal,
   });
   return response.data;
 }
@@ -90,7 +91,7 @@ export default function ProductsPage() {
 
   const productsQuery = useQuery({
     queryKey: [...PRODUCT_QUERY_KEY, productPage],
-    queryFn: () => fetchProductsPage(productPage),
+    queryFn: ({ signal }) => fetchProductsPage(productPage, signal),
     placeholderData: keepPreviousData,
     staleTime: PRODUCT_STALE_TIME_MS,
   });
@@ -101,7 +102,7 @@ export default function ProductsPage() {
   const totalElements = productsQuery.data?.totalElements ?? products.length;
   const isInitialLoading = productsQuery.isLoading && products.length === 0;
   const pageError = error || (productsQuery.isError
-    ? getAxiosErrorMessage(productsQuery.error, 'Failed to load products. Please try again.')
+    ? getAxiosErrorMessage(productsQuery.error, 'Impossible de charger les produits. Veuillez réessayer.')
     : null);
 
   const invalidateProducts = useCallback(async () => {
@@ -330,9 +331,19 @@ export default function ProductsPage() {
         <div className="animate-fade-in-up flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
           <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
           <p className="flex-1 text-sm font-medium text-red-700">{pageError}</p>
-          <button onClick={() => setError(null)} className="text-red-500 transition-colors hover:text-red-700">
-            <X className="h-4 w-4" />
-          </button>
+          {productsQuery.isError ? (
+            <button
+              onClick={() => { setError(null); void productsQuery.refetch(); }}
+              disabled={productsQuery.isFetching}
+              className="text-sm font-semibold text-red-700 disabled:opacity-50"
+            >
+              {productsQuery.isFetching ? 'Chargement…' : 'Réessayer'}
+            </button>
+          ) : (
+            <button onClick={() => setError(null)} aria-label="Fermer l’erreur" className="text-red-500 transition-colors hover:text-red-700">
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       )}
 
@@ -359,13 +370,13 @@ export default function ProductsPage() {
             onClick={() => { setImportError(null); setImportSuccessMsg(null); setSelectedCsvFile(null); setIsImportModalOpen(true); }}
             className="btn-premium"
           >
-            <UploadCloud className="h-4 w-4" /> Bulk Import
+            <UploadCloud className="h-4 w-4" /> Import groupé
           </button>
           <button 
             onClick={openAddModal}
             className="btn-brand"
           >
-            <Plus className="h-5 w-5" /> Add New Product
+            <Plus className="h-5 w-5" /> Nouveau produit
           </button>
         </div>
       </div>
@@ -434,7 +445,7 @@ export default function ProductsPage() {
               placeholder="Filter by name, ID or category..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-12 pr-4 text-sm text-slate-950 shadow-sm transition-all placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-100"
+              className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-12 pr-4 text-sm text-slate-950 shadow-sm transition-all placeholder:text-slate-400 focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
             />
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
@@ -446,7 +457,7 @@ export default function ProductsPage() {
               <select
                 value={stockFilter}
                 onChange={(event) => setStockFilter(event.target.value as StockFilter)}
-                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
                 aria-label="Filtrer par état de stock"
               >
                 <option value="ALL">Tous les stocks</option>
@@ -459,7 +470,7 @@ export default function ProductsPage() {
               <select
                 value={sortBy}
                 onChange={(event) => setSortBy(event.target.value as ProductSort)}
-                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-100"
+                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
                 aria-label="Trier les produits"
               >
                 <option value="NAME">Nom A–Z</option>
@@ -470,7 +481,11 @@ export default function ProductsPage() {
             </label>
           </div>
         </div>
-        {filteredProducts.length === 0 ? (
+        {productsQuery.isError && products.length === 0 ? (
+          <div role="status" className="p-12 text-center text-slate-600">
+            Le catalogue est temporairement indisponible. Réessayez le chargement ci-dessus.
+          </div>
+        ) : filteredProducts.length === 0 ? (
           <EmptyState
             icon={Package}
             title="Aucun produit trouvé"

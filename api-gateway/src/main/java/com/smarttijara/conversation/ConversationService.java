@@ -56,7 +56,7 @@ public class ConversationService {
     private static final int MAX_HISTORY_LIMIT = 50;
     private static final String TERMINAL_FAILURE_LAST_MESSAGE = "⚠️ فشل الرد الآلي - يتطلب تدخل بشري";
     private static final String PREVIOUS_STATUS_KEY_PREFIX = "smarttijara:conversation:previous-status:";
-    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v4:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
     private static final RedisScript<Long> APPEND_HISTORY_SCRIPT = new DefaultRedisScript<>(
             """
             if redis.call('SET', KEYS[1], '1', 'PX', ARGV[1], 'NX') then

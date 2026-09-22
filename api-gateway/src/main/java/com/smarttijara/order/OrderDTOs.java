@@ -16,8 +16,11 @@ import org.springframework.util.StringUtils;
 public class OrderDTOs {
 
     public enum OrderErrorCode {
+        NO_AMENDABLE_ORDER, AMBIGUOUS_TARGET_ORDER, ORDER_NOT_AMENDABLE, EMPTY_CART_NOT_ALLOWED, NO_CHANGES_REQUESTED,
         LOCK_TIMEOUT,
-        INSUFFICIENT_STOCK
+        INSUFFICIENT_STOCK,
+        UNCATALOGED_ITEM,
+        INVALID_ORDER_STATUS_TRANSITION
     }
 
     public record OrderErrorResponse(
@@ -42,8 +45,9 @@ public class OrderDTOs {
             @NotNull UUID sellerId,
             UUID conversationId,
             @NotBlank @Size(max = 64) @Pattern(regexp = "^[A-Za-z0-9._:-]+$") String idempotencyKey,
-            @NotBlank @Size(max = 150) String customerName,
-            @NotBlank @Size(max = 30) @JsonAlias({"phone", "phoneNumber"}) String customerPhone,
+            @NotBlank @Size(max = 150) @JsonAlias("customerName") String deliveryName,
+            @NotBlank @Size(max = 30) @JsonAlias({"phone", "phoneNumber", "customerPhone"}) String deliveryPhone,
+            // Accepted only for backwards-compatible deserialization. Buyer identity is never resolved from it.
             @Size(max = 30) String whatsappPhone,
             @NotBlank @Size(max = 100) @JsonAlias("city") String shippingCity,
             @NotBlank @Size(max = 1000) @JsonAlias("address") String shippingAddress,
@@ -51,14 +55,33 @@ public class OrderDTOs {
             @Size(max = 255) String productName,
             @Min(1) Integer quantity,
             @DecimalMin("0.00") BigDecimal agreedUnitPrice,
-            List<OrderItemRequest> items
+            List<OrderItemRequest> items,
+            @Size(max = 20) String source
     ) {
         public CreateOrderRequest(
                 UUID sellerId,
                 UUID conversationId,
                 String idempotencyKey,
-                String customerName,
-                String customerPhone,
+                String deliveryName,
+                String deliveryPhone,
+                String whatsappPhone,
+                String shippingCity,
+                String shippingAddress,
+                UUID productId,
+                String productName,
+                Integer quantity,
+                BigDecimal agreedUnitPrice,
+                List<OrderItemRequest> items
+        ) {
+            this(sellerId, conversationId, idempotencyKey, deliveryName, deliveryPhone, whatsappPhone, shippingCity, shippingAddress, productId, productName, quantity, agreedUnitPrice, items, null);
+        }
+
+        public CreateOrderRequest(
+                UUID sellerId,
+                UUID conversationId,
+                String idempotencyKey,
+                String deliveryName,
+                String deliveryPhone,
                 String whatsappPhone,
                 String shippingCity,
                 String shippingAddress,
@@ -67,15 +90,15 @@ public class OrderDTOs {
                 Integer quantity,
                 BigDecimal agreedUnitPrice
         ) {
-            this(sellerId, conversationId, idempotencyKey, customerName, customerPhone, whatsappPhone, shippingCity, shippingAddress, productId, productName, quantity, agreedUnitPrice, null);
+            this(sellerId, conversationId, idempotencyKey, deliveryName, deliveryPhone, whatsappPhone, shippingCity, shippingAddress, productId, productName, quantity, agreedUnitPrice, null, null);
         }
 
         public CreateOrderRequest(
                 UUID sellerId,
                 UUID conversationId,
                 String idempotencyKey,
-                String customerName,
-                String customerPhone,
+                String deliveryName,
+                String deliveryPhone,
                 String shippingCity,
                 String shippingAddress,
                 UUID productId,
@@ -83,7 +106,7 @@ public class OrderDTOs {
                 Integer quantity,
                 BigDecimal agreedUnitPrice
         ) {
-            this(sellerId, conversationId, idempotencyKey, customerName, customerPhone, null, shippingCity, shippingAddress, productId, productName, quantity, agreedUnitPrice, null);
+            this(sellerId, conversationId, idempotencyKey, deliveryName, deliveryPhone, null, shippingCity, shippingAddress, productId, productName, quantity, agreedUnitPrice, null);
         }
 
         public List<OrderItemRequest> getEffectiveItems() {
@@ -133,8 +156,8 @@ public class OrderDTOs {
             String orderNumber,
             UUID sellerId,
             UUID conversationId,
-            String customerName,
-            String customerPhone,
+            String deliveryName,
+            String deliveryPhone,
             String shippingCity,
             String shippingAddress,
             String currency,
@@ -164,8 +187,8 @@ public class OrderDTOs {
                     order.formattedOrderNumber(),
                     order.getSellerId(),
                     order.getConversationId(),
-                    order.getCustomerName(),
-                    order.getCustomerPhone(),
+                    order.getDeliveryName(),
+                    order.getDeliveryPhone(),
                     order.getShippingCity(),
                     order.getShippingAddress(),
                     order.getCurrency(),
@@ -185,6 +208,13 @@ public class OrderDTOs {
     }
 
     public record UpdateOrderStatusRequest(
-            @NotNull OrderStatus status
-    ) {}
+            @NotNull OrderStatus status,
+            @Size(max = 100, message = "cancellationReason must not exceed 100 characters")
+            @JsonAlias({"cancellationReason", "cancel_reason", "reason"})
+            String cancellationReason
+    ) {
+        public UpdateOrderStatusRequest(OrderStatus status) {
+            this(status, null);
+        }
+    }
 }

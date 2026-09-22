@@ -101,3 +101,21 @@ groups:
         annotations:
           summary: "High WhatsApp Health Check Error Rate"
           description: "WhatsApp safety-net health check is failing due to Evolution API or network errors."
+
+      - alert: DeadLetterQueueActive
+        expr: smarttijara_chat_dead_letter_length > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat Dead Letter Queue Not Empty"
+          description: "chat:dead DLQ contains {{ $value }} unhandled messages requiring attention."
+
+      - alert: DeadLetterQueueGrowing
+        expr: smarttijara_chat_dead_letter_length > 0 and (delta(smarttijara_chat_dead_letter_length[5m]) > 0)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Chat Dead Letter Queue Growing"
+          description: "chat:dead DLQ is actively accumulating failed messages (current: {{ $value }})."

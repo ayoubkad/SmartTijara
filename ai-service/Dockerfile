@@ -44,6 +44,7 @@ ENV PATH=/home/appuser/.local/bin:$PATH \
 USER appuser
 
 COPY --chown=appuser:appuser app ./app
+COPY --chown=appuser:appuser scripts ./scripts
 
 EXPOSE 8001
 

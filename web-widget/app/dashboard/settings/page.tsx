@@ -114,7 +114,7 @@ export default function SettingsPage() {
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
         <nav className="space-y-2 lg:sticky lg:top-6 lg:self-start" aria-label="Sections des paramètres">
-          <a href="#profile-details" className="flex w-full items-center gap-3 rounded-xl border border-blue-100 bg-white p-4 text-sm font-semibold text-blue-700 shadow-sm transition-colors hover:border-blue-200 hover:bg-blue-50/50">
+          <a href="#profile-details" className="flex w-full items-center gap-3 rounded-xl border border-bordure bg-white p-4 text-sm font-semibold text-primaire shadow-sm transition-colors hover:border-bordure hover:bg-fond">
             <User className="h-5 w-5" />
             Profile Information
           </a>

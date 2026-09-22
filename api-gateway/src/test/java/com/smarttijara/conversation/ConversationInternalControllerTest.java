@@ -38,7 +38,7 @@ class ConversationInternalControllerTest {
         ResponseEntity<ConversationDTOs.ConversationSummary> response = controller.upsert(request);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v4:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
     }
 
     @Test

@@ -157,6 +157,7 @@ smarttijara:
         - X-XSRF-TOKEN
       exposed-headers:
         - X-Request-ID
+        - Retry-After
       max-age: 1h
       static-origins:
         - tenant-id: 00000000-0000-0000-0000-000000000000

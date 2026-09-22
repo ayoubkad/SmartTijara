@@ -22,6 +22,7 @@ cache/
 !.env.example
 *.pem
 *.key
+monitoring/k6/tokens.json
 
 # =========================
 # 3. AI Service (Python / FastAPI)
@@ -44,6 +45,7 @@ target/
 *.jar
 *.war
 .mvn/
+.m2-repository/
 # Go (للمستقبل)
 bin/
 obj/

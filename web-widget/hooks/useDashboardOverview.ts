@@ -1,10 +1,30 @@
-import { useRef } from 'react';
-import { useQuery, keepPreviousData } from '@tanstack/react-query';
-import api, { authStorage } from '@/lib/api';
+import { useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import api, { authStorage, conversationStreamUrl } from '@/lib/api';
 import type { WhatsAppConnectivityState } from '@/lib/whatsappConnectivity';
-import { useWhatsAppEventStream } from '@/hooks/useWhatsAppEventStream';
+import { subscribeToEventStream } from '@/lib/eventStream';
 
-export interface UrgentConversationSummary {
+export interface MetricSummary {
+  requires_attention_count: number;
+  hot_leads_count: number;
+  ai_handling_count: number;
+  resolved_today_count: number;
+  converted_customers_count: number;
+  whatsapp_conversations_count: number;
+  confirmed_orders_count: number;
+  orders_today_count: number;
+  confirmed_revenue: number;
+  average_order_value: number | null;
+  trend_percentage?: number | null;
+}
+
+export interface DailyPoint {
+  day: string;
+  orders: number;
+  revenue: number;
+}
+
+export interface UrgentConversation {
   id: string;
   customerName: string;
   phone: string;
@@ -13,64 +33,31 @@ export interface UrgentConversationSummary {
   updatedAt: string;
 }
 
-export interface MetricSummary {
-  requiresAttentionCount: number;
-  hotLeadsCount: number;
-  aiHandlingCount: number;
-  resolvedTodayCount: number;
-  ordersTodayCount: number;
-  revenueToday: number;
-}
-
 export interface PerformanceWeeklySummary {
-  conversationsCount: number;
-  hotLeadsCount: number;
-  resolvedCount: number;
-  ordersCount: number;
-  revenue: number;
-}
-
-export interface DashboardSummary {
-  agentOnline: boolean;
-  whatsappConnected: boolean;
-  whatsappQrcode: string | null;
-  connectivityState: WhatsAppConnectivityState;
-  stateRevision: number;
-  qrUpdatedAt: string | null;
-  qrStale: boolean;
-  lastMessageAt: string | null;
-  metrics: MetricSummary;
-  performanceWeekly: PerformanceWeeklySummary;
-  urgentConversations: UrgentConversationSummary[];
-}
-
-export interface UrgentConversationApi {
-  id: string;
-  customer_name: string | null;
-  phone: string;
-  last_message_content: string | null;
-  classification: string;
-  updated_at: string;
-}
-
-export interface MetricSummaryApi {
-  requires_attention_count: number;
-  hot_leads_count: number;
-  ai_handling_count: number;
-  resolved_today_count: number;
-  orders_today_count?: number;
-  revenue_today?: number;
-}
-
-export interface PerformanceWeeklySummaryApi {
   conversations_count: number;
   hot_leads_count: number;
   resolved_count: number;
-  orders_count?: number;
-  revenue?: number;
+  orders_count: number;
+  revenue: number;
 }
 
-export interface DashboardOverviewApiResponse {
+export interface DashboardOverview {
+  agent_online: boolean;
+  whatsapp_connected: boolean;
+  whatsapp_qrcode: string | null;
+  connectivity_state: WhatsAppConnectivityState;
+  state_revision: number;
+  qr_updated_at: string | null;
+  qr_stale: boolean;
+  last_message_at: string | null;
+  metrics: MetricSummary;
+  performance_weekly: PerformanceWeeklySummary;
+  orders_daily: DailyPoint[];
+  customers_count: number;
+  urgent_conversations: UrgentConversation[];
+}
+
+interface DashboardOverviewApiResponse {
   agent_online: boolean;
   whatsapp_connected: boolean;
   whatsapp_qrcode?: string | null;
@@ -79,71 +66,103 @@ export interface DashboardOverviewApiResponse {
   qr_updated_at?: string | null;
   qr_stale?: boolean;
   last_message_at: string | null;
-  metrics: MetricSummaryApi;
-  performance_weekly?: PerformanceWeeklySummaryApi;
-  urgent_conversations: UrgentConversationApi[];
+  metrics: {
+    requires_attention_count: number;
+    hot_leads_count: number;
+    ai_handling_count: number;
+    resolved_today_count: number;
+    converted_customers_count?: number;
+    whatsapp_conversations_count?: number;
+    confirmed_orders_count?: number;
+    orders_today_count?: number;
+    confirmed_revenue?: number;
+    revenue_today?: number;
+    average_order_value?: number | null;
+    trend_percentage?: number | null;
+  };
+  performance_weekly?: {
+    conversations_count: number;
+    hot_leads_count: number;
+    resolved_count: number;
+    orders_count?: number;
+    revenue?: number;
+  };
+  orders_daily?: Array<{ day: string; orders: number; revenue: number }>;
+  customers_count?: number;
+  urgent_conversations?: Array<{
+    id: string;
+    customer_name: string | null;
+    phone: string;
+    last_message_content: string | null;
+    classification: string;
+    updated_at: string;
+  }>;
 }
 
-const DEFAULT_DASHBOARD_SUMMARY: DashboardSummary = {
-  agentOnline: false,
-  whatsappConnected: false,
-  whatsappQrcode: null,
-  connectivityState: 'DISCONNECTED',
-  stateRevision: 0,
-  qrUpdatedAt: null,
-  qrStale: false,
-  lastMessageAt: new Date().toISOString(),
-  metrics: {
-    requiresAttentionCount: 0,
-    hotLeadsCount: 0,
-    aiHandlingCount: 0,
-    resolvedTodayCount: 0,
-    ordersTodayCount: 0,
-    revenueToday: 0,
-  },
-  performanceWeekly: {
-    conversationsCount: 0,
-    hotLeadsCount: 0,
-    resolvedCount: 0,
-    ordersCount: 0,
-    revenue: 0,
-  },
-  urgentConversations: [],
-};
+const AI_API_BASE = process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001';
 
-async function fetchDashboardOverview(merchantId: string): Promise<DashboardSummary> {
+async function fetchDashboardOverview(merchantId: string): Promise<DashboardOverview> {
   const response = await api.get<DashboardOverviewApiResponse>('/api/v1/dashboard/overview', {
-    baseURL: process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001',
+    baseURL: AI_API_BASE,
     params: { merchant_id: merchantId },
   });
 
   const data = response.data;
 
+  // O7 : refuser les anciens payloads sans les compteurs du contrat v5.
+  if (
+    typeof data?.metrics?.confirmed_orders_count !== 'number'
+    || typeof data.metrics.converted_customers_count !== 'number'
+    || typeof data.metrics.whatsapp_conversations_count !== 'number'
+  ) {
+    throw new Error('PAYLOAD_STALE');
+  }
+
+  const confirmedOrders = Number(data.metrics.confirmed_orders_count ?? 0);
+  const confirmedRev = Number(data.metrics.confirmed_revenue ?? 0);
+
   return {
-    agentOnline: data.agent_online,
-    whatsappConnected: data.whatsapp_connected,
-    whatsappQrcode: data.whatsapp_qrcode ?? null,
-    connectivityState: data.connectivity_state ?? (data.whatsapp_connected ? 'CONNECTED' : 'DISCONNECTED'),
-    stateRevision: data.state_revision ?? 0,
-    qrUpdatedAt: data.qr_updated_at ?? null,
-    qrStale: data.qr_stale ?? false,
-    lastMessageAt: data.last_message_at,
+    agent_online: Boolean(data.agent_online),
+    whatsapp_connected: Boolean(data.whatsapp_connected),
+    whatsapp_qrcode: data.whatsapp_qrcode ?? null,
+    connectivity_state: data.connectivity_state ?? (data.whatsapp_connected ? 'CONNECTED' : 'DISCONNECTED'),
+    state_revision: data.state_revision ?? 0,
+    qr_updated_at: data.qr_updated_at ?? null,
+    qr_stale: Boolean(data.qr_stale),
+    last_message_at: data.last_message_at,
     metrics: {
-      requiresAttentionCount: data.metrics.requires_attention_count,
-      hotLeadsCount: data.metrics.hot_leads_count,
-      aiHandlingCount: data.metrics.ai_handling_count,
-      resolvedTodayCount: data.metrics.resolved_today_count,
-      ordersTodayCount: data.metrics.orders_today_count ?? 0,
-      revenueToday: Number(data.metrics.revenue_today ?? 0),
+      requires_attention_count: Number(data.metrics.requires_attention_count ?? 0),
+      hot_leads_count: Number(data.metrics.hot_leads_count ?? 0),
+      ai_handling_count: Number(data.metrics.ai_handling_count ?? 0),
+      resolved_today_count: Number(data.metrics.resolved_today_count ?? 0),
+      converted_customers_count: Number(data.metrics.converted_customers_count),
+      whatsapp_conversations_count: Number(data.metrics.whatsapp_conversations_count),
+      confirmed_orders_count: confirmedOrders,
+      orders_today_count: Number(data.metrics.orders_today_count ?? 0),
+      confirmed_revenue: confirmedRev,
+      average_order_value: confirmedOrders > 0
+        ? (data.metrics.average_order_value !== undefined && data.metrics.average_order_value !== null
+            ? Number(data.metrics.average_order_value)
+            : Math.round((confirmedRev / confirmedOrders) * 100) / 100)
+        : null,
+      trend_percentage: data.metrics.trend_percentage !== undefined && data.metrics.trend_percentage !== null
+        ? Number(data.metrics.trend_percentage)
+        : null,
     },
-    performanceWeekly: {
-      conversationsCount: data.performance_weekly?.conversations_count ?? 0,
-      hotLeadsCount: data.performance_weekly?.hot_leads_count ?? 0,
-      resolvedCount: data.performance_weekly?.resolved_count ?? 0,
-      ordersCount: data.performance_weekly?.orders_count ?? 0,
+    performance_weekly: {
+      conversations_count: Number(data.performance_weekly?.conversations_count ?? 0),
+      hot_leads_count: Number(data.performance_weekly?.hot_leads_count ?? 0),
+      resolved_count: Number(data.performance_weekly?.resolved_count ?? 0),
+      orders_count: Number(data.performance_weekly?.orders_count ?? 0),
       revenue: Number(data.performance_weekly?.revenue ?? 0),
     },
-    urgentConversations: (data.urgent_conversations ?? []).map((c) => ({
+    orders_daily: (data.orders_daily ?? []).map((p) => ({
+      day: p.day,
+      orders: Number(p.orders ?? 0),
+      revenue: Number(p.revenue ?? 0),
+    })),
+    customers_count: Number(data.customers_count ?? 0),
+    urgent_conversations: (data.urgent_conversations ?? []).map((c) => ({
       id: c.id,
       customerName: c.customer_name || c.phone || 'Client Inconnu',
       phone: c.phone,
@@ -154,41 +173,72 @@ async function fetchDashboardOverview(merchantId: string): Promise<DashboardSumm
   };
 }
 
-const CONNECTED_POLL_INTERVAL_MS = 60_000;
-const DISCONNECTED_POLL_INTERVAL_MS = 5_000;
+/**
+ * O1 / O2 : Zéro bouton Actualiser, réactivité par événements SSE debouncés (500 ms)
+ */
+export function useDashboardRealtime(sellerId: string | null) {
+  const qc = useQueryClient();
+
+  // Keep subscriptions tied to the seller, not to a callback recreated on each
+  // render. onopen invalidates queries, so an unstable dependency reconnects forever.
+  useEffect(() => {
+    if (!sellerId || typeof window === 'undefined') return;
+
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const invalidate = () => {
+      if (disposed) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        void qc.invalidateQueries({ queryKey: ['dashboard', 'overview', sellerId] });
+        void qc.invalidateQueries({ queryKey: ['conversations', 'recent-overview'] });
+      }, 500);
+    };
+
+    const stopConversations = subscribeToEventStream(conversationStreamUrl(), {
+      events: {
+        'order.created': invalidate,
+        'order.updated': invalidate,
+        conversation: invalidate,
+        message: invalidate,
+      },
+    });
+
+    // WhatsApp / agent status shares the same debounce and lifecycle.
+    const stopWhatsApp = subscribeToEventStream(
+      `${AI_API_BASE}/api/v1/settings/whatsapp-events?merchant_id=${encodeURIComponent(sellerId)}`,
+      { events: { 'state-change': invalidate, ready: invalidate } },
+    );
+
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      stopConversations();
+      stopWhatsApp();
+    };
+  }, [sellerId, qc]);
+}
 
 export function useDashboardOverview() {
   const sellerId = authStorage.getSellerId();
-  const lastQrRef = useRef<string | null>(null);
 
-  useWhatsAppEventStream();
+  // Active le stream temps réel debouncé
+  useDashboardRealtime(sellerId);
 
-  const { data, isLoading, isError, error, refetch } = useQuery<DashboardSummary, Error>({
+  const { data, isLoading, isError, error, refetch } = useQuery<DashboardOverview, Error>({
     queryKey: ['dashboard', 'overview', sellerId],
     queryFn: () => fetchDashboardOverview(sellerId!),
     enabled: !!sellerId,
-    placeholderData: keepPreviousData,
-    refetchInterval: (query) => {
-      const connected = query.state.data?.whatsappConnected ?? false;
-      return connected ? CONNECTED_POLL_INTERVAL_MS : DISCONNECTED_POLL_INTERVAL_MS;
-    },
+    staleTime: 30_000,
     refetchOnWindowFocus: true,
-    retry: 1,
+    // Filet de sécurité basse fréquence (5 min) en cas d'onglet en veille ou proxy coupant le SSE
+    refetchInterval: 300_000,
+    // Inherit the shared retry policy (Axios already handles HTTP 429 reads).
+    // O3 : AUCUN placeholderData fabriqué — pendant le chargement, skeletons réels
   });
 
-  const base = data ?? DEFAULT_DASHBOARD_SUMMARY;
-
-  if (base.whatsappQrcode) {
-    lastQrRef.current = base.whatsappQrcode;
-  }
-
-  const dashboardSummary: DashboardSummary = {
-    ...base,
-    whatsappQrcode: base.whatsappQrcode ?? lastQrRef.current,
-  };
-
   return {
-    dashboardSummary,
+    dashboardOverview: data ?? null,
     isLoading: isLoading && !!sellerId,
     isError: isError || !sellerId,
     error,

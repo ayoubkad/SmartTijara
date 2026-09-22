@@ -28,13 +28,15 @@ async def test_read_whatsapp_qrcode_falls_back_to_legacy_webhook_key():
 async def test_dashboard_overview_cache_hit_merges_live_whatsapp_state(client: AsyncClient):
     mock_redis = AsyncMock()
     cached_payload = {
-        "cache_version": 4,
+        "cache_version": 5,
         "last_message_at": "2026-05-31T12:00:00Z",
         "metrics": {
             "requires_attention_count": 5,
             "hot_leads_count": 10,
             "ai_handling_count": 2,
             "resolved_today_count": 1,
+            "converted_customers_count": 8,
+            "whatsapp_conversations_count": 42,
         },
         "performance_weekly": {
             "conversations_count": 42,
@@ -56,7 +58,7 @@ async def test_dashboard_overview_cache_hit_merges_live_whatsapp_state(client: A
     }
 
     def redis_get(key):
-        if key == f"smarttijara:dashboard:overview:v4:{SELLER_ID}":
+        if key == f"smarttijara:dashboard:overview:v5:{SELLER_ID}":
             return json.dumps(cached_payload)
         if key == f"smarttijara:wa:status:{SELLER_ID}":
             return "DISCONNECTED"
@@ -76,6 +78,8 @@ async def test_dashboard_overview_cache_hit_merges_live_whatsapp_state(client: A
         assert data["whatsapp_connected"] is False
         assert data["whatsapp_qrcode"] == "cached-live-qr"
         assert data["metrics"]["requires_attention_count"] == 5
+        assert data["metrics"]["converted_customers_count"] == 8
+        assert data["metrics"]["whatsapp_conversations_count"] == 42
         assert data["performance_weekly"]["conversations_count"] == 42
         assert data["urgent_conversations"][0]["customer_name"] == "Test Client"
         mock_redis.setex.assert_not_called()
@@ -105,7 +109,7 @@ async def test_dashboard_overview_legacy_cache_is_treated_as_miss(client: AsyncC
         "urgent_conversations": [],
     }
     def redis_get(key):
-        if key == f"smarttijara:dashboard:overview:v4:{SELLER_ID}":
+        if key == f"smarttijara:dashboard:overview:v5:{SELLER_ID}":
             return json.dumps(legacy_cached_payload)
         if key == f"smarttijara:wa:status:{SELLER_ID}":
             return None
@@ -140,7 +144,7 @@ async def test_dashboard_overview_legacy_cache_is_treated_as_miss(client: AsyncC
         assert response.status_code == 200
         mock_redis.setex.assert_called_once()
         cached_written = json.loads(mock_redis.setex.call_args[0][2])
-        assert cached_written["cache_version"] == 4
+        assert cached_written["cache_version"] == 5
         assert mock_redis.setex.call_args[0][1] >= 1800
         assert "whatsapp_connected" not in cached_written
     finally:
@@ -204,7 +208,7 @@ async def test_dashboard_overview_cache_miss_and_integration(client: AsyncClient
         mock_redis.get.side_effect = lambda key: {
             f"smarttijara:wa:status:{SELLER_ID}": "READY",
             f"smarttijara:agent:status:{SELLER_ID}": "online",
-            f"smarttijara:dashboard:overview:v4:{SELLER_ID}": None
+            f"smarttijara:dashboard:overview:v5:{SELLER_ID}": None
         }.get(key, None)
 
         response = await client.get(f"/api/v1/dashboard/overview?merchant_id={SELLER_ID}")
@@ -233,7 +237,7 @@ async def test_dashboard_overview_cache_miss_and_integration(client: AsyncClient
         
         mock_redis.setex.assert_called_once()
         cached_written = json.loads(mock_redis.setex.call_args[0][2])
-        assert cached_written["cache_version"] == 4
+        assert cached_written["cache_version"] == 5
         assert mock_redis.setex.call_args[0][1] >= 1800
         assert "whatsapp_connected" not in cached_written
         assert "whatsapp_qrcode" not in cached_written
@@ -306,7 +310,7 @@ async def test_dashboard_overview_multi_order_scenario_19000_mad(client: AsyncCl
     mock_redis.get.side_effect = lambda key: {
         f"smarttijara:wa:status:{SELLER_ID}": "READY",
         f"smarttijara:agent:status:{SELLER_ID}": "online",
-        f"smarttijara:dashboard:overview:v4:{SELLER_ID}": None
+        f"smarttijara:dashboard:overview:v5:{SELLER_ID}": None
     }.get(key, None)
     mock_redis.setex = AsyncMock()
     app.dependency_overrides[get_redis] = lambda: mock_redis
@@ -361,7 +365,7 @@ async def test_revenue_survives_ship_transition(client: AsyncClient):
     mock_redis.get.side_effect = lambda key: {
         f"smarttijara:wa:status:{SELLER_ID}": "READY",
         f"smarttijara:agent:status:{SELLER_ID}": "online",
-        f"smarttijara:dashboard:overview:v4:{SELLER_ID}": None
+        f"smarttijara:dashboard:overview:v5:{SELLER_ID}": None
     }.get(key, None)
     mock_redis.setex = AsyncMock()
     app.dependency_overrides[get_redis] = lambda: mock_redis
@@ -428,4 +432,399 @@ async def test_midnight_casablanca_boundary():
     # Commande d'hier à 23:30 à Casablanca (22:30 UTC)
     order_yesterday = datetime(2026, 1, 14, 23, 30, 0, tzinfo=casa_tz).astimezone(timezone.utc)
     assert order_yesterday < utc_midnight_boundary
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_zero_orders_average_order_value_is_null(client: AsyncClient):
+    """Contrat v5 : average_order_value DOIT être null si confirmed_orders_count == 0."""
+    mock_redis = AsyncMock()
+    mock_redis.get.return_value = None
+    mock_redis.setex = AsyncMock()
+    app.dependency_overrides[get_redis] = lambda: mock_redis
+
+    mock_pool = MagicMock()
+    mock_conn = AsyncMock()
+    mock_cm = AsyncMock()
+    mock_cm.__aenter__.return_value = mock_conn
+    mock_pool.acquire.return_value = mock_cm
+
+    metrics_row = {
+        "requires_attention_count": 0,
+        "hot_leads_count": 0,
+        "ai_handling_count": 0,
+        "resolved_today_count": 0,
+        "converted_customers_count": 0,
+        "whatsapp_conversations_count": 4,
+        "weekly_conversations_count": 5,
+        "weekly_hot_leads_count": 0,
+        "weekly_resolved_count": 0,
+        "last_message_at": None,
+        "confirmed_orders_count": 0,
+        "confirmed_revenue": 0.0,
+        "orders_today_count": 0,
+        "revenue_today": 0.0,
+        "weekly_orders_count": 0,
+        "weekly_revenue": 0.0,
+        "customers_count": 4,
+        "urgent_conversations": "[]",
+    }
+    mock_conn.fetchrow.return_value = metrics_row
+    mock_conn.fetch.return_value = []
+    app.dependency_overrides[get_db] = lambda: mock_pool
+
+    try:
+        response = await client.get(f"/api/v1/dashboard/overview?merchant_id={SELLER_ID}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["metrics"]["confirmed_orders_count"] == 0
+        assert data["metrics"]["confirmed_revenue"] == 0.0
+        assert data["metrics"]["average_order_value"] is None
+        assert data["metrics"]["converted_customers_count"] == 0
+        assert data["metrics"]["whatsapp_conversations_count"] == 4
+        assert data["customers_count"] == 4
+        assert len(data["orders_daily"]) == 7
+        assert all(p["orders"] == 0 for p in data["orders_daily"])
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_v5_contract_with_orders(client: AsyncClient):
+    """Contrat v5 : avec 2 commandes (54 500 MAD), average_order_value = 27 250.0 MAD et orders_daily zero-fill."""
+    mock_redis = AsyncMock()
+    mock_redis.get.return_value = None
+    mock_redis.setex = AsyncMock()
+    app.dependency_overrides[get_redis] = lambda: mock_redis
+
+    mock_pool = MagicMock()
+    mock_conn = AsyncMock()
+    mock_cm = AsyncMock()
+    mock_cm.__aenter__.return_value = mock_conn
+    mock_pool.acquire.return_value = mock_cm
+
+    metrics_row = {
+        "requires_attention_count": 1,
+        "hot_leads_count": 2,
+        "ai_handling_count": 3,
+        "resolved_today_count": 1,
+        "converted_customers_count": 2,
+        "whatsapp_conversations_count": 8,
+        "weekly_conversations_count": 10,
+        "weekly_hot_leads_count": 2,
+        "weekly_resolved_count": 4,
+        "last_message_at": datetime.now(timezone.utc).isoformat(),
+        "confirmed_orders_count": 2,
+        "confirmed_revenue": 54500.00,
+        "orders_today_count": 1,
+        "revenue_today": 27250.00,
+        "weekly_orders_count": 2,
+        "weekly_revenue": 54500.00,
+        "customers_count": 8,
+        "urgent_conversations": "[]",
+    }
+    mock_conn.fetchrow.return_value = metrics_row
+    mock_conn.fetch.return_value = [
+        {"order_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "orders_count": 1, "daily_revenue": 27250.00}
+    ]
+    app.dependency_overrides[get_db] = lambda: mock_pool
+
+    try:
+        response = await client.get(f"/api/v1/dashboard/overview?merchant_id={SELLER_ID}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["metrics"]["confirmed_orders_count"] == 2
+        assert data["metrics"]["confirmed_revenue"] == 54500.00
+        assert data["metrics"]["average_order_value"] == 27250.00
+        assert data["metrics"]["converted_customers_count"] == 2
+        assert data["metrics"]["whatsapp_conversations_count"] == 8
+        assert data["customers_count"] == 8
+        assert len(data["orders_daily"]) == 7
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_orders_daily_casablanca_midnight_boundary():
+    """Vérifie que la frontière de minuit en heure de Casablanca (Africa/Casablanca) détermine la date du jour."""
+    from zoneinfo import ZoneInfo
+    from app.main import build_dashboard_metrics_cache_payload
+
+    casa_tz = ZoneInfo("Africa/Casablanca")
+    # Simulation: 15 juin 2026 à 23:30 UTC = 16 juin 2026 à 00:30 à Casablanca (UTC+1)
+    utc_dt = datetime(2026, 6, 15, 23, 30, 0, tzinfo=timezone.utc)
+    casa_dt = utc_dt.astimezone(casa_tz)
+    today_start_casa = casa_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    daily_rows = [
+        {"order_date": "2026-06-16", "orders_count": 3, "daily_revenue": 4500.0},
+        {"order_date": "2026-06-10", "orders_count": 1, "daily_revenue": 1200.0},
+    ]
+
+    payload = build_dashboard_metrics_cache_payload(
+        row={"confirmed_orders_count": 4, "confirmed_revenue": 5700.0},
+        daily_rows=daily_rows,
+        today_start_casa=today_start_casa,
+    )
+
+    days = [p.day for p in payload.orders_daily]
+    # Le dernier jour doit être le 16 juin (Casablanca), pas le 15 juin (UTC)
+    assert days[-1] == "2026-06-16"
+    assert days[0] == "2026-06-10"
+    assert len(days) == 7
+    assert payload.orders_daily[-1].orders == 3
+    assert payload.orders_daily[-1].revenue == 4500.0
+    assert payload.orders_daily[0].orders == 1
+    # Les jours intermédiaires (11, 12, 13, 14, 15) doivent être zero-filled
+    for p in payload.orders_daily[1:-1]:
+        assert p.orders == 0
+        assert p.revenue == 0.0
+
+
+def test_dashboard_conversion_counts_buyers_instead_of_orders():
+    """Neuf commandes du même groupe d'acheteurs ne doivent pas produire un taux supérieur à 100 %."""
+    from app.main import build_dashboard_metrics_cache_payload
+
+    payload = build_dashboard_metrics_cache_payload(
+        row={
+            "confirmed_orders_count": 9,
+            "confirmed_revenue": 9000.0,
+            "converted_customers_count": 2,
+            "whatsapp_conversations_count": 8,
+        },
+    )
+
+    assert payload.metrics.confirmed_orders_count == 9
+    assert payload.metrics.converted_customers_count == 2
+    assert payload.metrics.whatsapp_conversations_count == 8
+    assert (
+        payload.metrics.converted_customers_count
+        / payload.metrics.whatsapp_conversations_count
+        * 100
+    ) == 25.0
+
+
+def test_dashboard_aov_calculation_and_null_when_zero():
+    """AOV doit être null si 0 commande, et total_revenue / order_count sinon."""
+    from app.main import build_dashboard_metrics_cache_payload
+
+    # 0 commandes
+    p0 = build_dashboard_metrics_cache_payload(
+        row={"confirmed_orders_count": 0, "confirmed_revenue": 0.0}
+    )
+    assert p0.metrics.average_order_value is None
+
+    # 3 commandes pour 3 000 MAD
+    p3 = build_dashboard_metrics_cache_payload(
+        row={"confirmed_orders_count": 3, "confirmed_revenue": 3000.0}
+    )
+    assert p3.metrics.average_order_value == 1000.0
+
+
+def test_dashboard_trend_percentage_equal_adjacent_windows():
+    """Vérifie le calcul de tendance sur fenêtres de 7 jours adjacentes."""
+    from app.main import build_dashboard_metrics_cache_payload
+
+    # Augmentation: 10 -> 15 (+50%)
+    p_up = build_dashboard_metrics_cache_payload(
+        row={"weekly_orders_count": 15, "prev_weekly_orders_count": 10}
+    )
+    assert p_up.metrics.trend_percentage == 50.0
+
+    # Baisse: 10 -> 5 (-50%)
+    p_down = build_dashboard_metrics_cache_payload(
+        row={"weekly_orders_count": 5, "prev_weekly_orders_count": 10}
+    )
+    assert p_down.metrics.trend_percentage == -50.0
+
+    # Base zéro: 0 -> 5 (doit être None, jamais d'infini ni de pourcentage fabriqué)
+    p_zero_base = build_dashboard_metrics_cache_payload(
+        row={"weekly_orders_count": 5, "prev_weekly_orders_count": 0}
+    )
+    assert p_zero_base.metrics.trend_percentage is None
+
+    # Baisse totale: 10 -> 0 (-100%)
+    p_total_drop = build_dashboard_metrics_cache_payload(
+        row={"weekly_orders_count": 0, "prev_weekly_orders_count": 10}
+    )
+    assert p_total_drop.metrics.trend_percentage == -100.0
+
+
+def test_dashboard_zero_whatsapp_conversations_denominator():
+    """Si whatsapp_conversations_count == 0, pas d'erreur et converted_customers_count == 0."""
+    from app.main import build_dashboard_metrics_cache_payload
+
+    p = build_dashboard_metrics_cache_payload(
+        row={"whatsapp_conversations_count": 0, "converted_customers_count": 0}
+    )
+    assert p.metrics.whatsapp_conversations_count == 0
+    assert p.metrics.converted_customers_count == 0
+
+
+@pytest.mark.asyncio
+async def test_dashboard_postgres_query_scenarios():
+    """
+    Validation complète de la requête SQL DASHBOARD_OVERVIEW_POSTGRES_QUERY:
+    1. Même conversation + 2 numéros de livraison différents => 1 acheteur converti (conv1)
+    2. 2 conversations distinctes + même numéro de livraison => 2 acheteurs convertis (conv1, conv2)
+    3. Commande CANCELLED exclue du CA et des commandes confirmées
+    4. Commandes CONFIRMED, SHIPPED, DELIVERED conservées dans le CA
+    5. Commande legacy (conversation_id IS NULL) incluse dans les totaux mais exclue des acheteurs
+    6. Isolation multi-tenant: Seller A ne voit aucune donnée de Seller B
+    7. Conversation sans message exclue du dénominateur whatsapp_conversations_count
+    """
+    from app.main import DASHBOARD_OVERVIEW_POSTGRES_QUERY
+    from dotenv import load_dotenv
+    load_dotenv('../.env')
+
+    user = os.getenv('POSTGRES_USER', 'smarttijara_user')
+    password = os.getenv('POSTGRES_PASSWORD', 'smarttijara_secret')
+    db = os.getenv('POSTGRES_DB', 'smarttijara_db')
+    env_host = os.getenv('POSTGRES_HOST', '127.0.0.1')
+    host = '127.0.0.1' if env_host == 'postgres' else env_host
+    port = os.getenv('POSTGRES_PORT', '5432')
+    dsn = f'postgres://{user}:{password}@{host}:{port}/{db}'
+
+    try:
+        conn = await asyncpg.connect(dsn)
+    except Exception as e:
+        pytest.skip(f"Local PostgreSQL not reachable: {e}")
+
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        seller_a = uuid.uuid4()
+        seller_b = uuid.uuid4()
+        now = datetime.now(timezone.utc)
+
+        # 1. Insert sellers
+        await conn.execute("""
+            INSERT INTO sellers (id, name, email, password, created_at, updated_at)
+            VALUES ($1, 'Seller A', $2, 'pass', $3, $3)
+        """, seller_a, f"{seller_a}@test.com", now)
+        await conn.execute("""
+            INSERT INTO sellers (id, name, email, password, created_at, updated_at)
+            VALUES ($1, 'Seller B', $2, 'pass', $3, $3)
+        """, seller_b, f"{seller_b}@test.com", now)
+
+        # 2. Insert conversations for Seller A:
+        # conv1: active with message
+        # conv2: active with message
+        # conv3: active without message (ineligible)
+        conv1 = uuid.uuid4()
+        conv2 = uuid.uuid4()
+        conv3 = uuid.uuid4()
+        await conn.execute("""
+            INSERT INTO conversations (id, seller_id, customer_name, customer_phone, last_message, last_message_id, status, created_at, updated_at)
+            VALUES ($1, $2, 'Buyer 1', '212611111111', 'Hello', 'msg-1', 'AI_HANDLING', $3, $3)
+        """, conv1, seller_a, now)
+        await conn.execute("""
+            INSERT INTO conversations (id, seller_id, customer_name, customer_phone, last_message, last_message_id, status, created_at, updated_at)
+            VALUES ($1, $2, 'Buyer 2', '212622222222', 'Price?', 'msg-2', 'HOT_LEAD', $3, $3)
+        """, conv2, seller_a, now)
+        await conn.execute("""
+            INSERT INTO conversations (id, seller_id, customer_name, customer_phone, last_message, last_message_id, status, created_at, updated_at)
+            VALUES ($1, $2, 'Buyer 3', '212633333333', NULL, NULL, 'AI_HANDLING', $3, $3)
+        """, conv3, seller_a, now)
+
+        # 3. Insert orders for Seller A:
+        # Order 1 on conv1 with delivery_phone 212699999991, 500 MAD, CONFIRMED
+        # Order 2 on conv1 with delivery_phone 212699999992, 700 MAD, DELIVERED (different phone, same conv!)
+        # Order 3 on conv2 with delivery_phone 212699999991, 800 MAD, SHIPPED (same delivery phone as order 1, different conv!)
+        # Order 4 on conv2 with 1000 MAD, CANCELLED
+        # Order 5 legacy order: conversation_id IS NULL, 200 MAD, CONFIRMED
+        ord1 = uuid.uuid4()
+        ord2 = uuid.uuid4()
+        ord3 = uuid.uuid4()
+        ord4 = uuid.uuid4()
+        ord5 = uuid.uuid4()
+        await conn.execute("""
+            INSERT INTO orders (id, seller_id, conversation_id, idempotency_key, delivery_name, delivery_phone, shipping_city, shipping_address, subtotal_amount, discount_amount, total_amount, status, created_at, updated_at)
+            VALUES ($1, $2, $3, 'k1', 'Name 1', '212699999991', 'Casablanca', 'Boulevard Anfa', 500.00, 0.00, 500.00, 'CONFIRMED', $4, $4)
+        """, ord1, seller_a, conv1, now)
+        await conn.execute("""
+            INSERT INTO orders (id, seller_id, conversation_id, idempotency_key, delivery_name, delivery_phone, shipping_city, shipping_address, subtotal_amount, discount_amount, total_amount, status, created_at, updated_at)
+            VALUES ($1, $2, $3, 'k2', 'Name 2', '212699999992', 'Casablanca', 'Boulevard Anfa', 700.00, 0.00, 700.00, 'DELIVERED', $4, $4)
+        """, ord2, seller_a, conv1, now)
+        await conn.execute("""
+            INSERT INTO orders (id, seller_id, conversation_id, idempotency_key, delivery_name, delivery_phone, shipping_city, shipping_address, subtotal_amount, discount_amount, total_amount, status, created_at, updated_at)
+            VALUES ($1, $2, $3, 'k3', 'Name 3', '212699999991', 'Casablanca', 'Boulevard Anfa', 800.00, 0.00, 800.00, 'SHIPPED', $4, $4)
+        """, ord3, seller_a, conv2, now)
+        await conn.execute("""
+            INSERT INTO orders (id, seller_id, conversation_id, idempotency_key, delivery_name, delivery_phone, shipping_city, shipping_address, subtotal_amount, discount_amount, total_amount, status, created_at, updated_at)
+            VALUES ($1, $2, $3, 'k4', 'Name 4', '212699999994', 'Casablanca', 'Boulevard Anfa', 1000.00, 0.00, 1000.00, 'CANCELLED', $4, $4)
+        """, ord4, seller_a, conv2, now)
+        await conn.execute("""
+            INSERT INTO orders (id, seller_id, conversation_id, idempotency_key, delivery_name, delivery_phone, shipping_city, shipping_address, subtotal_amount, discount_amount, total_amount, status, created_at, updated_at)
+            VALUES ($1, $2, $3::uuid, 'k5', 'Legacy', '212699999995', 'Casablanca', 'Boulevard Anfa', 200.00, 0.00, 200.00, 'CONFIRMED', $4, $4)
+        """, ord5, seller_a, None, now)
+
+        # 4. Insert conversation & order for Seller B (isolation check)
+        conv_b = uuid.uuid4()
+        ord_b = uuid.uuid4()
+        await conn.execute("""
+            INSERT INTO conversations (id, seller_id, customer_name, customer_phone, last_message, last_message_id, status, created_at, updated_at)
+            VALUES ($1, $2, 'Buyer B', '212655555555', 'Msg B', 'msg-b', 'HOT_LEAD', $3, $3)
+        """, conv_b, seller_b, now)
+        await conn.execute("""
+            INSERT INTO orders (id, seller_id, conversation_id, idempotency_key, delivery_name, delivery_phone, shipping_city, shipping_address, subtotal_amount, discount_amount, total_amount, status, created_at, updated_at)
+            VALUES ($1, $2, $3, 'kb', 'Name B', '212655555555', 'Rabat', 'Avenue Mohammed V', 9999.00, 0.00, 9999.00, 'CONFIRMED', $4, $4)
+        """, ord_b, seller_b, conv_b, now)
+
+        today_start = now - timedelta(hours=2)
+        current_start = now - timedelta(days=7)
+        current_end = now
+        prev_start = now - timedelta(days=14)
+
+        row_a = await conn.fetchrow(
+            DASHBOARD_OVERVIEW_POSTGRES_QUERY,
+            seller_a,
+            today_start,
+            current_start,
+            current_end,
+            prev_start,
+        )
+
+        row_b = await conn.fetchrow(
+            DASHBOARD_OVERVIEW_POSTGRES_QUERY,
+            seller_b,
+            today_start,
+            current_start,
+            current_end,
+            prev_start,
+        )
+
+        # Seller A Assertions:
+        # Scenario 7: Ineligible conversation without messages excluded from whatsapp_conversations_count
+        assert row_a["customers_count"] == 3
+        assert row_a["whatsapp_conversations_count"] == 2
+
+        # Scenario 1 & 2: Converted customers identity is conversation-based, NOT delivery_phone-based
+        # conv1 has 2 orders with 2 different delivery phones -> counts as 1
+        # conv2 has 1 valid order sharing phone with conv1 -> counts as 1
+        # conv3 has 0 orders
+        # Total converted customers = 2
+        assert row_a["converted_customers_count"] == 2
+
+        # Scenario 3, 4, 5: Order statuses and revenue
+        # Valid orders: 500 (CONFIRMED) + 700 (DELIVERED) + 800 (SHIPPED) + 200 (Legacy CONFIRMED) = 2200.00
+        # CANCELLED (1000.00) is excluded
+        assert row_a["confirmed_orders_count"] == 4
+        assert float(row_a["confirmed_revenue"]) == 2200.00
+        assert row_a["orders_today_count"] == 4
+        assert float(row_a["revenue_today"]) == 2200.00
+        assert row_a["weekly_orders_count"] == 4
+        assert float(row_a["weekly_revenue"]) == 2200.00
+        assert row_a["prev_weekly_orders_count"] == 0
+        assert float(row_a["prev_weekly_revenue"]) == 0.00
+
+        # Scenario 6: Multi-tenant seller isolation
+        # Seller B only sees Seller B's conversation and order
+        assert row_b["customers_count"] == 1
+        assert row_b["whatsapp_conversations_count"] == 1
+        assert row_b["converted_customers_count"] == 1
+        assert row_b["confirmed_orders_count"] == 1
+        assert float(row_b["confirmed_revenue"]) == 9999.00
+    finally:
+        await tr.rollback()
+        await conn.close()
 

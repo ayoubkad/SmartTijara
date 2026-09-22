@@ -190,6 +190,7 @@ async def test_execute_batch_success():
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
         sender_phone="212658957078",
+        message_id="msg-execute-success",
         customer_name="John Doe"
     )
     raw_msgs = [msg.model_dump_json()]
@@ -200,7 +201,7 @@ async def test_execute_batch_success():
          patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
          patch.object(chat_worker, "redis", new_callable=MagicMock):
 
-        mock_upsert.return_value = {"status": "AI_HANDLING"}
+        mock_upsert.return_value = {"id": "11111111-1111-1111-1111-111111111111", "status": "AI_HANDLING"}
         mock_prompt.return_value = "custom instruction"
         mock_chat_agent.return_value = {"agent_reply": "response"}
         mock_post.return_value = MagicMock(status_code=200)
@@ -209,6 +210,9 @@ async def test_execute_batch_success():
 
         mock_upsert.assert_called_once()
         mock_chat_agent.assert_called_once()
+        chat_request = mock_chat_agent.call_args.args[0]
+        assert chat_request.message_id == "msg-execute-success"
+        assert chat_request.conversation_id == "11111111-1111-1111-1111-111111111111"
         assert mock_post.call_count == 2 # log-message and send-reply
 
 @pytest.mark.asyncio
@@ -219,6 +223,7 @@ async def test_execute_batch_managed_fallback_on_quota_exhausted():
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
         sender_phone="212658957078",
+        message_id="msg-quota-fallback",
     )
     raw_msgs = [msg.model_dump_json()]
 
@@ -253,6 +258,7 @@ async def test_execute_batch_inference_engine_error_moves_to_dlq_and_syncs_state
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
         sender_phone="212658957078",
+        message_id="msg-inference-error",
     )
     raw_msgs = [msg.model_dump_json()]
 
@@ -563,6 +569,7 @@ async def test_execute_batch_media_404_keeps_message_in_batch():
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
         sender_phone="212600000000",
+        message_id="msg-media-404",
         message_json='{"key": "abc"}',
     )
     raw_msgs = [msg.model_dump_json()]
@@ -597,6 +604,40 @@ async def test_execute_batch_media_404_keeps_message_in_batch():
 
 
 @pytest.mark.asyncio
+async def test_execute_batch_single_upsert_for_hot_lead():
+    """
+    P4 fix: When the incoming message is AI_HANDLING but the database conversation is already HOT_LEAD,
+    the gateway preserves HOT_LEAD monotonically. The worker MUST NOT fire a redundant second upsert.
+    """
+    msg = BufferedMessage(
+        type="text",
+        content="ok merci",
+        timestamp=111111.0,
+        seller_id="a75fb482-5acc-4c21-9086-e093666814d2",
+        sender_phone="212600000001",
+        message_id="msg-hot-lead",
+        message_json='{"key": "xyz"}',
+    )
+    raw_msgs = [msg.model_dump_json()]
+
+    with patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
+         patch("app.main.chat_with_agent", new_callable=AsyncMock) as mock_chat_agent, \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
+         patch.object(chat_worker, "redis", new_callable=MagicMock):
+
+        mock_upsert.return_value = {"id": "c1", "status": "HOT_LEAD"}
+        mock_prompt.return_value = ""
+        mock_chat_agent.return_value = {"agent_reply": "Je vous en prie !"}
+        mock_post.return_value = MagicMock(status_code=200)
+
+        await chat_worker._execute_batch(raw_msgs)
+
+    # Exactly 1 upsert must be called, never 2
+    assert mock_upsert.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_execute_batch_media_non_404_http_error_skips_message():
     """
     When the gateway returns a non-404 HTTP error (e.g. 500), the message MUST
@@ -611,6 +652,7 @@ async def test_execute_batch_media_non_404_http_error_skips_message():
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d2",
         sender_phone="212600000001",
+        message_id="msg-media-error",
         message_json='{"key": "xyz"}',
     )
     raw_msgs = [msg.model_dump_json()]
@@ -637,7 +679,7 @@ async def test_execute_batch_media_non_404_http_error_skips_message():
     mock_dl.assert_called_once()
 
     # Fallback was sent because of the 500 error
-    mock_fallback.assert_called_once_with("a75fb482-5acc-4c21-9086-e093666814d2", "212600000001", "audio", None)
+    mock_fallback.assert_called_once_with("a75fb482-5acc-4c21-9086-e093666814d2", "212600000001", "audio", "msg-media-error")
 
     # AI was NOT called — all messages in the batch were skipped
     mock_chat_agent.assert_not_called()
@@ -658,6 +700,7 @@ async def test_execute_batch_mixed_404_and_text_continues_ai():
         timestamp=111110.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d3",
         sender_phone="212600000002",
+        message_id="msg-mixed-image",
         message_json='{"key": "img"}',
     )
     txt_msg = BufferedMessage(
@@ -666,6 +709,7 @@ async def test_execute_batch_mixed_404_and_text_continues_ai():
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d3",
         sender_phone="212600000002",
+        message_id="msg-mixed-text",
     )
     raw_msgs = [img_msg.model_dump_json(), txt_msg.model_dump_json()]
 
@@ -710,6 +754,7 @@ async def test_execute_batch_mock_delivery_mode_does_not_suppress_dispatch():
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
         sender_phone="212600000000",
+        message_id="msg-mock-delivery",
     )
     raw_msgs = [msg.model_dump_json()]
 
@@ -761,6 +806,7 @@ async def test_execute_batch_media_url_dispatch():
         timestamp=111111.0,
         seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
         sender_phone="212658957078",
+        message_id="msg-media-url",
         customer_name="John Doe"
     )
     raw_msgs = [msg.model_dump_json()]
@@ -890,7 +936,7 @@ async def test_execute_batch_forwards_latest_message_id_as_source_message_id():
         assert payload["phone"] == "212658957078"
 
 
-def test_submit_order_tool_schema_includes_phone_number():
+def test_submit_order_tool_schema_uses_delivery_identity_fields():
     from app.main import submit_order_tool, get_system_prompt
 
     declarations = submit_order_tool.function_declarations
@@ -899,8 +945,8 @@ def test_submit_order_tool_schema_includes_phone_number():
     assert submit_decl.name == "submit_order"
 
     props = submit_decl.parameters.properties
-    assert "customer_name" in props
-    assert "phone_number" in props
+    assert "delivery_name" in props
+    assert "delivery_phone" in props
     assert "city" in props
     assert "address" in props
     assert "product_name" in props
@@ -908,8 +954,8 @@ def test_submit_order_tool_schema_includes_phone_number():
     assert "items" in props
 
     required = submit_decl.parameters.required
-    assert "customer_name" in required
-    assert "phone_number" in required
+    assert "delivery_name" in required
+    assert "delivery_phone" in required
     assert "city" in required
     assert "address" in required
 
@@ -988,8 +1034,5 @@ def test_arabic_unicode_escape_mojibake_immunity():
     assert "حاسوب" in text
     assert "بوصة" in text
     assert pid == "p1"
-
-
-
 
 

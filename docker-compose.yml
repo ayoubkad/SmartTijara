@@ -90,7 +90,8 @@ services:
       ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
       AI_SERVICE_ROLE: api
       UVICORN_WORKERS: ${AI_API_WORKERS:-1}
-      AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-8}
+      AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-4}
+      AI_PROVIDER_MAX_RPD: ${AI_PROVIDER_MAX_RPD:-0}
       AI_PROVIDER_LIMIT_MODE: ${AI_PROVIDER_LIMIT_MODE:-redis}
       AI_PROVIDER_SLOT_TTL_SECONDS: ${AI_PROVIDER_SLOT_TTL_SECONDS:-90.0}
       AI_PROVIDER_WAIT_POLL_SECONDS: ${AI_PROVIDER_WAIT_POLL_SECONDS:-0.05}
@@ -150,7 +151,8 @@ services:
       ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
       AI_SERVICE_ROLE: workers
       UVICORN_WORKERS: 1
-      AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-8}
+      AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-4}
+      AI_PROVIDER_MAX_RPD: ${AI_PROVIDER_MAX_RPD:-0}
       AI_PROVIDER_LIMIT_MODE: ${AI_PROVIDER_LIMIT_MODE:-redis}
       AI_PROVIDER_SLOT_TTL_SECONDS: ${AI_PROVIDER_SLOT_TTL_SECONDS:-90.0}
       AI_PROVIDER_WAIT_POLL_SECONDS: ${AI_PROVIDER_WAIT_POLL_SECONDS:-0.05}
@@ -205,6 +207,7 @@ services:
     build:
       context: ./api-gateway
       dockerfile: Dockerfile
+      network: host
     container_name: smarttijara_api_gateway
     restart: unless-stopped
     env_file: .env
@@ -269,6 +272,7 @@ services:
   web-widget:
     build:
       context: ./web-widget
+      network: host
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
     container_name: smarttijara_web_widget

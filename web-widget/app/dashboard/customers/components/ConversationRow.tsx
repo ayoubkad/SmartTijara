@@ -45,7 +45,7 @@ export function ConversationRow({
       }}
       aria-current={isSelected ? 'true' : undefined}
       className={`group relative flex w-full gap-3 border-b border-slate-100 px-4 py-4 text-left transition-colors outline-none ${
-        isSelected ? 'bg-blue-50/80 shadow-[inset_3px_0_0_#2563eb]' : 'bg-white hover:bg-slate-50 focus-visible:bg-slate-50'
+        isSelected ? 'bg-fond shadow-[inset_3px_0_0_#0E4A5A]' : 'bg-white hover:bg-slate-50 focus-visible:bg-slate-50'
       }`}
     >
       <CustomerAvatar name={conversation.customerName} phone={conversation.customerPhone} size="md" />
@@ -87,7 +87,7 @@ export function ConversationRow({
             </span>
           )}
           {conversation.unreadCount > 0 && (
-            <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-blue-600 px-1.5 py-0.5 text-[11px] font-bold text-white" aria-label={`${conversation.unreadCount} message${conversation.unreadCount > 1 ? 's' : ''} non lu${conversation.unreadCount > 1 ? 's' : ''}`}>
+            <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-primaire px-1.5 py-0.5 text-[11px] font-bold text-white" aria-label={`${conversation.unreadCount} message${conversation.unreadCount > 1 ? 's' : ''} non lu${conversation.unreadCount > 1 ? 's' : ''}`}>
               {conversation.unreadCount > 99 ? '99+' : conversation.unreadCount}
             </span>
           )}

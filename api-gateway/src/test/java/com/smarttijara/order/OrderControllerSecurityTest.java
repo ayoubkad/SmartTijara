@@ -33,13 +33,13 @@ class OrderControllerSecurityTest {
     }
 
     @Test
-    @DisplayName("JWT seller A + phone client du seller B -> 404 Not Found")
-    void crossTenantCustomerPhone_returns404() {
-        String sellerBCustomerPhone = "+212699887766";
-        when(orderService.listCustomerOrders(sellerAId, sellerBCustomerPhone))
-                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found for phone: " + sellerBCustomerPhone));
+    @DisplayName("JWT seller A + conversation du seller B -> 404 Not Found")
+    void crossTenantCustomerConversation_returns404() {
+        UUID sellerBConversationId = UUID.randomUUID();
+        when(orderService.listCustomerOrders(sellerAId, sellerBConversationId))
+                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer conversation not found"));
 
-        assertThatThrownBy(() -> orderController.getCustomerOrders(sellerA, sellerBCustomerPhone))
+        assertThatThrownBy(() -> orderController.getCustomerOrders(sellerA, sellerBConversationId))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> {
                     ResponseStatusException rse = (ResponseStatusException) ex;
@@ -50,9 +50,9 @@ class OrderControllerSecurityTest {
     @Test
     @DisplayName("Appel sans JWT (authenticatedSeller == null) -> 401 Unauthorized")
     void withoutJwt_returns401() {
-        String phone = "+212600112233";
+        UUID conversationId = UUID.randomUUID();
 
-        assertThatThrownBy(() -> orderController.getCustomerOrders(null, phone))
+        assertThatThrownBy(() -> orderController.getCustomerOrders(null, conversationId))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> {
                     ResponseStatusException rse = (ResponseStatusException) ex;
@@ -91,8 +91,8 @@ class OrderControllerSecurityTest {
         String json = """
             {
               "sellerId": "%s",
-              "customerName": "Kamal",
-              "customerPhone": "0612345678",
+              "deliveryName": "Kamal",
+              "deliveryPhone": "0612345678",
               "city": "Rabat",
               "address": "Avenue France",
               "productName": "HP Laptop",
@@ -105,6 +105,6 @@ class OrderControllerSecurityTest {
 
         assertThat(request.shippingCity()).isEqualTo("Rabat");
         assertThat(request.shippingAddress()).isEqualTo("Avenue France");
-        assertThat(request.customerPhone()).isEqualTo("0612345678");
+        assertThat(request.deliveryPhone()).isEqualTo("0612345678");
     }
 }

@@ -53,7 +53,9 @@ public final class AiModels {
             UUID sellerId,
             String userId,
             String message,
-            String sellerName
+            String sellerName,
+            UUID conversationId,
+            String messageId
     ) {
     }
 
