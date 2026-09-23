@@ -1,0 +1,4 @@
+interface:
+  display_name: "UI/UX Quality (Pro Max)"
+  short_description: "UI/UX design intelligence, reasoning rules & design systems"
+  default_prompt: "Use $ui-ux-pro-max to design, review, or polish the UI/UX with professional design intelligence and accessibility checks."

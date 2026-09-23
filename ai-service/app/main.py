@@ -23,6 +23,7 @@ from typing import Optional
 from app.db import redis_store, vector_db, postgres_db, get_seller_catalog_context
 from app.worker import ingestion_worker
 from app.chat_worker import chat_worker
+from app.conversation_intent import guard_tool, apply_fragment_quantity, fragment_header, message_order_key
 from app.url_validator import is_safe_public_https_url
 from app.langfuse_tracing import (
     enter_langfuse_observation,
@@ -497,6 +498,9 @@ Existing confirmed orders already recorded for this customer in this conversatio
 CRITICAL RULES FOR ACTIVE ORDERS:
 - `submit_order` creates a NEW purchase, even when its cart matches an existing order.
 - For an explicit change to an existing order, call `amend_order`. Cart similarity never determines intent.
+- "zid lia", "7yed", "khli ghir", "bdel", or "zid f nafs commande" refer to amendment, not a new purchase. "zid شرح" is an explanation request, not amendment.
+- With multiple CONFIRMED orders and no customer-selected order number, clarification is MANDATORY. Neither submit_order nor an arbitrary amend_order is permitted.
+- Explicit independent purchase language ("commande jdida", "new order", "طلب آخر مستقل", "talab بوحدو") permits submit_order even when active orders exist.
 - For quantity/add/remove changes, desired_items is the COMPLETE final cart. For delivery-only changes omit desired_items.
 - Only CONFIRMED orders can be amended. Never create an order as fallback for a rejected amendment.
 - If multiple confirmed orders exist, ask the customer to choose by order number and concise item summaries. Never guess.
@@ -830,6 +834,7 @@ class ChatRequest(BaseModel):
 class BufferedMessage(BaseModel):
     type: Literal["text", "audio", "image"]
     content: str  # text content, transcription (if available), or "" for audio/image
+    stream_id: Optional[str] = None  # Redis ordering tie-breaker for equal timestamps
     timestamp: float  # Unix timestamp
     seller_id: str
     sender_phone: str
@@ -2810,9 +2815,11 @@ async def get_active_orders_context(seller_id: str, conversation_id: Optional[st
                 for o in orders_list:
                     ord_num = o.get("orderNumber") or "PENDING"
                     items_str = ", ".join([f"{it.get('quantity', 1)}x {it.get('productName', '')}" for it in o.get("items", [])]) or "Item"
-                    amt = o.get("totalAmount")
                     status = o.get("status")
-                    lines.append(f"- #{ord_num}: {items_str} ({amt} MAD) [Status: {status}]")
+                    if status != "CONFIRMED":
+                        continue
+                    items_str = items_str.replace("\n", " ").replace("\r", " ")
+                    lines.append(f"{ord_num} | CONFIRMED | {items_str}")
                 return "\n".join(lines)
     except Exception as e:
         log.debug("Failed to fetch active orders for context: %s", e)
@@ -3316,6 +3323,11 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                     all_fcs.append(part_fc)
             fc = all_fcs[0] if all_fcs else None
 
+        for proposed in all_fcs:
+            blocked = guard_tool(proposed.name, proposed.args, req.message, active_orders_ctx)
+            if blocked:
+                return {"agent_reply": blocked, "media_url": None, "media_type": None, "session_key": session_key}
+
         if fc:
             db_text = ""
 
@@ -3585,6 +3597,7 @@ async def chat_with_agent_batch(
         deadline: Optional[float] = None,
         conversation_id: Optional[str] = None,
 ) -> dict[str, str]:
+    messages = sorted(messages, key=message_order_key)
     session_key = get_secure_session_key(seller_id, user_id)
     log.info("Chat batch request for seller=%s, user=%s, size=%d",
              sanitize_log_value(seller_id), sanitize_log_value(user_id), len(messages))
@@ -3649,8 +3662,10 @@ async def chat_with_agent_batch(
                 text="الزبون أرسل عدة رسائل متتالية ومترابطة. قم بتحليل كافة النقاط والطلبات الواردة في الرسائل أدناه، وصغ رداً واحداً متكاملاً، متناسقاً، ومحترفاً يغطي كل تفاصيل استفساراته دون تكرار."
             )
         ]
+        parts.append(types.Part(text="These are chronological fragments of ONE unfinished customer turn. Preserve message boundaries. Later quantity fragments or corrections replace earlier quantities for the preceding product intent (not a separate order). Resolve the final purchase state before selecting a tool; ask if the product/quantity target is ambiguous."))
         combined_text_for_escalation = ""
-        for msg in messages:
+        for index, msg in enumerate(messages, 1):
+            parts.append(types.Part(text=fragment_header(msg, index)))
             if msg.type == "text":
                 parts.append(types.Part(text=msg.content))
                 combined_text_for_escalation += " " + (msg.content or "")
@@ -3752,6 +3767,11 @@ async def chat_with_agent_batch(
                     all_fcs.append(part_fc)
             fc = all_fcs[0] if all_fcs else None
 
+        for proposed in all_fcs:
+            blocked = guard_tool(proposed.name, proposed.args, combined_text_for_escalation, active_orders_ctx)
+            if blocked:
+                return {"agent_reply": blocked, "media_url": None, "media_type": None, "session_key": session_key}
+
         if fc:
             db_text = ""
             if fc.name == "search_store":
@@ -3849,6 +3869,10 @@ async def chat_with_agent_batch(
                 address = base_addr or fc.args.get("address")
 
                 # Strict All-or-Nothing server-side catalog resolution & price anchoring
+                try:
+                    raw_items = apply_fragment_quantity(raw_items, messages)
+                except ValueError as error:
+                    return {"agent_reply": str(error), "media_url": None, "media_type": None, "session_key": session_key}
                 resolution = await resolve_and_anchor_order_items(seller_id=seller_id, raw_items=raw_items)
                 if resolution.get("outcome") != "SUCCESS":
                     db_text = resolution.get("error_msg") or "عذراً، تعذر التحقق من المنتجات في الكتالوج."

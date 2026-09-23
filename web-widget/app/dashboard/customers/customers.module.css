@@ -1,0 +1,25 @@
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1024px) {
+  .columns {
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
+}
+
+.contextDialog {
+  width: min(640px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+}
+
+.contextDialog::backdrop {
+  background: var(--glass-backdrop-bg);
+}

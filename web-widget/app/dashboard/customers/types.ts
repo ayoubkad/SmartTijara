@@ -8,8 +8,8 @@ export const TABS: Array<{
 }> = [
   { value: 'ALL', label: 'Tous', badgeClass: 'bg-slate-400', countKey: 'all' },
   { value: 'REQUIRES_ATTENTION', label: 'Action requise', badgeClass: 'bg-red-500', countKey: 'requiresAttention' },
-  { value: 'HOT_LEAD', label: 'Hot Leads', badgeClass: 'bg-amber-500', countKey: 'hotLead' },
-  { value: 'AI_HANDLING', label: 'Géré par l’IA', badgeClass: 'bg-sky-500', countKey: 'aiHandling' },
+  { value: 'HOT_LEAD', label: 'Leads chauds', badgeClass: 'bg-amber-500', countKey: 'hotLead' },
+  { value: 'AI_HANDLING', label: 'Géré par l’IA', badgeClass: 'bg-ai', countKey: 'aiHandling' },
   { value: 'HUMAN_TAKEN', label: 'Pris en charge', badgeClass: 'bg-primaire', countKey: 'humanTaken' },
   { value: 'RESOLVED', label: 'Résolu', badgeClass: 'bg-emerald-500', countKey: 'resolved' },
 ];
@@ -17,18 +17,18 @@ export const TABS: Array<{
 export const STATUS_META: Record<ConversationStatus, { label: string; className: string; dotClass: string }> = {
   REQUIRES_ATTENTION: {
     label: 'Action requise',
-    className: 'border-red-200 bg-red-50 text-red-700',
+    className: 'border-destructive/20 bg-destructive/10 text-destructive',
     dotClass: 'bg-red-500',
   },
   HOT_LEAD: {
-    label: 'Hot lead',
-    className: 'border-amber-200 bg-amber-50 text-amber-800',
+    label: 'Lead chaud',
+    className: 'border-warning/20 bg-warning/10 text-warning',
     dotClass: 'bg-amber-500',
   },
   AI_HANDLING: {
     label: 'Géré par l’IA',
-    className: 'border-sky-200 bg-sky-50 text-sky-700',
-    dotClass: 'bg-sky-500',
+    className: 'border-ai/20 bg-ai/10 text-ai',
+    dotClass: 'bg-ai',
   },
   HUMAN_TAKEN: {
     label: 'Pris en charge',
@@ -37,7 +37,7 @@ export const STATUS_META: Record<ConversationStatus, { label: string; className:
   },
   RESOLVED: {
     label: 'Résolu',
-    className: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    className: 'border-success/20 bg-success/10 text-success',
     dotClass: 'bg-emerald-500',
   },
 };

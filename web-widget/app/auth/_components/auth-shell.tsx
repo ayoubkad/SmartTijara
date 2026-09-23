@@ -28,38 +28,38 @@ interface AuthShellProps {
 
 const heroCopy = {
   login: {
-    eyebrow: 'Secure dashboard access',
-    title: 'Run your WhatsApp commerce with calm confidence.',
-    highlight: 'calm confidence.',
+    eyebrow: 'Accès sécurisé au tableau de bord',
+    title: 'Pilotez votre commerce WhatsApp en toute confiance.',
+    highlight: 'en toute confiance.',
     description:
-      'Get back to your products, conversations, and insights in a focused workspace built for daily growth.',
+      'Retrouvez vos produits, conversations et indicateurs dans un espace clair, conçu pour votre activité quotidienne.',
   },
   register: {
-    eyebrow: 'Get started for free',
-    title: 'Launch your intelligent store in minutes.',
-    highlight: 'in minutes.',
+    eyebrow: 'Commencez gratuitement',
+    title: 'Lancez votre boutique intelligente en quelques minutes.',
+    highlight: 'en quelques minutes.',
     description:
-      'Connect your catalog, automate customer replies, and turn WhatsApp into a modern sales channel.',
+      'Connectez votre catalogue, automatisez les réponses et transformez WhatsApp en canal de vente moderne.',
   },
 } as const;
 
 const features = [
   {
     icon: ShieldCheck,
-    title: 'Secure Data',
-    text: 'Encrypted sessions and customer data handled with care.',
+    title: 'Données sécurisées',
+    text: 'Des sessions chiffrées et des données client traitées avec soin.',
     tone: 'text-brand-200 bg-brand-500/20',
   },
   {
     icon: Zap,
-    title: 'Instant WhatsApp',
-    text: 'A simple path from customer conversations to your catalog.',
+    title: 'WhatsApp instantané',
+    text: 'Un parcours simple entre les conversations client et votre catalogue.',
     tone: 'text-emerald-200 bg-emerald-500/20',
   },
   {
     icon: BarChart3,
-    title: 'Growth Signals',
-    text: 'Clear sales signals that help you choose the next best action.',
+    title: 'Indicateurs de croissance',
+    text: 'Des signaux commerciaux clairs pour choisir la prochaine action.',
     tone: 'text-amber-200 bg-amber-500/20',
   },
 ];
@@ -80,7 +80,7 @@ function AuthTabs({ mode }: { mode: AuthMode }) {
             transition={{ type: 'spring', stiffness: 420, damping: 34 }}
           />
         )}
-        <span className="relative z-10">Sign in</span>
+        <span className="relative z-10">Se connecter</span>
       </Link>
       <Link
         href="/auth/register"
@@ -95,7 +95,7 @@ function AuthTabs({ mode }: { mode: AuthMode }) {
             transition={{ type: 'spring', stiffness: 420, damping: 34 }}
           />
         )}
-        <span className="relative z-10">Create account</span>
+        <span className="relative z-10">Créer un compte</span>
       </Link>
     </div>
   );
@@ -109,7 +109,7 @@ function CommercePreview() {
         <div className="flex items-center gap-2">
           <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
           <span className="text-xs font-bold uppercase tracking-[0.18em] text-white/65">
-            Live commerce flow
+            Flux commercial en direct
           </span>
         </div>
         <Bot className="h-4 w-4 text-ai-foreground/90" />
@@ -118,23 +118,23 @@ function CommercePreview() {
       <div className="grid gap-4 pt-4 sm:grid-cols-[1fr_0.84fr]">
         <div className="space-y-3">
           <div className="max-w-[82%] rounded-lg rounded-tl-sm bg-white/10 p-3 text-sm text-white">
-            Hi, is this product available?
+            Bonjour, ce produit est-il disponible ?
           </div>
           <div className="ml-auto max-w-[86%] rounded-lg rounded-tr-sm bg-emerald-400/95 p-3 text-sm font-medium text-emerald-950">
-            Yes, it is in stock. I can send the details now.
+            Oui, il est en stock. Je peux vous envoyer les détails.
           </div>
           <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-sidebar-accent/50 p-3">
             <MessageCircle className="h-5 w-5 text-emerald-200" />
             <div>
-              <p className="text-sm font-semibold text-white">WhatsApp synced</p>
-              <p className="text-xs text-white/55">AI assistant ready</p>
+              <p className="text-sm font-semibold text-white">WhatsApp synchronisé</p>
+              <p className="text-xs text-white/55">Assistant IA prêt</p>
             </div>
           </div>
         </div>
 
         <div className="rounded-lg border border-white/10 bg-white/[0.07] p-3">
           <div className="mb-4 flex items-center justify-between">
-            <p className="text-xs font-bold uppercase tracking-[0.14em] text-white/55">Today</p>
+            <p className="text-xs font-bold uppercase tracking-[0.14em] text-white/55">Aujourd’hui</p>
             <Sparkles className="h-4 w-4 text-accent" />
           </div>
           <div className="space-y-3">
@@ -153,7 +153,7 @@ function CommercePreview() {
           </div>
           <div className="mt-4 flex items-center gap-2 rounded-md bg-white/10 p-2 text-xs font-semibold text-white">
             <CheckCircle2 className="h-4 w-4 text-emerald-200" />
-            +24% conversion
+            +24 % de conversion
           </div>
         </div>
       </div>
@@ -239,7 +239,7 @@ export default function AuthShell({ mode, title, subtitle, children }: AuthShell
           <div className="relative z-10 flex items-center justify-between text-sm text-white/45">
             <span>© {CURRENT_YEAR} SmartTijara</span>
             <span className="inline-flex items-center gap-2">
-              Morocco-ready
+              Conçu pour le Maroc
               <ArrowRight className="h-3.5 w-3.5" />
             </span>
           </div>
@@ -265,7 +265,7 @@ export default function AuthShell({ mode, title, subtitle, children }: AuthShell
             >
               <div className="mb-8 text-center">
                 <p className="mb-3 text-xs font-bold uppercase tracking-[0.18em] text-secondary">
-                  {mode === 'login' ? 'Welcome back' : 'Start selling smarter'}
+                  {mode === 'login' ? 'Heureux de vous revoir' : 'Vendez plus intelligemment'}
                 </p>
                 <h2 className="text-3xl font-bold tracking-tight text-foreground sm:text-4xl">{title}</h2>
                 <p className="mt-3 text-base leading-7 text-muted-foreground">{subtitle}</p>

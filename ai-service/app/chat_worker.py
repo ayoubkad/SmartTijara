@@ -82,6 +82,8 @@ LUA_BUFFER_ADD = """
 -- KEYS[1] = buffer_key       "buffer:{seller_id}:{user_id}"
 -- KEYS[2] = dedup_key        "chat:processed:{message_id}"
 -- KEYS[3] = guardian_set     "smarttijara:active_buffers"
+-- KEYS[4] = timer_key (sliding debounce generation)
+-- ARGV[4] = timer generation; ARGV[5] = timer TTL
 -- ARGV[1] = message_json     serialized BufferedMessage
 -- ARGV[2] = buffer_ttl       string(int): BUFFER_TTL
 -- ARGV[3] = dedup_ttl        "3600"
@@ -91,6 +93,7 @@ local existing = redis.call('GET', KEYS[2])
 if existing then return -1 end
 redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[3]))
 redis.call('RPUSH', KEYS[1], ARGV[1])
+redis.call('SET', KEYS[4], ARGV[4], 'EX', tonumber(ARGV[5]))
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 redis.call('SADD', KEYS[3], KEYS[1])
 redis.call('EXPIRE', KEYS[3], tonumber(ARGV[2]) * 5)
@@ -430,6 +433,7 @@ class ChatWorker:
             type=message_type,
             content=message_text,
             timestamp=timestamp,
+            stream_id=msg_id,
             seller_id=seller_id,
             sender_phone=sender_phone,
             message_id=message_id,
@@ -445,16 +449,20 @@ class ChatWorker:
         buffer_key = f"buffer:{seller_id}:{sender_phone}"
         timer_key = f"timer:{seller_id}:{sender_phone}"
 
+        timer_generation = str(uuid.uuid4())
         try:
             llen = await self.redis.eval(
                 LUA_BUFFER_ADD,
-                3,
+                4,
                 buffer_key,
                 dedup_key,
                 GUARDIAN_SET,
+                timer_key,
                 buffered_msg.model_dump_json(),
                 str(BUFFER_TTL),
-                str(DEDUP_TTL_SECONDS)
+                str(DEDUP_TTL_SECONDS),
+                timer_generation,
+                str(TIMER_TTL),
             )
         except Exception as e:
             log.error(f"Redis error during LUA_BUFFER_ADD for msg_id={msg_id}: {e}. Falling back to single processing.")
@@ -488,39 +496,23 @@ class ChatWorker:
             await self._run_locked_pipeline(seller_id, sender_phone, "")
             return
 
-        try:
-            timer_set = await self.redis.set(timer_key, str(timestamp), ex=TIMER_TTL, nx=True)
-        except Exception as e:
-            log.error(f"Redis error setting timer for {buffer_key}: {e}. Guardian will recover orphaned buffer.")
-            return
-        if not timer_set:
-            log.info(f"Timer key {timer_key} already set by another worker. Debouncer is active.")
-            return
-
-        self._spawn_debounce_task(seller_id, sender_phone, str(timestamp))
+        self._spawn_debounce_task(seller_id, sender_phone, timer_generation)
 
     async def _debounce_task(self, seller_id: str, user_id: str, ts: str):
-        buffer_key = f"buffer:{seller_id}:{user_id}"
-        log.info(f"Debounce task started for {buffer_key} with ts={ts}")
         try:
-            await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS / 2.0)
-
-            buffered_messages = await self.redis.lrange(buffer_key, 0, -1)
-            buffer_size = len(buffered_messages)
-            if buffer_size == 0:
-                log.info(f"Debounce Phase 1: Buffer for {buffer_key} already flushed. Exit.")
-                return
-            elif buffer_size == 1:
-                log.info(f"Debounce Phase 1: Buffer for {buffer_key} has 1 message. Waiting for Phase 2.")
-                await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS / 2.0)
+            # Wait a full quiet window. New fragments atomically replace the generation;
+            # stale tasks cannot flush a newer burst (checked again inside the Redis Lua).
+            await asyncio.sleep(MESSAGE_DEBOUNCE_SECONDS)
+            timer_key = f"timer:{seller_id}:{user_id}"
+            generation = await self.redis.get(timer_key)
+            if isinstance(generation, bytes):
+                generation = generation.decode()
+            if generation == ts:
                 await self._run_locked_pipeline(seller_id, user_id, ts)
-            else:
-                log.info(f"Debounce Phase 1: Burst confirmed (size={buffer_size}) for {buffer_key}. Force-flushing.")
-                await self._run_locked_pipeline(seller_id, user_id, "")
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            log.error(f"Error in debounce task for {buffer_key}: {e}", exc_info=True)
+            log.error("Error in debounce task: %s", e, exc_info=True)
 
     async def _guardian_loop(self):
         log.info("Buffer Guardian loop started.")
@@ -682,7 +674,8 @@ class ChatWorker:
         if not messages:
             return
 
-        messages.sort(key=lambda m: m.timestamp)
+        from app.conversation_intent import message_order_key
+        messages.sort(key=message_order_key)
 
         seller_id = messages[0].seller_id
         sender_phone = messages[0].sender_phone

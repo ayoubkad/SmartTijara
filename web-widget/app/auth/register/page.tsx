@@ -17,7 +17,7 @@ import { useWhatsAppOnboarding } from '@/hooks/useWhatsAppOnboarding';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const QR_EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau pour poursuivre la connexion.';
-const WHATSAPP_SETUP_FAILED_MESSAGE = "We couldn't set up WhatsApp right now. Please try again.";
+const WHATSAPP_SETUP_FAILED_MESSAGE = 'Impossible de configurer WhatsApp pour le moment. Veuillez réessayer.';
 
 function toQrImageSrc(qrCodeBase64: string): string {
   return qrCodeBase64.startsWith('data:image/')
@@ -62,7 +62,7 @@ export default function RegisterPage() {
   const handleSubmit = useCallback(async (event: React.FormEvent) => {
     event.preventDefault();
     if (!isFormValid) {
-      setError('Please enter a valid name, email, and a password with at least 8 characters.');
+      setError('Saisissez un nom et un e-mail valides, ainsi qu’un mot de passe d’au moins 8 caractères.');
       return;
     }
 
@@ -80,7 +80,7 @@ export default function RegisterPage() {
       setHasRegistered(true);
     } catch (requestError) {
       const axiosError = requestError as AxiosError<ProblemDetail>;
-      setError(axiosError.response?.data?.detail ?? 'An unexpected error occurred during registration.');
+      setError(axiosError.response?.data?.detail ?? 'Une erreur inattendue est survenue pendant la création du compte.');
     } finally {
       setIsLoading(false);
     }
@@ -92,6 +92,7 @@ export default function RegisterPage() {
     const failed = onboarding.status === 'FAILED';
     const needsRetry = expired || failed;
     const isQrReady = onboarding.status === 'QR_READY' && Boolean(onboarding.qrCodeBase64);
+    const warningMessage = expired ? QR_EXPIRED_MESSAGE : failed ? WHATSAPP_SETUP_FAILED_MESSAGE : null;
 
     return (
       <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-slate-100 p-6 lg:p-12">
@@ -101,12 +102,12 @@ export default function RegisterPage() {
           </div>
           <h2 className="mt-8 text-3xl font-bold text-slate-950">{connected ? 'WhatsApp connecté' : 'Connectez votre WhatsApp'}</h2>
           <p className="mx-auto mt-3 max-w-md text-slate-600">
-            {connected ? 'Redirection vers votre tableau de bord…' : isQrReady ? 'Scannez ce code avec WhatsApp pour finaliser la connexion.' : onboarding.status === 'INITIALIZING' ? 'Génération du QR Code…' : onboarding.errorMessage ?? WHATSAPP_SETUP_FAILED_MESSAGE}
+            {connected ? 'Redirection vers votre tableau de bord…' : isQrReady ? 'Scannez ce code avec WhatsApp pour finaliser la connexion.' : onboarding.status === 'INITIALIZING' ? 'Génération du code QR…' : 'Utilisez l’action ci-dessous pour reprendre la connexion.'}
           </p>
 
-          {expired && (
+          {warningMessage && (
             <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-left text-sm font-medium text-amber-900" role="alert">
-              {QR_EXPIRED_MESSAGE}
+              {warningMessage}
             </div>
           )}
 
@@ -128,7 +129,7 @@ export default function RegisterPage() {
 
           {needsRetry && (
             <button type="button" onClick={retry} disabled={isRetrying} className="btn-brand flex w-full items-center justify-center gap-2 py-4 disabled:opacity-60">
-              {isRetrying ? <><Loader2 className="h-5 w-5 animate-spin" /> Régénération du QR Code…</> : <><RotateCcw className="h-5 w-5" /> Générer un nouveau QR Code</>}
+              {isRetrying ? <><Loader2 className="h-5 w-5 animate-spin" /> Régénération du code QR…</> : <><RotateCcw className="h-5 w-5" /> Générer un nouveau code QR</>}
             </button>
           )}
         </div>
@@ -137,18 +138,18 @@ export default function RegisterPage() {
   }
 
   return (
-    <AuthShell mode="register" title="Create account" subtitle="Join the future of WhatsApp commerce with a store built for growth.">
+    <AuthShell mode="register" title="Créer un compte" subtitle="Lancez une boutique WhatsApp conçue pour accompagner votre croissance.">
       {error && <div className="mb-6 flex items-start rounded-lg border border-red-200 bg-red-50 p-4" role="alert"><AlertCircle className="mr-3 mt-0.5 h-5 w-5 shrink-0 text-red-500" /><p className="text-sm font-medium text-red-700">{error}</p></div>}
       <form className="space-y-5" onSubmit={handleSubmit}>
-        <Field id="name" label="Full Name" icon={<User className="h-5 w-5" />} value={formData.name} onChange={handleChange} placeholder="John Doe" />
-        <Field id="email" label="Email Address" type="email" icon={<Mail className="h-5 w-5" />} value={formData.email} onChange={handleChange} placeholder="name@company.com" />
-        <Field id="personalPhone" label="Personal Phone" type="tel" icon={<Phone className="h-5 w-5" />} value={formData.personalPhone} onChange={handleChange} placeholder="+212600000000" />
-        <Field id="password" label="Password" type="password" icon={<Lock className="h-5 w-5" />} value={formData.password} onChange={handleChange} placeholder="••••••••" />
+        <Field id="name" label="Nom complet" icon={<User className="h-5 w-5" />} value={formData.name} onChange={handleChange} placeholder="Nom et prénom" />
+        <Field id="email" label="Adresse e-mail" type="email" icon={<Mail className="h-5 w-5" />} value={formData.email} onChange={handleChange} placeholder="nom@entreprise.com" />
+        <Field id="personalPhone" label="Téléphone personnel" type="tel" icon={<Phone className="h-5 w-5" />} value={formData.personalPhone} onChange={handleChange} placeholder="+212600000000" />
+        <Field id="password" label="Mot de passe" type="password" icon={<Lock className="h-5 w-5" />} value={formData.password} onChange={handleChange} placeholder="••••••••" />
         <button type="submit" disabled={isLoading || !isFormValid} className="btn-brand group flex w-full items-center justify-center py-4 text-base">
-          {isLoading ? <><Loader2 className="-ml-1 mr-2 h-5 w-5 animate-spin text-white" /> Creating account…</> : <>Get started <ArrowRight className="ml-2 h-5 w-5 transition-transform group-hover:translate-x-1" /></>}
+          {isLoading ? <><Loader2 className="-ml-1 mr-2 h-5 w-5 animate-spin text-white" /> Création du compte…</> : <>Commencer <ArrowRight className="ml-2 h-5 w-5 transition-transform group-hover:translate-x-1" /></>}
         </button>
       </form>
-      <div className="mt-8 border-t border-border pt-6 text-center"><p className="text-sm text-muted-foreground">Already have an account? <Link href="/auth/login" className="font-bold text-primary transition-colors hover:text-brand-700">Sign in</Link></p></div>
+      <div className="mt-8 border-t border-border pt-6 text-center"><p className="text-sm text-muted-foreground">Vous avez déjà un compte ? <Link href="/auth/login" className="font-bold text-primary transition-colors hover:text-brand-700">Se connecter</Link></p></div>
     </AuthShell>
   );
 }

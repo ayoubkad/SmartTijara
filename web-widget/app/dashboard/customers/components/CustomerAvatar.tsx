@@ -26,24 +26,12 @@ function getInitials(name?: string | null, phone?: string): string {
   return '?';
 }
 
-function stringToHslColor(str: string, s: number = 60, l: number = 60): string {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = str.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const h = hash % 360;
-  return `hsl(${h}, ${s}%, ${l}%)`;
-}
-
 export function CustomerAvatar({ name, phone, size = 'md' }: CustomerAvatarProps) {
   const initials = getInitials(name, phone);
-  const identifier = name || phone || 'unknown';
-  const bgColor = stringToHslColor(identifier);
 
   return (
     <div
-      className={`flex items-center justify-center rounded-full font-medium text-white flex-shrink-0 ${sizeClasses[size]}`}
-      style={{ backgroundColor: bgColor }}
+      className={`flex items-center justify-center rounded-full font-semibold bg-primary/10 text-primary border border-primary/15 flex-shrink-0 ${sizeClasses[size]}`}
     >
       {initials}
     </div>

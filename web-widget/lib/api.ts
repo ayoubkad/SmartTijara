@@ -159,7 +159,7 @@ export const ONBOARDING_REASON_REQUIRED = 'onboarding_required';
 
 export const ONBOARDING_REASON_MESSAGES: Record<string, string> = {
   [ONBOARDING_REASON_REQUIRED]:
-      'Please complete WhatsApp setup before accessing your dashboard.',
+      'Terminez la configuration de WhatsApp avant d’accéder à votre tableau de bord.',
 };
 
 /** Builds a tab-safe onboarding URL (query params work across concurrent browser tabs). */
@@ -467,10 +467,12 @@ export interface OrderItemDTO {
   productId?: string;
   productName: string;
   quantity: number;
-  catalogUnitPrice: number;
+  catalogUnitPrice?: number;
+  unitPrice?: number;
   agreedUnitPrice: number;
-  discountAmount: number;
-  lineTotal: number;
+  discountAmount?: number;
+  lineTotal?: number;
+  subtotal?: number;
 }
 
 export interface OrderDTO {

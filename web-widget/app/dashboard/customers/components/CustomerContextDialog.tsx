@@ -1,0 +1,65 @@
+'use client';
+
+import { useEffect, useId, useRef } from 'react';
+import { X } from 'lucide-react';
+import { ConversationSummary } from '@/lib/api';
+import { GlassSurface } from '@/components/ui/commerce';
+import { CustomerAvatar } from './CustomerAvatar';
+import { CustomerContextPanel } from './CustomerContextPanel';
+import { maskPhone } from '@/lib/phone';
+import styles from '../customers.module.css';
+
+export function CustomerContextDialog({ conversation, onClose, onEditCustomer, onDeleteCustomer }: {
+  conversation: ConversationSummary;
+  onClose: () => void;
+  onEditCustomer: () => void;
+  onDeleteCustomer: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const opener = document.activeElement as HTMLElement | null;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      if (opener?.isConnected) opener.focus();
+    };
+  }, []);
+
+  return (
+    <dialog ref={dialogRef} aria-labelledby={titleId} className={styles.contextDialog}
+      onKeyDown={(event) => {
+        if (event.key !== 'Tab') return;
+        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex="0"]',
+        )).filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0);
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      <GlassSurface variant="dialog" className="flex h-[min(720px,calc(100dvh-32px))] flex-col overflow-hidden">
+        <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-4 sm:px-5">
+          <CustomerAvatar name={conversation.customerName} phone={conversation.customerPhone} size="md" />
+          <div className="min-w-0 flex-1">
+            <h2 id={titleId} className="text-base font-semibold text-foreground">Contexte client</h2>
+            <p className="break-words text-sm text-muted-foreground">{conversation.customerName || maskPhone(conversation.customerPhone)}</p>
+          </div>
+          <button type="button" autoFocus onClick={onClose} aria-label="Retour à la conversation"
+            className="rounded-lg p-2 text-muted-foreground hover:bg-muted">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <CustomerContextPanel conversation={conversation} onEditCustomer={onEditCustomer} onDeleteCustomer={onDeleteCustomer} />
+      </GlassSurface>
+    </dialog>
+  );
+}

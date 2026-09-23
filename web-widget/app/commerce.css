@@ -1,0 +1,204 @@
+/* SmartTijara commerce tokens. Scoped to preserve the authentication surface. */
+.commerce-app {
+  --teal-900: 194 73% 12%;
+  --teal-700: 194 73% 20%;
+  --blue-700: 213 78% 36%;
+  --green-700: 159 64% 29%;
+  --amber-700: 35 85% 30%;
+  --red-700: 5 64% 39%;
+  --background: 160 16% 97%;
+  --foreground: var(--teal-900);
+  --primary: var(--teal-700);
+  --accent: var(--teal-700);
+  --ring: var(--teal-700);
+  --border: 171 13% 87%;
+  --input: 171 13% 78%;
+  --muted: 165 17% 95%;
+  --muted-foreground: 173 9% 36%;
+  --ai: var(--blue-700);
+  --success: var(--green-700);
+  --warning: var(--amber-700);
+  --destructive: var(--red-700);
+  --sidebar: var(--teal-900);
+  --sidebar-primary: 190 44% 26%;
+  --sidebar-accent: 190 45% 19%;
+  --sidebar-border: 190 30% 25%;
+  --control-height: 2.5rem;
+  --control-radius: .5rem;
+  --panel-radius: .75rem;
+  --panel-padding: 1.25rem;
+  --shell-header-height: 3.5rem;
+  /* Elevated surface semantics: reuse the calm-commerce palette only. */
+  --glass-popover-bg: hsl(var(--card) / .7);
+  --glass-dialog-bg: hsl(var(--card) / .91);
+  --glass-floating-bg: hsl(var(--card) / .7);
+  --glass-surface-border: hsl(var(--primary) / .13);
+  --glass-surface-shadow: 0 12px 30px -24px hsl(var(--teal-900) / .36);
+  --glass-popover-shadow: 0 18px 44px -32px hsl(var(--teal-900) / .28);
+  --glass-popover-blur: 16px;
+  --glass-dialog-blur: 14px;
+  --glass-floating-blur: 18px;
+  --glass-surface-saturation: 1.16;
+  --glass-backdrop-bg: hsl(var(--teal-900) / .38);
+  height: 100dvh;
+  font-size: .875rem;
+}
+.commerce-app [dir="rtl"] { font-family: var(--font-arabic), var(--font-inter), sans-serif; }
+.commerce-app .ui-page { padding: 1.5rem; display: flex; flex-direction: column; gap: 1.5rem; }
+.ui-page-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+.ui-page-header h1 { font-size: 1.5rem; line-height: 2rem; font-weight: 600; letter-spacing: -.035em; color: hsl(var(--foreground)); }
+.ui-page-header p { margin-top: .25rem; font-size: .875rem; color: hsl(var(--muted-foreground)); }
+.commerce-app .ui-button,
+.commerce-app .btn-brand,
+.commerce-app .btn-premium,
+.commerce-app .btn-ghost {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  min-height: var(--control-height); padding: .5rem .875rem; border: 1px solid hsl(var(--border));
+  border-radius: var(--control-radius); font-size: .875rem; line-height: 1.25rem; font-weight: 600;
+  box-shadow: none; transition: background-color 150ms, border-color 150ms;
+}
+.ui-button--secondary { background: hsl(var(--card)); color: hsl(var(--foreground)); }
+.commerce-app .ui-button--primary, .commerce-app .btn-brand { background: hsl(var(--primary)); color: white; border-color: hsl(var(--primary)); }
+.commerce-app .ui-button--primary:hover, .commerce-app .btn-brand:hover { background: hsl(var(--teal-900)); }
+.ui-button--secondary:hover { background: hsl(var(--muted)); }
+.commerce-app .ui-button--ghost { border-color: transparent; color: hsl(var(--muted-foreground)); background: transparent; }
+.ui-button--ghost:hover { background: hsl(var(--muted)); }
+.ui-button--danger { background: hsl(var(--destructive)); color: white; }
+.commerce-app button:disabled { cursor: not-allowed; opacity: .55; }
+.commerce-app .ui-input, .commerce-app .input-premium {
+  width: 100%; min-height: var(--control-height); border: 1px solid hsl(var(--input));
+  border-radius: var(--control-radius); background: hsl(var(--card)); color: hsl(var(--foreground));
+  padding: .5rem .75rem; font-size: .875rem; line-height: 1.5rem; box-shadow: none;
+}
+.commerce-app .input-premium.pl-12 { padding-left: 3rem; }
+.commerce-app .input-premium.pl-10 { padding-left: 2.5rem; }
+.commerce-app .ui-input:focus, .commerce-app .input-premium:focus { border-color: hsl(var(--primary)); outline: 2px solid hsl(var(--ring) / .25); outline-offset: 2px; }
+.commerce-app .ui-input:disabled { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
+.commerce-app .ui-card, .commerce-app .card-solid, .commerce-app .card-glass, .commerce-app .stat-card { background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: var(--panel-radius); box-shadow: none; backdrop-filter: none; }
+.ui-badge { display: inline-flex; align-items: center; gap: .375rem; flex-shrink: 0; padding: .125rem .5rem; border: 1px solid; border-radius: .375rem; font-size: .75rem; line-height: 1.25rem; font-weight: 500; }
+.ui-badge--neutral { color: hsl(var(--muted-foreground)); background: hsl(var(--muted)); border-color: hsl(var(--border)); }
+.ui-badge--brand { color: hsl(var(--primary)); background: hsl(var(--primary) / .07); border-color: hsl(var(--primary) / .2); }
+.ui-badge--info { color: hsl(var(--ai)); background: hsl(var(--ai) / .07); border-color: hsl(var(--ai) / .2); }
+.ui-badge--success { color: hsl(var(--success)); background: hsl(var(--success) / .07); border-color: hsl(var(--success) / .2); }
+.ui-badge--warning { color: hsl(var(--warning)); background: hsl(var(--warning) / .07); border-color: hsl(var(--warning) / .2); }
+.ui-badge--danger { color: hsl(var(--destructive)); background: hsl(var(--destructive) / .07); border-color: hsl(var(--destructive) / .2); }
+.ui-tab { padding: .75rem .5rem; border-bottom: 2px solid transparent; font-size: .75rem; font-weight: 600; color: hsl(var(--muted-foreground)); white-space: nowrap; }
+.ui-tab:hover { color: hsl(var(--primary)); }
+.ui-tab[aria-selected="true"] { border-color: hsl(var(--primary)); color: hsl(var(--primary)); }
+.ui-glass-surface {
+  color: hsl(var(--foreground));
+  background: var(--glass-component-bg, var(--glass-popover-bg));
+  border: 1px solid var(--glass-surface-border);
+  border-radius: var(--glass-component-radius, var(--panel-radius));
+  box-shadow: var(--glass-component-shadow, var(--glass-surface-shadow));
+  -webkit-backdrop-filter: blur(var(--glass-component-blur, var(--glass-popover-blur))) saturate(var(--glass-surface-saturation));
+  backdrop-filter: blur(var(--glass-component-blur, var(--glass-popover-blur))) saturate(var(--glass-surface-saturation));
+  isolation: isolate;
+}
+.ui-glass-surface--popover {
+  --glass-component-radius: var(--control-radius);
+  --glass-component-bg: var(--glass-popover-bg);
+  --glass-component-blur: var(--glass-popover-blur);
+  --glass-component-shadow: var(--glass-popover-shadow);
+}
+.ui-glass-surface--dialog {
+  --glass-component-bg: var(--glass-dialog-bg);
+  --glass-component-blur: var(--glass-dialog-blur);
+}
+.ui-glass-surface--floating {
+  --glass-component-bg: var(--glass-floating-bg);
+  --glass-component-radius: var(--control-radius);
+  --glass-component-blur: var(--glass-floating-blur);
+}
+.ui-dialog-backdrop { background: var(--glass-backdrop-bg); }
+.ui-glass-control {
+  border-color: hsl(var(--card) / .18);
+  background: hsl(var(--teal-900) / .72);
+  box-shadow: var(--glass-surface-shadow);
+  -webkit-backdrop-filter: blur(var(--glass-floating-blur)) saturate(var(--glass-surface-saturation));
+  backdrop-filter: blur(var(--glass-floating-blur)) saturate(var(--glass-surface-saturation));
+}
+.ui-select { position: relative; }
+.ui-select__trigger {
+  display: flex; width: 100%; min-height: var(--control-height); align-items: center; justify-content: space-between; gap: .5rem;
+  border: 1px solid hsl(var(--border)); border-radius: var(--control-radius); background: hsl(var(--muted));
+  padding: .5rem .625rem; color: hsl(var(--foreground)); font-size: .875rem; line-height: 1.25rem; font-weight: 600;
+}
+.ui-select__trigger:hover { border-color: hsl(var(--input)); background: hsl(var(--card)); }
+.ui-select__trigger:focus-visible { border-color: hsl(var(--primary)); outline: 2px solid hsl(var(--ring) / .25); outline-offset: 2px; }
+.ui-select__listbox {
+  position: absolute; z-index: 40; top: calc(100% + .25rem); left: 0; width: 100%;
+  overflow: hidden; padding: .25rem;
+}
+.ui-select__option {
+  display: flex; min-height: 2.25rem; cursor: default; align-items: center; gap: .5rem; border-radius: .375rem;
+  padding: .5rem .625rem; color: hsl(var(--foreground)); font-size: .875rem; line-height: 1.25rem;
+}
+.ui-select__option[data-active="true"] { background: hsl(var(--muted)); color: hsl(var(--primary)); }
+.ui-select__option[aria-selected="true"] { font-weight: 600; color: hsl(var(--primary)); }
+.ui-select__option[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.ui-table { width: 100%; border-collapse: collapse; text-align: left; font-size: .875rem; }
+.ui-table th { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); font-size: .75rem; font-weight: 600; text-transform: none; letter-spacing: 0; }
+.ui-table th, .ui-table td { padding: .875rem 1rem; border-bottom: 1px solid hsl(var(--border)); }
+.ui-table tbody tr:last-child td { border-bottom: 0; }
+.ui-table tbody tr:hover { background: hsl(var(--muted) / .7); }
+.commerce-app .sidebar-item--active::before { background: white; }
+.commerce-app .sidebar-item--active { box-shadow: none; }
+.commerce-app .shadow-premium, .commerce-app .shadow-glow-primary, .commerce-app .shadow-sm { box-shadow: none; }
+.commerce-app label { text-transform: none; letter-spacing: normal; }
+@media (max-width: 639px) { .commerce-app .ui-page { padding: 1rem; } }
+.commerce-app .ui-input.pl-12 { padding-left: 3rem; }
+.commerce-app textarea { font-family: var(--font-inter), var(--font-arabic), sans-serif; }
+.commerce-app .ui-table td { vertical-align: middle; }
+.commerce-app .ui-table td:last-child, .commerce-app .ui-table th:last-child { white-space: nowrap; }
+@media (pointer: coarse) {
+  .commerce-app .ui-button, .commerce-app .btn-brand, .commerce-app .btn-premium,
+  .commerce-app .sidebar-item, .commerce-app .ui-tab { min-height: 44px; }
+}
+.commerce-app input::placeholder, .commerce-app textarea::placeholder { color: hsl(var(--muted-foreground)); opacity: 1; }
+.commerce-app [aria-invalid="true"] { border-color: hsl(var(--destructive)); }
+
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .commerce-app .ui-glass-surface {
+    background: hsl(var(--card));
+    border-color: hsl(var(--border));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .commerce-app .ui-glass-control {
+    background: hsl(var(--teal-900));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .commerce-app .ui-glass-surface {
+    background: hsl(var(--card));
+    border-color: hsl(var(--border));
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .commerce-app .ui-glass-control {
+    background: hsl(var(--teal-900));
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .commerce-app .ui-dialog-backdrop { background: hsl(var(--teal-900) / .48); }
+}
+
+.commerce-app[data-reduce-transparency="true"] .ui-glass-surface {
+  background: hsl(var(--card));
+  border-color: hsl(var(--border));
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.commerce-app[data-reduce-transparency="true"] .ui-glass-control {
+  background: hsl(var(--teal-900));
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}

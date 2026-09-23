@@ -1,19 +1,21 @@
 'use client';
 
+import { PageHeader, Button, Table, Badge, GlassSurface, Select } from '@/components/ui/commerce';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { AxiosError } from 'axios';
 import api, { longRunningApi } from '@/lib/api';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { 
-  Plus, 
-  Package, 
-  Loader2, 
-  AlertCircle, 
-  Search, 
-  Pencil, 
-  X, 
-  UploadCloud, 
-  Trash2, 
+import {
+  Plus,
+  Package,
+  Loader2,
+  AlertCircle,
+  Search,
+  Pencil,
+  X,
+  UploadCloud,
+  Trash2,
   Download,
   Filter,
   ArrowUpDown,
@@ -88,6 +90,9 @@ export default function ProductsPage() {
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [selectedCsvFile, setSelectedCsvFile] = useState<File | null>(null);
   const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
+
+  useDialogFocus('product-modal-title', isModalOpen);
+  useDialogFocus('import-modal-title', isImportModalOpen);
 
   const productsQuery = useQuery({
     queryKey: [...PRODUCT_QUERY_KEY, productPage],
@@ -238,7 +243,7 @@ export default function ProductsPage() {
       await invalidateProducts();
       closeModal();
     } catch (err) {
-      setModalError(getAxiosErrorMessage(err, 'Failed to save product. Please check all fields and try again.'));
+      setModalError(getAxiosErrorMessage(err, 'Enregistrement impossible. Vérifiez les champs et réessayez.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -302,7 +307,7 @@ export default function ProductsPage() {
       const data = new FormData();
       data.append('file', selectedCsvFile);
       const response = await longRunningApi.post('/api/products/bulk-import', data, { headers: { 'Content-Type': 'multipart/form-data' } });
-      setImportSuccessMsg(`Successfully imported ${response.data.importedCount} products!`);
+      setImportSuccessMsg(`Successfully imported ${response.data.importedCount} produits!`);
       setProductPage(0);
       await invalidateProducts();
       setTimeout(() => setIsImportModalOpen(false), 2000);
@@ -316,31 +321,31 @@ export default function ProductsPage() {
   if (isInitialLoading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh]">
-        <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="rounded-lg border border-border bg-white p-4 shadow-sm">
           <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
         </div>
-        <p className="mt-4 text-sm font-medium text-slate-500">Synchronizing inventory...</p>
+        <p className="mt-4 text-sm font-medium text-muted-foreground">Chargement du catalogue…</p>
       </div>
     );
   }
 
   return (
-    <div className="animate-fade-in-up space-y-6 p-4 sm:p-6 lg:p-8">
+    <div className="ui-page">
       {/* Page-level Error Banner */}
       {pageError && (
-        <div className="animate-fade-in-up flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+        <div className="animate-fade-in-up flex items-center gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
           <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
-          <p className="flex-1 text-sm font-medium text-red-700">{pageError}</p>
+          <p className="flex-1 text-sm font-medium text-destructive">{pageError}</p>
           {productsQuery.isError ? (
             <button
               onClick={() => { setError(null); void productsQuery.refetch(); }}
               disabled={productsQuery.isFetching}
-              className="text-sm font-semibold text-red-700 disabled:opacity-50"
+              className="text-sm font-semibold text-destructive disabled:opacity-50"
             >
               {productsQuery.isFetching ? 'Chargement…' : 'Réessayer'}
             </button>
           ) : (
-            <button onClick={() => setError(null)} aria-label="Fermer l’erreur" className="text-red-500 transition-colors hover:text-red-700">
+            <button onClick={() => setError(null)} aria-label="Fermer l’erreur" className="text-red-500 transition-colors hover:text-destructive">
               <X className="h-4 w-4" />
             </button>
           )}
@@ -348,141 +353,132 @@ export default function ProductsPage() {
       )}
 
       {/* Page Header */}
-      <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            WhatsApp catalog synced
-          </div>
-          <h1 className="text-3xl font-bold text-slate-950">Product Inventory</h1>
-          <p className="text-sm text-slate-500 sm:text-base">Manage your catalog, stock levels, and AI-ready product data.</p>
-        </div>
+      <PageHeader title="Produits" description="Gérez votre catalogue, vos prix et vos stocks." actions={
         <div className="flex flex-wrap items-center gap-3">
-          <button 
+          <Button
             onClick={exportToCSV}
             disabled={filteredProducts.length === 0}
-            className="btn-premium"
+            variant="secondary"
             title="Exporter les produits affichés"
           >
             <Download className="h-4 w-4" /> Exporter
-          </button>
-          <button 
+          </Button>
+          <Button
             onClick={() => { setImportError(null); setImportSuccessMsg(null); setSelectedCsvFile(null); setIsImportModalOpen(true); }}
-            className="btn-premium"
+            variant="secondary"
           >
             <UploadCloud className="h-4 w-4" /> Import groupé
-          </button>
-          <button 
+          </Button>
+          <Button
             onClick={openAddModal}
-            className="btn-brand"
+            variant="primary"
           >
             <Plus className="h-5 w-5" /> Nouveau produit
-          </button>
+          </Button>
         </div>
-      </div>
+      } />
 
       {/* Stats Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-slate-500">Total Products</p>
-              <h3 className="mt-1 text-3xl font-bold text-slate-950">{stats.total}</h3>
+              <p className="text-sm font-medium text-muted-foreground">Produits</p>
+              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{stats.total}</h3>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
               <Layers className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-4 flex items-center gap-1 text-xs text-slate-500">
-            <TrendingUp className="h-3 w-3 text-emerald-600" /> Catalog health is improving
+          <p className="mt-4 flex items-center gap-1 text-xs text-muted-foreground">
+            <TrendingUp className="h-3 w-3 text-emerald-600" /> Produits du catalogue
           </p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-slate-500">Active Stock</p>
-              <h3 className="mt-1 text-3xl font-bold text-emerald-700">{stats.inStock}</h3>
+              <p className="text-sm font-medium text-muted-foreground">En stock</p>
+              <h3 className="mt-1 text-2xl font-semibold break-words text-success">{stats.inStock}</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-success/10 text-success">
               <CheckCircle2 className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-4 text-xs text-slate-500">Across all categories</p>
+          <p className="mt-4 text-xs text-muted-foreground">Sur cette page</p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-slate-500">Out of Stock</p>
-              <h3 className="mt-1 text-3xl font-bold text-red-600">{stats.outOfStock}</h3>
+              <p className="text-sm font-medium text-muted-foreground">Rupture de stock</p>
+              <h3 className="mt-1 text-2xl font-semibold break-words text-red-600">{stats.outOfStock}</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-red-50 text-red-600">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-destructive/10 text-red-600">
               <AlertTriangle className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-4 text-xs text-slate-500">Require immediate attention</p>
+          <p className="mt-4 text-xs text-muted-foreground">Sur cette page</p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-slate-500">Estimated Value</p>
-              <h3 className="mt-1 text-3xl font-bold text-slate-950">{Number(stats.totalValue || 0).toLocaleString('fr-FR')} MAD</h3>
+              <p className="text-sm font-medium text-muted-foreground">Valeur du stock</p>
+              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{Number(stats.totalValue || 0).toLocaleString('fr-FR')} MAD</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-success/10 text-success">
               <Banknote className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-4 text-xs text-slate-500">Current inventory MSRP</p>
+          <p className="mt-4 text-xs text-muted-foreground">Valeur de cette page</p>
         </div>
       </div>
 
       {/* Main Content: Table */}
       <div className="card-solid overflow-hidden rounded-lg">
-        <div className="flex flex-col items-center justify-between gap-4 border-b border-slate-200 p-4 sm:flex-row sm:p-5">
+        <div className="flex flex-col items-center justify-between gap-4 border-b border-border p-4 sm:flex-row sm:p-5">
           <div className="relative w-full sm:w-96">
-            <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-            <input 
-              type="text" 
-              placeholder="Filter by name, ID or category..."
+            <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="text"
+              aria-label="Rechercher un produit"
+              placeholder="Rechercher un produit…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-12 pr-4 text-sm text-slate-950 shadow-sm transition-all placeholder:text-slate-400 focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
+              className="w-full rounded-lg border border-input bg-white py-2.5 pl-12 pr-4 text-sm text-foreground shadow-sm transition-all placeholder:text-muted-foreground focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
             />
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
             {productsQuery.isFetching && (
-              <Loader2 className="h-4 w-4 animate-spin text-slate-400" aria-label="Mise à jour de l’inventaire" />
+              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Mise à jour de l’inventaire" />
             )}
-            <label className="relative flex items-center">
-              <Filter className="pointer-events-none absolute left-3 h-4 w-4 text-slate-500" />
-              <select
-                value={stockFilter}
-                onChange={(event) => setStockFilter(event.target.value as StockFilter)}
-                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
-                aria-label="Filtrer par état de stock"
-              >
-                <option value="ALL">Tous les stocks</option>
-                <option value="IN_STOCK">En stock</option>
-                <option value="OUT_OF_STOCK">Rupture</option>
-              </select>
-            </label>
-            <label className="relative flex items-center">
-              <ArrowUpDown className="pointer-events-none absolute left-3 h-4 w-4 text-slate-500" />
-              <select
-                value={sortBy}
-                onChange={(event) => setSortBy(event.target.value as ProductSort)}
-                className="h-10 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-slate-400 focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
-                aria-label="Trier les produits"
-              >
-                <option value="NAME">Nom A–Z</option>
-                <option value="PRICE_ASC">Prix croissant</option>
-                <option value="PRICE_DESC">Prix décroissant</option>
-                <option value="STOCK_DESC">Stock décroissant</option>
-              </select>
-            </label>
+            <Select
+              id="product-stock-filter"
+              value={stockFilter}
+              onValueChange={(val) => setStockFilter(val as StockFilter)}
+              ariaLabel="Filtrer par état de stock"
+              className="w-full sm:w-44"
+              options={[
+                { value: 'ALL', label: 'Tous les stocks' },
+                { value: 'IN_STOCK', label: 'En stock' },
+                { value: 'OUT_OF_STOCK', label: 'Rupture' },
+              ]}
+            />
+            <Select
+              id="product-sort-by"
+              value={sortBy}
+              onValueChange={(val) => setSortBy(val as ProductSort)}
+              ariaLabel="Trier les produits"
+              className="w-full sm:w-44"
+              options={[
+                { value: 'NAME', label: 'Nom A–Z' },
+                { value: 'PRICE_ASC', label: 'Prix croissant' },
+                { value: 'PRICE_DESC', label: 'Prix décroissant' },
+                { value: 'STOCK_DESC', label: 'Stock décroissant' },
+              ]}
+            />
           </div>
         </div>
         {productsQuery.isError && products.length === 0 ? (
-          <div role="status" className="p-12 text-center text-slate-600">
+          <div role="status" className="p-12 text-center text-muted-foreground">
             Le catalogue est temporairement indisponible. Réessayez le chargement ci-dessus.
           </div>
         ) : filteredProducts.length === 0 ? (
@@ -499,69 +495,66 @@ export default function ProductsPage() {
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left">
+            <Table className="min-w-[660px]">
               <thead>
-                <tr className="bg-slate-50 text-[10px] font-bold uppercase text-slate-500">
-                  <th className="px-8 py-5">Product Details</th>
-                  <th className="px-6 py-5">Inventory Status</th>
-                  <th className="px-6 py-5">Stock</th>
-                  <th className="px-6 py-5">Prix (MAD)</th>
-                  <th className="px-8 py-5 text-right">Actions</th>
+                <tr className="bg-muted text-xs font-bold uppercase text-muted-foreground">
+                  <th scope="col" className="px-8 py-5">Produit</th>
+                  <th scope="col" className="px-6 py-5">Disponibilité</th>
+                  <th scope="col" className="px-6 py-5">Stock</th>
+                  <th scope="col" className="px-6 py-5">Prix (MAD)</th>
+                  <th scope="col" className="px-8 py-5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredProducts.map((product) => (
-                  <tr key={product.id} className="group transition-colors hover:bg-slate-50">
+                  <tr key={product.id} className="group transition-colors hover:bg-muted">
                     <td className="px-8 py-5">
                       <div className="flex items-center gap-4">
-                        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-slate-50 ring-1 ring-slate-100 flex items-center justify-center">
+                        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-muted ring-1 ring-slate-100 flex items-center justify-center">
                           {product.coverImageUrl ? (
-                            <Image 
-                              src={product.coverImageUrl} 
-                              alt={product.name} 
-                              fill 
+                            <Image
+                              src={product.coverImageUrl}
+                              alt={product.name}
+                              fill
                               sizes="48px"
-                              className="object-cover" 
+                              className="object-cover"
                             />
                           ) : (
-                            <Package className="h-6 w-6 text-slate-500" />
+                            <Package className="h-6 w-6 text-muted-foreground" />
                           )}
                         </div>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-slate-950 transition-colors group-hover:text-brand-700">{product.name}</p>
-                          <p className="mt-1 text-xs font-medium text-slate-500">{product.category || 'General'}</p>
+                        <div className="min-w-0 max-w-[260px]">
+                          <p className="truncate text-sm font-bold text-foreground transition-colors group-hover:text-brand-700">{product.name}</p>
+                          <p className="mt-1 text-xs font-medium text-muted-foreground">{product.category || 'General'}</p>
                         </div>
                       </div>
                     </td>
                     <td className="px-6 py-5">
-                      <div className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-bold uppercase ${
-                        product.stockQuantity > 0 
-                          ? 'border border-emerald-200 bg-emerald-50 text-emerald-700' 
-                          : 'border border-red-200 bg-red-50 text-red-700'
-                      }`}>
-                        <div className={`h-1.5 w-1.5 rounded-full ${product.stockQuantity > 0 ? 'bg-emerald-600' : 'bg-red-600'}`} />
-                        {product.stockQuantity > 0 ? 'In Stock' : 'Out of Stock'}
-                      </div>
+                      <Badge tone={product.stockQuantity > 0 ? 'success' : 'danger'}>
+                        {product.stockQuantity > 0 ? 'En stock' : 'Rupture'}
+                      </Badge>
                     </td>
                     <td className="px-6 py-5">
-                      <span className="text-sm font-medium text-slate-950">{product.stockQuantity} <span className="ml-1 text-slate-500">units</span></span>
+                      <span className="text-sm font-medium text-foreground">{product.stockQuantity} <span className="ml-1 text-muted-foreground">unités</span></span>
                     </td>
                     <td className="px-6 py-5">
-                      <span className="text-sm font-bold text-slate-950">{Number(product.price || 0).toLocaleString('fr-FR')} MAD</span>
+                      <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-foreground">{Number(product.price || 0).toLocaleString('fr-FR')} MAD</span>
                     </td>
                     <td className="px-8 py-5 text-right">
                       <div className="flex justify-end items-center gap-2">
-                        <button 
+                        <button
                           onClick={() => openEditModal(product)}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition-all hover:bg-slate-100 hover:text-slate-950"
-                          aria-label={`Edit ${product.name}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-all hover:bg-muted hover:text-foreground"
+                          aria-label={`Modifier ${product.name}`}
+                          title={`Modifier ${product.name}`}
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
-                        <button 
+                        <button
                           onClick={() => handleDelete(product.id)}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition-all hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Delete ${product.name}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-all hover:bg-destructive/10 hover:text-red-600"
+                          aria-label={`Supprimer ${product.name}`}
+                          title={`Supprimer ${product.name}`}
                         >
                           <Trash2 className="h-5 w-5" />
                         </button>
@@ -570,13 +563,13 @@ export default function ProductsPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </Table>
           </div>
         )}
         {totalPages > 1 && (
-          <div className="flex flex-col gap-3 border-t border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-            <p className="text-sm font-medium text-slate-500">
-              Page {currentPage + 1} of {totalPages} · {totalElements.toLocaleString()} products
+          <div className="flex flex-col gap-3 border-t border-border px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <p className="text-sm font-medium text-muted-foreground">
+              Page {currentPage + 1} sur {totalPages} · {totalElements.toLocaleString()} produits
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -585,7 +578,7 @@ export default function ProductsPage() {
                 disabled={currentPage === 0 || productsQuery.isFetching}
                 className="btn-premium px-3 py-2 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Previous
+                Précédent
               </button>
               <button
                 type="button"
@@ -593,7 +586,7 @@ export default function ProductsPage() {
                 disabled={productsQuery.data?.last || productsQuery.isFetching}
                 className="btn-premium px-3 py-2 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Next
+                Suivant
               </button>
             </div>
           </div>
@@ -603,216 +596,223 @@ export default function ProductsPage() {
       {/* Product Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
-          <button type="button" className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm" onClick={closeModal} aria-label="Fermer la fenêtre produit" />
-          <div className="animate-scale-in relative w-full max-w-2xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 p-5">
-              <h2 id="product-modal-title" className="text-xl font-semibold tracking-tight text-slate-900">{editingProductId ? 'Modifier le produit' : 'Ajouter un produit'}</h2>
-              <button type="button" onClick={closeModal} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-950" aria-label="Fermer"><X className="h-6 w-6" /></button>
+          <button type="button" className="ui-dialog-backdrop absolute inset-0" onClick={closeModal} aria-label="Fermer la fenêtre produit" />
+          <GlassSurface variant="dialog" className="animate-scale-in relative w-full max-w-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-border p-5">
+              <h2 id="product-modal-title" className="text-xl font-semibold tracking-tight text-foreground">{editingProductId ? 'Modifier le produit' : 'Ajouter un produit'}</h2>
+              <button type="button" onClick={closeModal} className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Fermer"><X className="h-6 w-6" /></button>
             </div>
 
             <div className="custom-scrollbar max-h-[70vh] space-y-6 overflow-y-auto p-6 sm:p-8">
               {/* Modal Error Message */}
               {modalError && (
-                <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+                <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
                   <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-bold text-red-700">Failed to save product</p>
+                    <p className="text-sm font-bold text-destructive">Enregistrement impossible</p>
                     <p className="mt-1 text-xs text-red-600">{modalError}</p>
                   </div>
-                  <button onClick={() => setModalError(null)} className="shrink-0 text-red-500 transition-colors hover:text-red-700">
+                  <button onClick={() => setModalError(null)} className="shrink-0 text-red-500 transition-colors hover:text-destructive">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
               )}
 
-               <label htmlFor="product-image" className="block group relative">
-                <input id="product-image" type="file" className="hidden" accept="image/*" onChange={handleImageChange} />
-                <div className="relative flex aspect-video w-full cursor-pointer flex-col items-center justify-center gap-3 overflow-hidden rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 transition-all group-hover:border-brand-400 group-hover:bg-brand-50/40">
-                  {imagePreview ? (
-                    <>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={imagePreview} className="absolute inset-0 h-full w-full object-cover opacity-50" alt="Preview" />
-                      <div className="relative z-10 flex flex-col items-center gap-2">
-                        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/90 shadow-sm">
-                          <UploadCloud className="h-6 w-6 text-slate-800" />
-                        </div>
-                        <span className="rounded-full bg-white/90 px-3 py-1 text-sm font-bold text-slate-950 shadow-sm">Change Image</span>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <UploadCloud className="h-10 w-10 text-slate-400 transition-colors group-hover:text-brand-600" />
-                      <p className="text-sm font-semibold text-slate-700">Upload Product Image</p>
-                      <p className="text-[10px] font-bold uppercase text-slate-500">Recommended: 1200x800px</p>
-                    </>
-                  )}
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-[190px_minmax(0,1fr)]">
+                {/* 1. Image upload area - compact & balanced */}
+                <div className="flex flex-col">
+                  <span className="mb-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">Visuel</span>
+                  <label htmlFor="product-image" className="group relative block flex-1 cursor-pointer">
+                    <input id="product-image" type="file" className="hidden" accept="image/*" onChange={handleImageChange} />
+                    <div className="relative flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border-2 border-dashed border-input bg-muted p-3 text-center transition-all group-hover:border-primaire group-hover:bg-primaire/[0.04]">
+                      {imagePreview ? (
+                        <>
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={imagePreview} className="absolute inset-0 h-full w-full object-cover" alt="Aperçu du produit" />
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/45 p-2 opacity-0 transition-opacity group-hover:opacity-100">
+                            <UploadCloud className="h-6 w-6 text-white" />
+                            <span className="rounded-full bg-white/95 px-2.5 py-1 text-xs font-bold text-foreground shadow-sm">Changer</span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-muted-foreground shadow-sm group-hover:text-primaire">
+                            <UploadCloud className="h-5 w-5" />
+                          </div>
+                          <p className="text-xs font-semibold text-foreground">Ajouter une photo</p>
+                          <p className="text-xs font-medium text-muted-foreground">Format conseillé : 1200×800</p>
+                        </>
+                      )}
+                    </div>
+                  </label>
                 </div>
-              </label>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-2">
-                  <label htmlFor="product-name" className="text-xs font-bold uppercase text-slate-500">Product Name</label>
-                  <input 
-                    id="product-name"
-                    name="name" 
-                    required
-                    value={formData.name} 
-                    onChange={handleInputChange} 
-                    className="input-premium" 
-                    placeholder="e.g. Premium Silk Scarf"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <label htmlFor="product-category" className="text-xs font-bold uppercase text-slate-500">Category</label>
-                  <select 
-                    id="product-category"
-                    name="category" 
-                    value={formData.category} 
-                    onChange={handleInputChange} 
-                    className="input-premium appearance-none"
-                  >
-                    <option value="General">General</option>
-                    <option value="Fashion">Fashion</option>
-                    <option value="Electronics">Electronics</option>
-                    <option value="Home">Home</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label htmlFor="product-description" className="text-xs font-bold uppercase text-slate-500">Description</label>
-                <textarea 
-                  id="product-description"
-                  name="description" 
-                  value={formData.description} 
-                  onChange={handleInputChange} 
-                  rows={3}
-                  className="input-premium resize-none" 
-                  placeholder="Tell your customers more about this item..."
-                />
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-2">
-                  <label htmlFor="product-price" className="text-xs font-bold uppercase text-slate-500">Prix (MAD)</label>
-                  <div className="relative">
-                    <Banknote className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
-                    <input 
-                      id="product-price"
-                      type="number" 
-                      name="price" 
-                      value={formData.price} 
-                      onChange={handleInputChange} 
-                      className="input-premium pl-10" 
-                      placeholder="0.00"
-                      min="0"
-                      step="0.01"
+                {/* 2. Core Product Fields */}
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="product-name" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Nom du produit</label>
+                    <input
+                      id="product-name"
+                      name="name"
                       required
+                      value={formData.name}
+                      onChange={handleInputChange}
+                      className="input-premium"
+                      placeholder="Ex. : Écharpe en soie"
                     />
                   </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="product-category" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Catégorie</label>
+                    <select
+                      id="product-category"
+                      name="category"
+                      value={formData.category}
+                      onChange={handleInputChange}
+                      className="input-premium appearance-none"
+                    >
+                      <option value="General">General</option>
+                      <option value="Fashion">Fashion</option>
+                      <option value="Electronics">Electronics</option>
+                      <option value="Home">Home</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label htmlFor="product-price" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Prix (MAD)</label>
+                      <div className="relative">
+                        <Banknote className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                        <input
+                          id="product-price"
+                          type="number"
+                          name="price"
+                          value={formData.price}
+                          onChange={handleInputChange}
+                          className="input-premium pl-9 tabular-nums"
+                          placeholder="0.00"
+                          min="0"
+                          step="0.01"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="product-stock" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Quantité stock</label>
+                      <input
+                        id="product-stock"
+                        type="number"
+                        name="stockQuantity"
+                        value={formData.stockQuantity}
+                        onChange={handleInputChange}
+                        className="input-premium tabular-nums"
+                        placeholder="0"
+                        min="0"
+                        step="1"
+                        required
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <label htmlFor="product-stock" className="text-xs font-bold uppercase text-slate-500">Stock Quantity</label>
-                  <input 
-                    id="product-stock"
-                    type="number" 
-                    name="stockQuantity" 
-                    value={formData.stockQuantity} 
-                    onChange={handleInputChange} 
-                    className="input-premium" 
-                    placeholder="0"
-                    min="0"
-                    step="1"
-                    required
-                  />
-                </div>
+              </div>
+
+              {/* 3. Description spanning full width */}
+              <div className="space-y-1.5">
+                <label htmlFor="product-description" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Description</label>
+                <textarea
+                  id="product-description"
+                  name="description"
+                  value={formData.description}
+                  onChange={handleInputChange}
+                  rows={3}
+                  className="input-premium resize-none"
+                  placeholder="Décrivez ce produit pour vos clients…"
+                />
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 p-5">
+            <div className="flex items-center justify-end gap-3 border-t border-border bg-muted p-5">
               <button type="button" onClick={closeModal} className="btn-ghost">Annuler</button>
-              <button 
+              <button
                 type="button"
-                onClick={handleSubmit} 
+                onClick={handleSubmit}
                 disabled={isSubmitting}
                 className="btn-brand min-w-[140px]"
               >
-                {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : (editingProductId ? 'Update Product' : 'Create Product')}
+                {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : (editingProductId ? 'Enregistrer' : 'Créer le produit')}
               </button>
             </div>
-          </div>
+          </GlassSurface>
         </div>
       )}
 
       {/* Bulk Import Modal */}
       {isImportModalOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
-          <button type="button" className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm" onClick={() => setIsImportModalOpen(false)} aria-label="Fermer l’importation" />
-          <div className="animate-scale-in relative w-full max-w-lg overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 p-5">
-              <h2 id="import-modal-title" className="text-xl font-semibold tracking-tight text-slate-900">Importation groupée</h2>
-              <button type="button" onClick={() => setIsImportModalOpen(false)} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-950" aria-label="Fermer"><X className="h-6 w-6" /></button>
+          <button type="button" className="ui-dialog-backdrop absolute inset-0" onClick={() => setIsImportModalOpen(false)} aria-label="Fermer l’importation" />
+          <GlassSurface variant="dialog" className="animate-scale-in relative w-full max-w-lg overflow-hidden">
+            <div className="flex items-center justify-between border-b border-border p-5">
+              <h2 id="import-modal-title" className="text-xl font-semibold tracking-tight text-foreground">Importation groupée</h2>
+              <button type="button" onClick={() => setIsImportModalOpen(false)} className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Fermer"><X className="h-6 w-6" /></button>
             </div>
-            
+
             <div className="space-y-6 p-6 sm:p-8">
               {/* Import Error Message */}
               {importError && (
-                <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+                <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
                   <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-bold text-red-700">Import failed</p>
+                    <p className="text-sm font-bold text-destructive">Importation impossible</p>
                     <p className="mt-1 text-xs text-red-600">{importError}</p>
                   </div>
-                  <button onClick={() => setImportError(null)} className="shrink-0 text-red-500 transition-colors hover:text-red-700">
+                  <button onClick={() => setImportError(null)} className="shrink-0 text-red-500 transition-colors hover:text-destructive">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
               )}
 
               {importSuccessMsg && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-center text-sm font-bold text-emerald-700">
+                <div className="rounded-lg border border-success/20 bg-success/10 p-4 text-center text-sm font-bold text-success">
                   {importSuccessMsg}
                 </div>
               )}
-              
+
               <div className="space-y-2">
-                <p className="text-sm text-slate-600">Upload your product catalog in CSV format to update your inventory in seconds.</p>
-                <button 
+                <p className="text-sm text-muted-foreground">Importez votre catalogue au format CSV pour mettre à jour votre inventaire.</p>
+                <button
                   onClick={downloadCsvTemplate}
                   className="text-xs font-bold uppercase text-brand-700 underline underline-offset-4 transition-colors hover:text-brand-900"
                 >
-                  Download CSV Template
+                  Télécharger le modèle CSV
                 </button>
               </div>
 
               <label htmlFor="products-csv" className="block group">
                 <input id="products-csv" type="file" className="hidden" accept=".csv,text/csv" onChange={handleCsvChange} />
-                <div className="flex aspect-video cursor-pointer flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 transition-all group-hover:border-brand-400 group-hover:bg-brand-50/40">
-                   <UploadCloud className="h-10 w-10 text-slate-400 transition-colors group-hover:text-brand-600" />
+                <div className="flex aspect-video cursor-pointer flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-input bg-muted transition-all group-hover:border-brand-400 group-hover:bg-brand-50/40">
+                   <UploadCloud className="h-10 w-10 text-muted-foreground transition-colors group-hover:text-brand-600" />
                    {selectedCsvFile ? (
                      <div className="text-center">
-                       <p className="text-sm font-bold text-slate-950">{selectedCsvFile.name}</p>
-                       <p className="text-xs text-slate-500 mt-1">Ready for import</p>
+                       <p className="text-sm font-bold text-foreground">{selectedCsvFile.name}</p>
+                       <p className="text-xs text-muted-foreground mt-1">Prêt pour l’importation</p>
                      </div>
                    ) : (
-                     <p className="text-sm font-semibold text-slate-700">Click to select CSV file</p>
+                     <p className="text-sm font-semibold text-foreground">Sélectionner un fichier CSV</p>
                    )}
                 </div>
               </label>
             </div>
 
-            <div className="flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 p-5">
+            <div className="flex items-center justify-end gap-3 border-t border-border bg-muted p-5">
               <button type="button" onClick={() => setIsImportModalOpen(false)} className="btn-ghost">Annuler</button>
-              <button 
+              <button
                 type="button"
-                onClick={handleImportSubmit} 
+                onClick={handleImportSubmit}
                 disabled={isSubmitting || !selectedCsvFile}
                 className="btn-brand min-w-[140px]"
               >
-                {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : 'Start Import'}
+                {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : 'Importer'}
               </button>
             </div>
-          </div>
+          </GlassSurface>
         </div>
       )}
     </div>

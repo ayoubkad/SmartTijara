@@ -1,16 +1,17 @@
 'use client';
 
+import { PageHeader, Button, Input, Badge } from '@/components/ui/commerce';
 import React, { useEffect, useState, useTransition } from 'react';
 import api, { ProfileResponse, UpdateProfileRequest, ProblemDetail } from '@/lib/api';
 import { AxiosError } from 'axios';
-import { 
-  User, 
-  Mail, 
-  Phone, 
-  Shield, 
-  Save, 
-  Loader2, 
-  CheckCircle2, 
+import {
+  User,
+  Mail,
+  Phone,
+  Shield,
+  Save,
+  Loader2,
+  CheckCircle2,
   AlertCircle,
   CreditCard
 } from 'lucide-react';
@@ -54,7 +55,7 @@ export default function SettingsPage() {
       });
     } catch (err) {
       const axiosError = err as AxiosError<ProblemDetail>;
-      setError(axiosError.response?.data?.detail || 'Failed to load profile.');
+      setError(axiosError.response?.data?.detail || 'Impossible de charger le profil.');
     } finally {
       setIsLoading(false);
     }
@@ -72,26 +73,26 @@ export default function SettingsPage() {
     setError(null);
     setSuccess(null);
 
-    // If phone changed, maybe warn that password is good to have, 
+    // If phone changed, maybe warn that password is good to have,
     // or just let the backend handle the verification.
 
     startTransition(async () => {
       try {
         const response = await api.put<ProfileResponse>('/api/auth/profile', formData);
         setProfile(response.data);
-        setSuccess('Profile updated successfully!');
-        
+        setSuccess('Profil mis à jour.');
+
         // Reset password field
         setFormData(prev => ({ ...prev, currentPassword: '' }));
-        
+
         // Update local storage if name changed
         localStorage.setItem('seller_name', response.data.name);
-        
+
         // Trigger a custom event to update the sidebar/header
         window.dispatchEvent(new Event('profileUpdate'));
       } catch (err) {
         const axiosError = err as AxiosError<ProblemDetail>;
-        setError(axiosError.response?.data?.detail || 'Failed to update profile.');
+        setError(axiosError.response?.data?.detail || 'Impossible de mettre à jour le profil.');
       }
     });
   }
@@ -100,38 +101,35 @@ export default function SettingsPage() {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center">
         <Loader2 className="h-10 w-10 animate-spin text-brand-600" />
-        <p className="mt-4 text-slate-500 font-medium">Loading settings...</p>
+        <p className="mt-4 text-muted-foreground font-medium">Chargement des paramètres…</p>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-6xl animate-fade-in-up p-4 sm:p-6 lg:p-8">
-      <div className="mb-8">
-        <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Account Settings</h1>
-        <p className="mt-2 text-base text-slate-500">Manage your personal information and subscription plan.</p>
-      </div>
+    <div className="ui-page mx-auto w-full max-w-6xl">
+      <PageHeader title="Paramètres" description="Gérez votre profil et consultez votre abonnement." />
 
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
         <nav className="space-y-2 lg:sticky lg:top-6 lg:self-start" aria-label="Sections des paramètres">
           <a href="#profile-details" className="flex w-full items-center gap-3 rounded-xl border border-bordure bg-white p-4 text-sm font-semibold text-primaire shadow-sm transition-colors hover:border-bordure hover:bg-fond">
             <User className="h-5 w-5" />
-            Profile Information
+            Profil
           </a>
-          <a href="#subscription-plan" className="flex w-full items-center gap-3 rounded-xl p-4 text-sm font-medium text-slate-600 transition-colors hover:bg-white hover:text-slate-950">
+          <a href="#subscription-plan" className="flex w-full items-center gap-3 rounded-xl p-4 text-sm font-medium text-muted-foreground transition-colors hover:bg-white hover:text-foreground">
             <CreditCard className="h-5 w-5" />
-            Billing & Plan
+            Abonnement
           </a>
         </nav>
 
         {/* Main Content Area */}
-        <div className="lg:col-span-2 space-y-8">
+        <div className="min-w-0 space-y-6">
           {/* Profile Form Card */}
-          <section id="profile-details" className="scroll-mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-premium sm:p-6">
-            <div className="mb-8 flex items-center justify-between">
-              <h2 className="text-xl font-semibold tracking-tight text-slate-900">Personal Details</h2>
+          <section id="profile-details" className="scroll-mt-6 rounded-xl border border-border bg-white p-5 shadow-premium sm:p-6">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-semibold tracking-tight text-foreground">Informations personnelles</h2>
               {success && (
-                <div className="flex items-center gap-2 rounded-full bg-emerald-50 px-4 py-1.5 text-sm font-semibold text-emerald-700 animate-fade-in-up" role="status" aria-live="polite">
+                <div className="flex items-center gap-2 rounded-full bg-success/10 px-4 py-1.5 text-sm font-semibold text-success animate-fade-in-up" role="status" aria-live="polite">
                   <CheckCircle2 className="h-4 w-4" />
                   {success}
                 </div>
@@ -139,7 +137,7 @@ export default function SettingsPage() {
             </div>
 
             {error && (
-              <div className="mb-8 flex items-start gap-3 rounded-2xl bg-red-50 p-4 text-sm font-medium text-red-700 border border-red-100 animate-shake">
+              <div className="mb-8 flex items-start gap-3 rounded-2xl bg-destructive/10 p-4 text-sm font-medium text-destructive border border-red-100 animate-shake">
                 <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
                 <p>{error}</p>
               </div>
@@ -148,130 +146,130 @@ export default function SettingsPage() {
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <label htmlFor="name" className="text-sm font-bold uppercase tracking-wider text-slate-500">
-                    Full Name
+                  <label htmlFor="name" className="text-sm font-medium text-muted-foreground">
+                    Nom complet
                   </label>
                   <div className="relative group">
-                    <User className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400 transition-colors group-focus-within:text-brand-600" />
-                    <input
+                    <User className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-brand-600" />
+                    <Input
                       id="name"
                       name="name"
                       type="text"
                       required
                       value={formData.name}
                       onChange={handleInputChange}
-                      className="input-premium pl-12 w-full border-slate-200 bg-slate-50 focus:bg-white focus:ring-4 focus:ring-brand-100 focus:border-brand-500 transition-all"
-                      placeholder="Your full name"
+                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-brand-100 focus:border-brand-500 transition-all"
+                      placeholder="Votre nom complet"
                     />
                   </div>
                 </div>
 
                 <div className="space-y-2">
-                  <label htmlFor="email" className="text-sm font-bold uppercase tracking-wider text-slate-500">
-                    Email Address
+                  <label htmlFor="email" className="text-sm font-medium text-muted-foreground">
+                    Adresse e-mail
                   </label>
                   <div className="relative">
                     <Mail className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-300" />
-                    <input
+                    <Input
                       id="email"
                       type="email"
                       disabled
                       value={profile?.email || ''}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-100 py-3 pl-12 pr-4 text-sm text-slate-500 cursor-not-allowed"
+                      className="w-full rounded-xl border border-border bg-muted py-3 pl-12 pr-4 text-sm text-muted-foreground cursor-not-allowed"
                     />
                   </div>
-                  <p className="text-[11px] font-medium text-slate-400">Email cannot be changed manually.</p>
+                  <p className="text-xs font-medium text-muted-foreground">L’adresse e-mail ne peut pas être modifiée ici.</p>
                 </div>
 
                 <div className="space-y-2 sm:col-span-2">
-                  <label htmlFor="personalPhone" className="text-sm font-bold uppercase tracking-wider text-slate-500">
-                    Personal Phone (WhatsApp)
+                  <label htmlFor="personalPhone" className="text-sm font-medium text-muted-foreground">
+                    Téléphone WhatsApp
                   </label>
                   <div className="relative group">
-                    <Phone className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400 transition-colors group-focus-within:text-brand-600" />
-                    <input
+                    <Phone className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-brand-600" />
+                    <Input
                       id="personalPhone"
                       name="personalPhone"
                       type="tel"
                       value={formData.personalPhone}
                       onChange={handleInputChange}
-                      className="input-premium pl-12 w-full border-slate-200 bg-slate-50 focus:bg-white focus:ring-4 focus:ring-brand-100 focus:border-brand-500 transition-all"
+                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-brand-100 focus:border-brand-500 transition-all"
                       placeholder="+212600000000"
                     />
                   </div>
                   {formData.personalPhone && (
-                     <p className="text-xs text-slate-500 flex items-center gap-1.5 mt-1">
-                        Display: <span className="font-bold text-slate-900">{formatPhoneForDisplay(formData.personalPhone)}</span>
+                     <p className="text-xs text-muted-foreground flex items-center gap-1.5 mt-1">
+                        Affichage : <span className="font-bold text-foreground">{formatPhoneForDisplay(formData.personalPhone)}</span>
                      </p>
                   )}
                 </div>
 
                 {(formData.personalPhone || '').replace(/\D/g, '') !== (profile?.personalPhone || '').replace(/\D/g, '') && (
                   <div className="space-y-2 sm:col-span-2 pt-2 animate-fade-in-up">
-                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-semibold text-amber-800 flex items-center gap-2 mb-2">
+                    <div className="rounded-xl bg-warning/10 border border-warning/20 p-3 text-xs font-semibold text-warning flex items-center gap-2 mb-2">
                       <Shield className="h-4 w-4 shrink-0 text-amber-600" />
                       Confirmation requise car tu modifies ton numéro WhatsApp.
                     </div>
                     <div className="flex items-center justify-between">
-                      <label htmlFor="currentPassword" className="text-sm font-bold uppercase tracking-wider text-slate-500">
-                        Current Password
+                      <label htmlFor="currentPassword" className="text-sm font-medium text-muted-foreground">
+                        Mot de passe actuel
                       </label>
-                      <span className="text-[10px] text-amber-700 font-bold bg-amber-100 px-2 py-0.5 rounded uppercase">Security Check</span>
+                      <span className="text-xs text-warning font-bold bg-amber-100 px-2 py-0.5 rounded uppercase">Vérification</span>
                     </div>
-                    <input
+                    <Input
                       id="currentPassword"
                       name="currentPassword"
                       type="password"
                       required
                       value={formData.currentPassword}
                       onChange={handleInputChange}
-                      className="input-premium w-full border-slate-200 bg-slate-50 focus:bg-white focus:ring-4 focus:ring-amber-100 focus:border-amber-500 transition-all"
+                      className="input-premium w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-amber-100 focus:border-amber-500 transition-all"
                       placeholder="Entrez votre mot de passe actuel pour confirmer"
                     />
                   </div>
                 )}
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex justify-end">
-                <button
-                  type="submit"
+              <div className="pt-4 border-t border-border flex justify-end">
+                <Button type="submit" variant="primary"
                   disabled={isPending}
-                  className="btn-brand flex items-center justify-center gap-2 px-8 py-3.5 shadow-glow-primary"
+
                 >
                   {isPending ? (
                     <>
                       <Loader2 className="h-5 w-5 animate-spin" />
-                      Saving...
+                      Enregistrement…
                     </>
                   ) : (
                     <>
                       <Save className="h-5 w-5" />
-                      Save Changes
+                      Enregistrer les modifications
                     </>
                   )}
-                </button>
+                </Button>
               </div>
             </form>
           </section>
 
           {/* Subscription Info Card */}
-          <section id="subscription-plan" className="relative scroll-mt-6 overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-premium sm:p-6">
-            <div className="absolute top-0 right-0 p-1">
-               <div className="bg-emerald-500 text-white text-[10px] font-bold px-3 py-1 rounded-bl-xl uppercase tracking-widest">
-                  Active
-               </div>
-            </div>
-            
+          <section id="subscription-plan" className="scroll-mt-6 rounded-xl border border-border bg-white p-5 shadow-premium sm:p-6">
             <div className="flex items-start gap-4">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
                 <Shield className="h-6 w-6" />
               </div>
-              <div>
-                <h3 className="text-lg font-semibold tracking-tight text-slate-900">Subscription Plan</h3>
-                <p className="text-slate-500">You are currently on the <span className="font-bold text-brand-600">{profile?.plan || 'FREE'}</span> plan.</p>
-                
-                <p className="mt-5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
-                  Billing options will appear here when they are available for your account.
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h3 className="text-lg font-semibold tracking-tight text-foreground">Abonnement</h3>
+                  <Badge tone="success" className="font-bold tracking-wide">
+                    Actif
+                  </Badge>
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Votre formule actuelle : <span className="font-bold text-brand-600">{profile?.plan || 'FREE'}</span>.
+                </p>
+
+                <p className="mt-4 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">
+                  Les options de facturation seront disponibles ici lorsqu’elles seront activées pour votre compte.
                 </p>
               </div>
             </div>

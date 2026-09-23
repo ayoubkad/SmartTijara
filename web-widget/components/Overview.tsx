@@ -1,5 +1,6 @@
 'use client';
 
+import { PageHeader, Table, Badge } from '@/components/ui/commerce';
 import React, { useMemo } from 'react';
 import Link from 'next/link';
 import {
@@ -40,7 +41,7 @@ function renderStatusBadge(status: ConversationSummary['status']) {
       return (
         <span className="inline-flex items-center gap-1.5 rounded-full bg-succes/10 px-2.5 py-1 text-xs font-semibold text-succes border border-succes/20">
           <span className="h-1.5 w-1.5 rounded-full bg-succes" />
-          Confirmé
+          Résolu
         </span>
       );
     case 'HOT_LEAD':
@@ -59,8 +60,8 @@ function renderStatusBadge(status: ConversationSummary['status']) {
       );
     case 'AI_HANDLING':
       return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-or-fond/60 px-2.5 py-1 text-xs font-semibold text-or-encre border border-or-border/60">
-          <span className="h-1.5 w-1.5 rounded-full bg-or animate-pulse" />
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-ai/10 px-2.5 py-1 text-xs font-semibold text-ai border border-ai/20">
+          <span className="h-1.5 w-1.5 rounded-full bg-ai" />
           En cours (IA)
         </span>
       );
@@ -151,44 +152,12 @@ export default function Overview() {
     : '—';
 
   return (
-    <div className="min-h-screen bg-fond p-4 sm:p-6 lg:p-8 space-y-6 font-sans antialiased text-encre">
+    <div className="ui-page text-encre">
       {/* ─── En-tête de Pilotage ─────────────────────────────────────────── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-encre">
-              Pilotage Commercial
-            </h1>
-            {dashboardOverview?.whatsapp_connected ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-succes/10 px-2.5 py-0.5 text-xs font-semibold text-succes border border-succes/20">
-                <span className="h-2 w-2 rounded-full bg-succes animate-pulse" />
-                WhatsApp Connecté
-              </span>
-            ) : (
-              <Link
-                href="/dashboard/settings"
-                className="inline-flex items-center gap-1.5 rounded-full bg-danger-fond px-2.5 py-0.5 text-xs font-semibold text-danger border border-danger/20 hover:bg-danger/15 transition-colors"
-              >
-                <span className="h-2 w-2 rounded-full bg-danger" />
-                WhatsApp Déconnecté
-              </Link>
-            )}
-          </div>
-          <p className="text-sm text-muet mt-1">
-            Performances commerciales et commandes en direct (synchronisation temps réel)
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <Link
-            href="/dashboard/products"
-            className="inline-flex items-center gap-2 rounded-lg bg-primaire hover:bg-primaire-hover px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Nouveau Produit</span>
-          </Link>
-        </div>
-      </div>
+      <PageHeader title="Pilotage commercial" description="Vos ventes, vos clients et les actions à suivre."
+        status={dashboardOverview?.whatsapp_connected ? <Badge tone="success">WhatsApp connecté</Badge> : <Link href="/dashboard/settings"><Badge tone="danger">WhatsApp déconnecté</Badge></Link>}
+        actions={<Link href="/dashboard/products" className="btn-brand"><Plus className="h-4 w-4" />Nouveau produit</Link>}
+      />
 
       {/* ─── Bannière d'erreur résiliente avec CTA Retry ─────────────────── */}
       {isOverviewError && (
@@ -225,23 +194,22 @@ export default function Overview() {
           <OrdersChart data={ordersDaily} loading={isOverviewLoading} />
         </div>
 
-        {/* Panneau Performance Commerciale & COD */}
+        {/* Panneau Performance & COD */}
         <div className="lg:col-span-1 bg-surface border border-bordure shadow-sm rounded-xl p-5 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-bordure">
-              <h2 className="text-base font-semibold text-encre">Performance Commerciale</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-bordure">
+              <h2 className="text-base font-semibold text-encre">Performance</h2>
               <span className="text-xs font-medium text-muet">Paiement à la livraison</span>
             </div>
 
-            <div className="mt-5 space-y-3.5">
+            <div className="mt-3 divide-y divide-border">
               {/* Taux de conversion réel */}
-              <div className="p-3.5 rounded-lg bg-fond border border-bordure">
+              <div className="py-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muet">Taux de conversion</span>
-                  <span className="text-xs font-semibold text-succes">{conversionDisplay}</span>
                 </div>
-                <p className="text-2xl font-bold text-encre mt-1">{conversionDisplay}</p>
-                <p className="text-[11px] text-muet mt-1">
+                <p className="text-xl font-semibold text-encre mt-1">{conversionDisplay}</p>
+                <p className="text-xs text-muet mt-1">
                   {metrics.whatsapp_conversations_count > 0
                     ? `${metrics.converted_customers_count} client${metrics.converted_customers_count > 1 ? 's' : ''} acheteur${metrics.converted_customers_count > 1 ? 's' : ''} sur ${metrics.whatsapp_conversations_count} conversation${metrics.whatsapp_conversations_count > 1 ? 's' : ''} WhatsApp`
                     : 'Disponible dès la première conversation WhatsApp'}
@@ -249,13 +217,12 @@ export default function Overview() {
               </div>
 
               {/* Panier moyen réel */}
-              <div className="p-3.5 rounded-lg bg-fond border border-bordure">
+              <div className="py-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muet">Panier moyen réel</span>
-                  <span className="text-[11px] font-semibold text-muet">Commandes confirmées</span>
                 </div>
-                <p className="text-2xl font-bold text-encre mt-1">{aovDisplay}</p>
-                <p className="text-[11px] text-muet mt-1">
+                <p className="text-xl font-semibold text-encre mt-1">{aovDisplay}</p>
+                <p className="text-xs text-muet mt-1">
                   {metrics.confirmed_orders_count > 0
                     ? `Calculé sur ${metrics.confirmed_orders_count} vente${metrics.confirmed_orders_count > 1 ? 's' : ''} réelle${metrics.confirmed_orders_count > 1 ? 's' : ''}`
                     : 'Disponible à la première commande confirmée'}
@@ -263,13 +230,12 @@ export default function Overview() {
               </div>
 
               {/* Taux de livraison COD */}
-              <div className="p-3.5 rounded-lg bg-fond border border-bordure">
+              <div className="py-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muet">Taux de livraison COD</span>
-                  <span className="text-xs font-semibold text-muet">—</span>
                 </div>
-                <p className="text-2xl font-bold text-muet mt-1">—</p>
-                <p className="text-[11px] text-muet mt-1">
+                <p className="text-xl font-semibold text-muet mt-1">—</p>
+                <p className="text-xs text-muet mt-1">
                   Disponible après l&apos;activation du suivi des livraisons
                 </p>
               </div>
@@ -310,7 +276,7 @@ export default function Overview() {
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
+              <Table>
                 <thead>
                   <tr className="border-b border-bordure text-muet font-semibold uppercase tracking-wider">
                     <th scope="col" className="py-3 px-3">Client</th>
@@ -349,7 +315,7 @@ export default function Overview() {
                             <div className="font-semibold text-encre group-hover:text-primaire transition-colors">
                               {conv.customerName || maskPhone(conv.customerPhone)}
                             </div>
-                            <div className="text-[11px] text-muet font-mono mt-0.5">
+                            <div className="text-xs text-muet font-mono mt-0.5">
                               {conv.customerPhone}
                             </div>
                           </Link>
@@ -374,7 +340,7 @@ export default function Overview() {
                     ))
                   )}
                 </tbody>
-              </table>
+              </Table>
             </div>
           </div>
 
@@ -415,7 +381,7 @@ export default function Overview() {
               <h3 className="text-xs font-bold uppercase tracking-wider text-muet">
                 Produits en Catalogue
               </h3>
-              <Link href="/dashboard/products" className="text-[11px] font-semibold text-primaire hover:underline">
+              <Link href="/dashboard/products" className="text-xs font-semibold text-primaire hover:underline">
                 Gérer ({products.length})
               </Link>
             </div>
@@ -441,23 +407,19 @@ export default function Overview() {
                     className="flex items-center justify-between p-2.5 rounded-lg bg-fond border border-bordure hover:border-bordure/80 transition-colors"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface border border-bordure text-[11px] font-bold text-encre">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface border border-bordure text-xs font-bold text-encre">
                         {index + 1}
                       </span>
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-encre truncate">
                           {prod.name}
                         </p>
-                        <p className="text-[11px] text-muet mt-0.5">
+                        <p className="text-xs text-muet mt-0.5">
                           {Number(prod.price).toLocaleString('fr-FR')} MAD • Stock: {prod.stockQuantity ?? 'Dispo'}
                         </p>
                       </div>
                     </div>
-                    <div className="text-right shrink-0 ml-2">
-                      <span className="inline-flex items-center rounded-full bg-succes/10 px-2 py-0.5 text-[11px] font-bold text-succes">
-                        En stock
-                      </span>
-                    </div>
+
                   </div>
                 ))
               )}
@@ -476,7 +438,7 @@ export default function Overview() {
             </div>
             <Link
               href="/dashboard/personalization"
-              className="text-primaire font-medium hover:underline text-[11px]"
+              className="text-primaire font-medium hover:underline text-xs"
             >
               Personnaliser
             </Link>

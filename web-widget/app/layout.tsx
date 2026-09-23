@@ -1,15 +1,16 @@
-import { Inter } from 'next/font/google';
+import { Inter, Noto_Sans_Arabic } from 'next/font/google';
 import '@/app/globals.css';
+import '@/app/commerce.css';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { Providers } from './providers';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
+const arabic = Noto_Sans_Arabic({ subsets: ['arabic'], variable: '--font-arabic', display: 'swap' });
 
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
   themeColor: '#F8FAFC',
 };
 
@@ -24,7 +25,7 @@ export default function RootLayout({
   children: ReactNode;
 }) {
   return (
-    <html lang="en" className={`${inter.variable} font-sans`} data-scroll-behavior="smooth">
+    <html lang="fr" className={`${inter.variable} ${arabic.variable} font-sans`} data-scroll-behavior="smooth">
       <body className="antialiased min-h-screen">
         <Providers>{children}</Providers>
       </body>

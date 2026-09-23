@@ -45,10 +45,12 @@ const SidebarItem = ({ icon: Icon, label, href, isActive, isCollapsed, onNavigat
     <Icon className={`h-5 w-5 shrink-0 ${isActive ? 'text-sidebar-primary-foreground' : 'text-sidebar-foreground/65 group-hover:text-sidebar-accent-foreground'}`} />
     {!isCollapsed && <span className="truncate">{label}</span>}
     {isActive && !isCollapsed && (
-      <span className="ml-auto h-1.5 w-1.5 rounded-full bg-accent" />
+      <span className="ml-auto h-1.5 w-1.5 rounded-full bg-white/80" />
     )}
   </Link>
 );
+
+const SIDEBAR_COLLAPSED_KEY = 'smarttijara_sidebar_collapsed';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -168,6 +170,38 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     };
   }, []);
 
+  useEffect(() => {
+    const readCollapsed = () => {
+      try {
+        const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
+        if (saved !== null) {
+          setIsCollapsed(saved === 'true');
+        }
+      } catch {}
+    };
+
+    readCollapsed();
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SIDEBAR_COLLAPSED_KEY && e.newValue !== null) {
+        setIsCollapsed(e.newValue === 'true');
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setIsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
   const handleLogout = useCallback(() => {
     import('@/lib/api')
       .then(({ authStorage }) => {
@@ -199,15 +233,15 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   return (
-    <div className="flex min-h-screen overflow-hidden bg-background text-foreground">
+    <div className="commerce-app flex min-h-screen overflow-hidden bg-background text-foreground">
       <a href="#dashboard-main" className="skip-link">Aller au contenu principal</a>
       {/* Sidebar - Desktop */}
       <aside
-        className={`relative z-40 hidden flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-lg shadow-slate-950/10 transition-all duration-300 ease-in-out lg:flex ${
-          isCollapsed ? 'w-20' : 'w-64'
+        className={`relative z-40 hidden flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-300 ease-in-out lg:flex ${
+          isCollapsed ? 'w-20' : 'w-56'
         }`}
       >
-        <div className={`p-6 flex items-center gap-3 ${isCollapsed ? 'justify-center' : ''}`}>
+        <div className={`p-5 flex items-center gap-3 ${isCollapsed ? 'justify-center' : ''}`}>
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-sidebar-primary shadow-sm">
             <Store className="h-6 w-6 text-white" />
           </div>
@@ -216,7 +250,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           )}
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1">
+        <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Navigation principale">
           {navItems.map((item) => {
             const itemSegment = item.href === '/dashboard'
               ? null
@@ -239,6 +273,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="space-y-2 border-t border-sidebar-border p-4">
           <button
             onClick={handleLogout}
+            aria-label="Déconnexion"
             className={`sidebar-item w-full hover:bg-destructive/15 hover:text-red-100 ${isCollapsed ? 'justify-center' : ''}`}
           >
             <LogOut className="h-5 w-5 shrink-0" />
@@ -256,7 +291,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 ) : (
                   <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
                 )}
-                <p className={`truncate text-[10px] font-bold uppercase ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-slate-400'}`}>
+                <p className={`truncate text-xs font-bold uppercase ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-muted-foreground'}`}>
                   Plan {sellerPlan}
                 </p>
               </div>
@@ -265,8 +300,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
 
         <button
-          onClick={() => setIsCollapsed(!isCollapsed)}
-          className="absolute -right-3 top-1/2 z-50 flex h-6 w-6 items-center justify-center rounded-full border border-sidebar-border bg-sidebar text-sidebar-foreground shadow-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          onClick={toggleSidebar}
+          className="ui-glass-control absolute -right-3 top-1/2 z-50 flex h-6 w-6 items-center justify-center rounded-full border text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
           aria-label={isCollapsed ? 'Développer la navigation' : 'Réduire la navigation'}
           aria-pressed={isCollapsed}
         >
@@ -284,6 +319,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       )}
 
       <aside
+        hidden={!isMobileMenuOpen}
         className={`fixed inset-y-0 left-0 z-[70] w-72 transform border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl transition-transform duration-300 lg:hidden ${
           isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -304,7 +340,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <X className="h-6 w-6" />
           </button>
         </div>
-        <nav className="px-3 py-4 space-y-1">
+        <nav className="px-3 py-4 space-y-1" aria-label="Navigation principale mobile">
           {navItems.map((item) => {
             const itemSegment = item.href === '/dashboard'
               ? null
@@ -327,6 +363,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="absolute bottom-0 w-full border-t border-sidebar-border p-4">
           <button
             onClick={handleLogout}
+            aria-label="Déconnexion"
             className="sidebar-item mb-4 w-full hover:bg-destructive/15 hover:text-red-100"
           >
             <LogOut className="h-5 w-5 shrink-0" />
@@ -342,7 +379,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               ) : (
                 <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
               )}
-              <p className={`text-xs font-semibold ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-slate-400'}`}>
+              <p className={`text-xs font-semibold ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-muted-foreground'}`}>
                 {sellerPlan === 'PRO' ? 'Membre Pro' : sellerPlan === 'STARTER' ? 'Membre Starter' : 'Membre Gratuit'}
               </p>
             </div>
@@ -351,27 +388,28 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="z-30 flex h-[72px] shrink-0 items-center justify-between border-b border-border bg-card/95 px-4 backdrop-blur-md lg:px-8">
+        <header className="z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-card px-4 lg:px-6">
           <div className="flex items-center gap-4">
             <button
               onClick={() => setIsMobileMenuOpen(true)}
-              className="text-slate-500 hover:text-slate-950 lg:hidden"
+              className="text-muted-foreground hover:text-foreground lg:hidden"
               aria-label="Ouvrir la navigation"
               aria-expanded={isMobileMenuOpen}
             >
               <Menu className="h-6 w-6" />
             </button>
+            <span className="text-sm font-medium text-muted-foreground">Espace marchand <span aria-hidden="true" className="mx-2 text-border">/</span> <span className="text-foreground">{navItems.find(item => item.href === (segment ? `/dashboard/${segment}` : "/dashboard"))?.label}</span></span>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
             <Link href="/dashboard/settings" className="flex items-center gap-3 pl-2 group cursor-pointer">
               <div className="hidden sm:block text-right">
                 {sellerName ? (
-                  <p className="text-sm font-semibold text-slate-900 transition-colors group-hover:text-primaire">{sellerName}</p>
+                  <p className="text-sm font-semibold text-foreground transition-colors group-hover:text-primaire">{sellerName}</p>
                 ) : (
                   <p className="text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
                 )}
-                <p className="text-[10px] font-bold uppercase text-emerald-700">En ligne</p>
+                <p className="text-xs text-muted-foreground">Votre boutique</p>
               </div>
               <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-bordure bg-surface text-primaire shadow-sm transition-transform group-hover:scale-105">
                 <User className="h-5 w-5" />

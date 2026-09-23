@@ -35,8 +35,8 @@ function MetricCell({
     tone === 'or'     ? 'text-or-encre' : 'text-encre';
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1 px-5 py-4" data-testid={testId}>
-      <span className="text-xs font-medium uppercase tracking-wide text-muet">{label}</span>
+    <div className="flex min-w-0 flex-col gap-1 border-b border-r border-bordure px-5 py-4" data-testid={testId}>
+      <span className="text-xs font-medium text-muet">{label}</span>
       {loading ? (
         <Skeleton className="h-8 w-24 rounded-md" />
       ) : value === null || value === undefined ? (
@@ -46,7 +46,7 @@ function MetricCell({
         </>
       ) : (
         <>
-          <span className={`text-2xl font-semibold tabular-nums ${toneClass}`} data-value={value}>
+          <span className={`text-2xl font-semibold tabular-nums break-words ${toneClass}`} data-value={value}>
             {format(value)}
           </span>
           {helper && <span className="text-xs text-muet">{helper}</span>}
@@ -87,7 +87,7 @@ export function StatsBar({
   return (
     <section
       aria-label="Indicateurs commerciaux"
-      className="flex flex-wrap items-stretch divide-x divide-bordure overflow-hidden rounded-xl border border-bordure bg-surface shadow-sm"
+      className="grid grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 items-stretch overflow-hidden rounded-xl border border-bordure bg-surface shadow-sm"
     >
       <MetricCell
         loading={loading}

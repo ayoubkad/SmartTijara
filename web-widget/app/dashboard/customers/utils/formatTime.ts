@@ -3,7 +3,7 @@ export function formatTime(value: string) {
   if (Number.isNaN(date.getTime())) {
     return '';
   }
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('fr-FR', {
     hour: '2-digit',
     minute: '2-digit',
   }).format(date);

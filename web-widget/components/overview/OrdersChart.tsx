@@ -47,14 +47,14 @@ export function OrdersChart({
   const hasData = data && data.some((p) => p.orders > 0);
 
   return (
-    <section aria-label="Évolution des commandes" className="rounded-xl border border-bordure bg-surface p-5 shadow-sm">
+    <section aria-label="Évolution des commandes" className="rounded-xl border border-bordure bg-surface p-5 shadow-sm h-full flex flex-col">
       <header className="mb-4 flex items-baseline justify-between">
         <div>
           <h2 className="text-base font-semibold text-encre">
             Commandes confirmées — 7 derniers jours
           </h2>
           <p className="text-xs text-muet mt-0.5">
-            Jours calés sur minuit à Casablanca (calculés côté serveur)
+            Ventes quotidiennes · heure de Casablanca
           </p>
         </div>
       </header>
@@ -69,27 +69,27 @@ export function OrdersChart({
           </p>
         </div>
       ) : (
-        <div className="h-56 w-full">
-          <ResponsiveContainer width="100%" height={224}>
+        <div className="min-h-56 w-full flex-1">
+          <ResponsiveContainer width="100%" height="100%" minHeight={224}>
             <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
               <defs>
                 <linearGradient id="orderAreaGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#0E4A5A" stopOpacity={0.25} />
-                  <stop offset="95%" stopColor="#0E4A5A" stopOpacity={0.0} />
+                  <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.25} />
+                  <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0.0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#DFE6E5" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis
                 dataKey="day"
                 tickFormatter={fmtDay}
-                stroke="#5A6B69"
+                stroke="hsl(var(--muted-foreground))"
                 fontSize={12}
                 tickLine={false}
-                axisLine={{ stroke: '#DFE6E5' }}
+                axisLine={{ stroke: 'hsl(var(--border))' }}
               />
               <YAxis
                 allowDecimals={false}
-                stroke="#5A6B69"
+                stroke="hsl(var(--muted-foreground))"
                 fontSize={12}
                 tickLine={false}
                 axisLine={false}
@@ -101,21 +101,22 @@ export function OrdersChart({
                 ]}
                 labelFormatter={fmtFullDay}
                 contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#DFE6E5',
+                  backgroundColor: 'hsl(var(--card))',
+                  borderColor: 'hsl(var(--border))',
                   borderRadius: '0.5rem',
                   fontSize: '12px',
-                  color: '#082A33',
+                  color: 'hsl(var(--foreground))',
                   boxShadow: '0 4px 12px rgba(8, 42, 51, 0.08)',
                 }}
               />
               <Area
+                isAnimationActive={false}
                 type="monotone"
                 dataKey="orders"
-                stroke="#0E4A5A"
+                stroke="hsl(var(--primary))"
                 fill="url(#orderAreaGradient)"
                 strokeWidth={2}
-                activeDot={{ r: 4, stroke: '#0E4A5A', strokeWidth: 2, fill: '#FFFFFF' }}
+                activeDot={{ r: 4, stroke: 'hsl(var(--primary))', strokeWidth: 2, fill: 'hsl(var(--card))' }}
               />
             </AreaChart>
           </ResponsiveContainer>

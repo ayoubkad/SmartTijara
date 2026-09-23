@@ -54,7 +54,8 @@ async def test_chat_worker_buffer_addition_and_timer():
         await chat_worker._process_single_message(msg_id_1, data)
 
         mock_redis.xack.assert_called_once_with(STREAM_KEY, GROUP_NAME, msg_id_1)
-        mock_redis.set.assert_called_once()
+        mock_redis.set.assert_not_called()  # deadline is refreshed atomically with buffer append
+        assert mock_redis.eval.call_args.args[1] == 4
         mock_spawn.assert_called_once()
 
 
@@ -88,11 +89,11 @@ async def test_chat_worker_force_flush_on_max_size(mock_redis_lock):
 async def test_debounce_task_phase1_exit():
     with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
          patch("asyncio.sleep", new_callable=AsyncMock):
-        mock_redis.lrange = AsyncMock(return_value=[])
+        mock_redis.get = AsyncMock(return_value=None)
 
         await chat_worker._debounce_task("a75fb482-5acc-4c21-9086-e093666814d1", "212658957078", "ts1")
 
-        mock_redis.lrange.assert_called_once()
+        mock_redis.get.assert_awaited_once()
         assert not any(call.args[0].startswith("lock:chat") for call in mock_redis.set.call_args_list)
 
 
@@ -102,7 +103,7 @@ async def test_debounce_task_phase1_burst_confirmed(mock_redis_lock):
          patch.object(chat_worker, "_execute_batch", new_callable=AsyncMock) as mock_execute_batch, \
          patch("asyncio.sleep", new_callable=AsyncMock):
         
-        mock_redis.lrange = AsyncMock(return_value=["msg1", "msg2"])
+        mock_redis.get = AsyncMock(return_value="ts1")
         mock_redis.set = AsyncMock(return_value=True)
         mock_redis.eval = AsyncMock(return_value=["msg1", "msg2"])
 
@@ -118,7 +119,7 @@ async def test_debounce_task_phase2_flush(mock_redis_lock):
          patch.object(chat_worker, "_execute_batch", new_callable=AsyncMock) as mock_execute_batch, \
          patch("asyncio.sleep", new_callable=AsyncMock):
         
-        mock_redis.lrange = AsyncMock(return_value=["msg1"])
+        mock_redis.get = AsyncMock(return_value="ts1")
         mock_redis.set = AsyncMock(return_value=True)
         mock_redis.eval = AsyncMock(return_value=["msg1"])
 

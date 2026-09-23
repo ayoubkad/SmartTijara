@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Copy, ExternalLink, MoreVertical, Pencil, Trash2 } from 'lucide-react';
 import { toastError, toastSuccess } from '@/lib/appToast';
+import { GlassSurface } from '@/components/ui/commerce';
 
 interface ContextMenuProps {
   phone: string;
@@ -60,7 +61,7 @@ export function ContextMenu({ phone, onEditCustomer, onDeleteCustomer }: Context
           event.stopPropagation();
           setIsOpen((current) => !current);
         }}
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+        className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         aria-expanded={isOpen}
         aria-haspopup="menu"
         aria-controls={isOpen ? menuId : undefined}
@@ -70,29 +71,30 @@ export function ContextMenu({ phone, onEditCustomer, onDeleteCustomer }: Context
       </button>
 
       {isOpen && (
-        <div
+        <GlassSurface
           id={menuId}
-          className="absolute right-0 z-20 mt-1 w-48 origin-top-right overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+          variant="popover"
+          className="absolute right-0 z-20 mt-1 w-48 origin-top-right overflow-hidden p-1"
           role="menu"
           aria-orientation="vertical"
         >
-          <button type="button" onClick={(event) => void handleAction(event, copyPhone)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50" role="menuitem">
-            <Copy className="h-4 w-4 text-slate-400" /> Copier le numéro
+          <button type="button" onClick={(event) => void handleAction(event, copyPhone)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-muted" role="menuitem">
+            <Copy className="h-4 w-4 text-muted-foreground" /> Copier le numéro
           </button>
-          <button type="button" onClick={(event) => handleAction(event, openWhatsApp)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50" role="menuitem">
-            <ExternalLink className="h-4 w-4 text-slate-400" /> Ouvrir WhatsApp
+          <button type="button" onClick={(event) => handleAction(event, openWhatsApp)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-muted" role="menuitem">
+            <ExternalLink className="h-4 w-4 text-muted-foreground" /> Ouvrir WhatsApp
           </button>
           {onEditCustomer && (
-            <button type="button" onClick={(event) => handleAction(event, onEditCustomer)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50" role="menuitem">
-              <Pencil className="h-4 w-4 text-slate-400" /> Modifier le client
+            <button type="button" onClick={(event) => handleAction(event, onEditCustomer)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-muted" role="menuitem">
+              <Pencil className="h-4 w-4 text-muted-foreground" /> Modifier le client
             </button>
           )}
           {onDeleteCustomer && (
-            <button type="button" onClick={(event) => handleAction(event, onDeleteCustomer)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-700 hover:bg-red-50" role="menuitem">
+            <button type="button" onClick={(event) => handleAction(event, onDeleteCustomer)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-destructive hover:bg-destructive/10" role="menuitem">
               <Trash2 className="h-4 w-4" /> Supprimer le client
             </button>
           )}
-        </div>
+        </GlassSurface>
       )}
     </div>
   );

@@ -39,8 +39,9 @@ import { mergeConversation, mergeConversationLists } from './utils/mergeConversa
 import { sortConversations } from './utils/sortConversations';
 import { useConversationStream } from './hooks/useConversationStream';
 import { ConversationRow } from './components/ConversationRow';
-import { ChatHeader } from './components/ChatHeader';
-import { CustomerStatsStrip } from './components/CustomerStatsStrip';
+import { CustomerHeader } from './components/CustomerHeader';
+import { CustomerContextDialog } from './components/CustomerContextDialog';
+import styles from './customers.module.css';
 import { ChatBubble } from './components/ChatBubble';
 import { LoadingState } from './components/LoadingState';
 import { EmptyState } from './components/EmptyState';
@@ -49,6 +50,7 @@ import { EditCustomerDialog } from './components/EditCustomerDialog';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
 import { isRtlText } from './utils/isRtlText';
 import { normalizePhone } from '@/lib/phone';
+import { Select } from '@/components/ui/commerce';
 
 const PAGE_SIZE = 20;
 const MAX_MESSAGES_IN_MEMORY = 200;
@@ -131,10 +133,10 @@ function formatMessageDate(dateStr: string | null): string {
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
 
-  if (date.toDateString() === today.toDateString()) return 'Today';
-  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  if (date.toDateString() === today.toDateString()) return 'Aujourd’hui';
+  if (date.toDateString() === yesterday.toDateString()) return 'Hier';
 
-  return new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
+  return new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
 }
 
 function toChatRole(lastMessageRole: ConversationSummary['lastMessageRole'] | string | null | undefined): ChatMessage['role'] {
@@ -293,6 +295,7 @@ export default function CustomersPage() {
   const [activeCustomerContext, setActiveCustomerContext] = useState<ConversationSummary | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [isContextOpen, setIsContextOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
   const [isConversationActionPending, setIsConversationActionPending] = useState(false);
   const [counts, setCounts] = useState<ConversationCounts | null>(null);
@@ -364,7 +367,7 @@ export default function CustomersPage() {
       setPage(pageToLoad);
       setHasMore(!response.last);
     } catch {
-      setError('Could not load conversations.');
+      setError('Impossible de charger les conversations. Actualisez la liste pour réessayer.');
     } finally {
       setIsLoadingList(false);
     }
@@ -375,6 +378,7 @@ export default function CustomersPage() {
     setSelectedId(null);
     setDetail(null);
     setMobileView('list');
+    setIsContextOpen(false);
     setPage(0);
     setHasMore(false);
     setSearchQuery('');
@@ -432,7 +436,7 @@ export default function CustomersPage() {
         }
       } catch {
         if (!cancelled) {
-          setError('Could not load conversation history.');
+          setError('Impossible de charger l’historique. Réessayez.');
         }
       } finally {
         if (!cancelled) {
@@ -506,7 +510,7 @@ export default function CustomersPage() {
       });
       dispatchMessages({ type: 'SET_MESSAGES', messages: response.messages });
     } catch {
-      setError('Could not load older messages.');
+      setError('Impossible de charger les messages précédents.');
     } finally {
       setIsLoadingOlder(false);
     }
@@ -523,7 +527,7 @@ export default function CustomersPage() {
     setDetail((current) => current ? { ...current, summary } : current);
   }, [activeStatus]);
 
-  const handleTakeover = async () => {
+  const handleTakeover = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
       return;
     }
@@ -536,9 +540,9 @@ export default function CustomersPage() {
     } finally {
       setIsConversationActionPending(false);
     }
-  };
+  }, [selectedConversation, isConversationActionPending, updateSummary]);
 
-  const handleRelease = async () => {
+  const handleRelease = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
       return;
     }
@@ -552,9 +556,9 @@ export default function CustomersPage() {
     } finally {
       setIsConversationActionPending(false);
     }
-  };
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts]);
 
-  const handleResolve = async () => {
+  const handleResolve = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
       return;
     }
@@ -568,7 +572,7 @@ export default function CustomersPage() {
     } finally {
       setIsConversationActionPending(false);
     }
-  };
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts]);
 
   const handleCreateCustomer = async (payload: { name?: string | null; phone: string }) => {
     const summary = await createCustomer({ name: payload.name || null, phone: payload.phone });
@@ -656,12 +660,46 @@ export default function CustomersPage() {
       dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
     } catch {
       dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
-      setError('Could not send the message.');
+      setError('Envoi impossible. Votre message a été conservé.');
       setDraft(message);
     } finally {
       setIsSending(false);
     }
   };
+
+  const handleSelectCustomer = useCallback((conversation: ConversationSummary) => {
+    setMobileView('conversation');
+    setIsContextOpen(false);
+    if (conversationIdKey(selectedId) !== conversationIdKey(conversation.id)) {
+      dispatchMessages({ type: 'CLEAR' });
+      setSelectedId(conversation.id);
+    }
+  }, [selectedId]);
+
+  const handleEditCustomer = useCallback((conversation: ConversationSummary) => {
+    setActiveCustomerContext(conversation);
+    setIsEditCustomerOpen(true);
+  }, []);
+
+  const handleDeleteCustomerPrompt = useCallback((conversation: ConversationSummary) => {
+    setActiveCustomerContext(conversation);
+    setIsDeleteConfirmOpen(true);
+  }, []);
+
+  const handleEditSelectedCustomer = useCallback(() => {
+    if (selectedConversation) handleEditCustomer(selectedConversation);
+  }, [selectedConversation, handleEditCustomer]);
+
+  const handleDeleteSelectedCustomer = useCallback(() => {
+    if (selectedConversation) handleDeleteCustomerPrompt(selectedConversation);
+  }, [selectedConversation, handleDeleteCustomerPrompt]);
+
+  const showContext = useCallback(() => setIsContextOpen(true), []);
+  const hideContext = useCallback(() => setIsContextOpen(false), []);
+  const showCustomerList = useCallback(() => {
+    setMobileView('list');
+    setIsContextOpen(false);
+  }, []);
 
   const handleDraftKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== 'Enter' || event.shiftKey) {
@@ -675,75 +713,27 @@ export default function CustomersPage() {
   }, [draft, isSending, selectedConversation]);
 
   return (
-      <div className="flex h-[calc(100dvh-4.5rem)] flex-col overflow-hidden bg-slate-50">
-        <div className="border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
-          <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-            <div>
-              <div className="flex items-center gap-2 text-sm font-semibold text-brand-700">
-                <Users className="h-4 w-4" />
-                Relations clients
-              </div>
-              <h1 className="mt-1 text-2xl font-bold text-slate-950">Clients</h1>
-              <p className="mt-1 text-sm text-slate-500">Supervisez les conversations WhatsApp et gérez votre clientèle.</p>
-            </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
-              <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1 scrollbar-thin pb-1">
-                {TABS.map((tab) => {
-                  const count = counts?.[tab.countKey];
-                  return (
-                      <button
-                          key={tab.value}
-                          onClick={() => setActiveStatus(tab.value)}
-                          aria-pressed={activeStatus === tab.value}
-                          className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors ${
-                              activeStatus === tab.value
-                                  ? 'border-brand-200 bg-brand-50 text-brand-800'
-                                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-950'
-                          }`}
-                      >
-                        <span className={`h-2 w-2 rounded-full ${tab.badgeClass}`} />
-                        {tab.label}
-                        {typeof count === 'number' && (
-                            <span
-                                className={`ml-1 inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 text-[11px] font-bold ${
-                                    activeStatus === tab.value ? 'bg-brand-100 text-brand-800' : 'bg-slate-100 text-slate-600'
-                                }`}
-                            >
-                        {count}
-                      </span>
-                        )}
-                      </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center gap-2 shrink-0 sm:ml-4">
-                <button
-                    onClick={() => void loadConversations(0)}
-                    className="btn-premium px-3 py-2 shrink-0"
-                    title="Actualiser les conversations"
-                    aria-label="Actualiser les conversations"
-                >
-                  <RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} />
-                </button>
-                <button onClick={() => setIsNewCustomerOpen(true)} className="btn-brand px-3 py-2 shrink-0 whitespace-nowrap">
-                  <UserPlus className="h-4 w-4" />
-                  Nouveau client
-                </button>
-              </div>
-            </div>
+      <div className={`flex h-[calc(100dvh-var(--shell-header-height))] flex-col overflow-hidden bg-muted`}>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-white px-4 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Users className="h-5 w-5 shrink-0 text-primaire" />
+            <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">Conversations</h1>
+            <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
+              <span className={`h-1.5 w-1.5 rounded-full ${streamState === 'live' ? 'bg-success/100' : streamState === 'connecting' ? 'bg-warning/100' : 'bg-destructive/100'}`} />
+              {streamState === 'live' ? 'En direct' : streamState === 'connecting' ? 'Connexion…' : 'Reconnexion…'}
+            </span>
           </div>
-          <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-slate-500" role="status" aria-live="polite">
-            <span className={`h-2 w-2 rounded-full ${streamState === 'live' ? 'bg-emerald-500' : streamState === 'connecting' ? 'bg-amber-500' : 'bg-red-500'}`} />
-            {streamState === 'live' ? 'En direct' : streamState === 'connecting' ? 'Connexion en cours...' : 'Reconnexion...'}
-          </div>
+          <button onClick={() => setIsNewCustomerOpen(true)} className="inline-flex shrink-0 items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-primaire hover:bg-muted" aria-label="Nouveau client">
+            <UserPlus className="h-4 w-4" /><span className="hidden sm:inline">Nouveau client</span>
+          </button>
         </div>
 
         {error && (
-            <div className="mx-4 mt-4 flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700 sm:mx-6" role="alert">
+            <div className="mx-4 mt-4 flex items-center gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3 text-sm font-semibold text-destructive sm:mx-6" role="alert">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="flex-1">{error}</span>
-              <button onClick={() => setError(null)} className="text-red-500 hover:text-red-700">
-                Dismiss
+              <button onClick={() => setError(null)} className="text-red-500 hover:text-destructive">
+                Fermer
               </button>
             </div>
         )}
@@ -773,33 +763,40 @@ export default function CustomersPage() {
             />
         )}
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 border-t border-slate-200 lg:grid-cols-[380px_1fr]">
-          <aside className={`${mobileView === 'conversation' ? 'hidden lg:flex' : 'flex'} min-h-0 flex-col border-r border-slate-200 bg-white`}>
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-              <div className="text-sm font-bold text-slate-950">{TABS.find((tab) => tab.value === activeStatus)?.label}</div>
-              <div className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
-                {filteredConversations.length}
-                {searchQuery && ` / ${conversations.length}`}
-              </div>
+        <div className={`${styles.columns} min-h-0 flex-1`}>
+          <aside className={`${mobileView === 'conversation' ? 'hidden lg:flex' : 'flex'} min-h-0 flex-col border-r border-border bg-white`}>
+            <div className="flex items-center gap-2 px-4 pb-1 pt-3">
+              <Select
+                id="conversation-filter"
+                value={activeStatus}
+                onValueChange={setActiveStatus}
+                ariaLabel="Filtrer les conversations"
+                className="min-w-0 flex-1"
+                options={TABS.map((tab) => ({
+                  value: tab.value,
+                  label: `${tab.label}${typeof counts?.[tab.countKey] === 'number' ? ` (${counts[tab.countKey]})` : ''}`,
+                }))}
+              />
+              <button type="button" onClick={() => void loadConversations(0)} className="rounded-lg p-2 text-muted-foreground hover:bg-muted" aria-label="Actualiser les conversations"><RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} /></button>
             </div>
 
-            <div className="border-b border-slate-200 px-3 py-2">
+            <div className="px-4 pb-3 pt-2">
               <label className="relative block">
-                <span className="sr-only">Search conversations</span>
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <span className="sr-only">Rechercher dans les conversations</span>
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <input
                     type="search"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Rechercher par nom, téléphone ou message..."
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-9 text-sm text-slate-950 placeholder:text-slate-400 focus:border-brand-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-100"
+                    placeholder="Rechercher un client…"
+                    className="w-full rounded-lg border border-border bg-muted py-2 pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground focus:border-brand-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-100"
                 />
                 {searchQuery && (
                     <button
                         type="button"
                         onClick={() => setSearchQuery('')}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                        aria-label="Clear search"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-muted-foreground"
+                        aria-label="Effacer la recherche"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -809,11 +806,11 @@ export default function CustomersPage() {
 
             <div className="min-h-0 flex-1">
               {isLoadingList && conversations.length === 0 ? (
-                  <LoadingState label="Loading conversations..." />
+                  <LoadingState label="Chargement des conversations…" />
               ) : filteredConversations.length === 0 ? (
                   searchQuery ? (
-                      <div className="flex h-full items-center justify-center px-6 py-10 text-center text-sm font-semibold text-slate-500">
-                        No conversation matches &ldquo;{searchQuery}&rdquo;.
+                      <div className="flex h-full items-center justify-center px-6 py-10 text-center text-sm font-semibold text-muted-foreground">
+                        Aucun résultat pour &ldquo;{searchQuery}&rdquo;.
                       </div>
                   ) : (
                       <EmptyState />
@@ -828,27 +825,15 @@ export default function CustomersPage() {
                           <ConversationRow
                               conversation={conversation}
                               isSelected={conversationIdKey(conversation.id) === conversationIdKey(selectedId)}
-                              onSelect={() => {
-                                setMobileView('conversation');
-                                if (conversationIdKey(conversation.id) !== conversationIdKey(selectedId)) {
-                                  dispatchMessages({ type: 'CLEAR' });
-                                  setSelectedId(conversation.id);
-                                }
-                              }}
-                              onEditCustomer={() => {
-                                setActiveCustomerContext(conversation);
-                                setIsEditCustomerOpen(true);
-                              }}
-                              onDeleteCustomer={() => {
-                                setActiveCustomerContext(conversation);
-                                setIsDeleteConfirmOpen(true);
-                              }}
+                              onSelect={handleSelectCustomer}
+                              onEditCustomer={handleEditCustomer}
+                              onDeleteCustomer={handleDeleteCustomerPrompt}
                           />
                       )}
                       components={{
                         Footer: () => hasMore && !searchQuery ? (
                             <div className="flex justify-center py-4">
-                              <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
+                              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
                             </div>
                         ) : null,
                       }}
@@ -857,49 +842,38 @@ export default function CustomersPage() {
             </div>
           </aside>
 
-          <section className={`${mobileView === 'list' ? 'hidden lg:flex' : 'flex'} min-h-0 flex-col bg-slate-50`}>
+          <section aria-label="Conversation active" className={`${mobileView === 'list' ? 'hidden lg:flex' : 'flex'} min-h-0 min-w-0 flex-col bg-muted`}>
             {!selectedConversation ? (
                 <div className="flex flex-1 items-center justify-center p-6">
                   <div className="text-center">
                     <MessageCircle className="mx-auto h-10 w-10 text-slate-300" />
-                    <p className="mt-3 text-sm font-semibold text-slate-500">No conversation selected</p>
+                    <p className="mt-3 text-sm font-semibold text-muted-foreground">Sélectionnez une conversation</p>
                   </div>
                 </div>
             ) : (
                 <>
-                  <ChatHeader
+                  <CustomerHeader
                       conversation={selectedConversation}
                       onTakeover={handleTakeover}
                       onRelease={handleRelease}
                       onResolve={handleResolve}
-                      onBack={() => setMobileView('list')}
+                      onBack={showCustomerList}
+                      onShowContext={showContext}
                       isUpdating={isConversationActionPending}
-                      onEditCustomer={() => {
-                        setActiveCustomerContext(selectedConversation);
-                        setIsEditCustomerOpen(true);
-                      }}
-                      onDeleteCustomer={() => {
-                        setActiveCustomerContext(selectedConversation);
-                        setIsDeleteConfirmOpen(true);
-                      }}
-                  />
-
-                  <CustomerStatsStrip
-                    conversationId={selectedConversation.id}
                   />
 
                   <div
                       ref={messagesContainerRef}
                       onScroll={handleMessagesScroll}
-                      className="custom-scrollbar whatsapp-chat-bg min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5"
+                      className="custom-scrollbar min-h-0 flex-1 overflow-y-auto bg-muted px-4 py-5 sm:px-6"
                   >
                     {isLoadingDetail ? (
-                        <LoadingState label="Loading history..." />
+                        <LoadingState label="Chargement de l’historique…" />
                     ) : (
                         <div className="mx-auto flex max-w-4xl flex-col gap-3">
                           {isLoadingOlder && (
                               <div className="flex justify-center py-2">
-                                <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
+                                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
                               </div>
                           )}
                           {(messages ?? []).map((message, index) => {
@@ -913,7 +887,7 @@ export default function CustomersPage() {
                                 <React.Fragment key={`bubble-${message.id}-${index}-${message.role}`}>
                                   {showSeparator && (
                                       <div className="my-4 flex justify-center">
-                                        <div className="rounded-full bg-white/85 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200/70 backdrop-blur">
+                                        <div className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-muted-foreground shadow-sm ring-1 ring-slate-200/70">
                                           {currDateStr}
                                         </div>
                                       </div>
@@ -923,7 +897,7 @@ export default function CustomersPage() {
                             );
                           })}
                           {messages.length === 0 && (
-                              <div className="rounded-lg border border-slate-200 bg-white p-6 text-center text-sm font-semibold text-slate-500">
+                              <div className="rounded-lg border border-border bg-white p-6 text-center text-sm font-semibold text-muted-foreground">
                                 History will appear here as messages are processed.
                               </div>
                           )}
@@ -932,38 +906,39 @@ export default function CustomersPage() {
                   </div>
 
                   {selectedConversation.status === 'HUMAN_TAKEN' ? (
-                      <form onSubmit={handleSend} className="border-t border-slate-200 bg-slate-100 px-3 py-3 sm:px-4">
-                        <div className="mx-auto flex max-w-4xl items-end gap-2 rounded-2xl border border-slate-200 bg-white px-2 py-2 shadow-sm">
+                      <form onSubmit={handleSend} className="shrink-0 border-t border-border bg-white px-3 py-3 sm:px-4">
+                        <div className="mx-auto flex max-w-4xl items-end gap-2 rounded-2xl border border-border bg-white px-2 py-2 shadow-sm">
                     <textarea
                         dir={isRtlText(draft) ? 'rtl' : 'ltr'}
                         value={draft}
                         onChange={(event) => setDraft(event.target.value)}
                         onKeyDown={handleDraftKeyDown}
                         rows={2}
-                        className="max-h-40 min-h-[44px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[15px] leading-6 text-slate-900 placeholder:text-slate-400 focus:outline-none"
-                        placeholder="Type a message"
+                        aria-label="Votre message"
+                        className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[15px] leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none"
+                        placeholder="Écrire un message…"
                     />
                           <button
                               type="submit"
                               disabled={isSending || !draft.trim()}
-                              className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300"
+                              className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                               aria-label="Envoyer le message"
                           >
                             {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                           </button>
                         </div>
-                        <p className="mx-auto mt-1.5 max-w-4xl px-2 text-[11px] font-medium text-slate-400">Entrée pour envoyer · Maj + Entrée pour une nouvelle ligne</p>
+                        <p className="mx-auto mt-1.5 max-w-4xl px-2 text-xs font-medium text-muted-foreground">Entrée pour envoyer · Maj + Entrée pour une nouvelle ligne</p>
                       </form>
                   ) : selectedConversation.status === 'RESOLVED' ? (
-                      <div className="border-t border-slate-200 bg-white px-4 py-3">
-                        <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-emerald-700">
+                      <div className="border-t border-border bg-white px-4 py-3">
+                        <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-success">
                           <Bot className="h-4 w-4" />
                           Cette conversation est résolue. Utilisez « Rouvrir la conversation » pour répondre manuellement.
                         </div>
                       </div>
                   ) : (
-                      <div className="border-t border-slate-200 bg-white px-4 py-3">
-                        <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-slate-500">
+                      <div className="border-t border-border bg-white px-4 py-3">
+                        <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-muted-foreground">
                           <Bot className="h-4 w-4" />
                           L’IA gère cette conversation. Cliquez sur « Prendre en charge » en haut pour répondre manuellement.
                         </div>
@@ -972,6 +947,14 @@ export default function CustomersPage() {
                 </>
             )}
           </section>
+          {isContextOpen && selectedConversation && <CustomerContextDialog
+            key={selectedConversation.id}
+            conversation={selectedConversation}
+            onClose={hideContext}
+            onEditCustomer={() => { hideContext(); handleEditSelectedCustomer(); }}
+            onDeleteCustomer={() => { hideContext(); handleDeleteSelectedCustomer(); }}
+          />}
+
         </div>
       </div>
   );

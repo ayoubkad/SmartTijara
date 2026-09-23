@@ -54,7 +54,7 @@ export default function LoginPage() {
     e.preventDefault();
 
     if (!valid) {
-      setError('Please enter a valid email and password.');
+      setError('Saisissez une adresse e-mail valide et votre mot de passe.');
       setFieldErrors(EMPTY_FIELD_ERRORS);
       return;
     }
@@ -104,8 +104,8 @@ export default function LoginPage() {
   return (
     <AuthShell
       mode="login"
-      title="Welcome back"
-      subtitle="Enter your credentials to access your SmartTijara dashboard."
+      title="Heureux de vous revoir"
+      subtitle="Saisissez vos identifiants pour accéder à votre tableau de bord SmartTijara."
     >
       {error && (
         <div
@@ -120,7 +120,7 @@ export default function LoginPage() {
       <form className="space-y-5" onSubmit={handleSubmit} noValidate>
         <div className="space-y-2">
           <label htmlFor="email" className="block text-sm font-semibold text-foreground">
-            Email Address
+            Adresse e-mail
           </label>
           <div className="group relative">
             <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 transition-colors group-focus-within:text-primary">
@@ -133,7 +133,7 @@ export default function LoginPage() {
               required
               autoComplete="email"
               inputMode="email"
-              placeholder="name@company.com"
+              placeholder="nom@entreprise.com"
               value={email}
               onChange={(e) => {
                 setError(null);
@@ -155,10 +155,10 @@ export default function LoginPage() {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <label htmlFor="password" className="block text-sm font-semibold text-foreground">
-              Password
+              Mot de passe
             </label>
             <Link href="#" className="text-xs font-semibold text-primary transition-colors hover:text-brand-700">
-              Forgot password?
+              Mot de passe oublié ?
             </Link>
           </div>
           <div className="group relative">
@@ -198,11 +198,11 @@ export default function LoginPage() {
           {isPending ? (
             <>
               <Loader2 className="-ml-1 mr-2 h-5 w-5 animate-spin text-white" />
-              Authenticating...
+              Connexion…
             </>
           ) : (
             <>
-              Sign in
+              Se connecter
               <ArrowRight className="ml-2 h-5 w-5 transition-transform group-hover:translate-x-1" />
             </>
           )}
@@ -211,9 +211,9 @@ export default function LoginPage() {
 
       <div className="mt-8 border-t border-border pt-6 text-center">
         <p className="text-sm text-muted-foreground">
-          Don&apos;t have an account?{' '}
+          Vous n&apos;avez pas de compte ?{' '}
           <Link href="/auth/register" className="font-bold text-primary transition-colors hover:text-brand-700">
-            Create one for free
+            Créer un compte gratuitement
           </Link>
         </p>
       </div>

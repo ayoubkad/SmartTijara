@@ -14,6 +14,8 @@ test('failed catalog offers a real retry instead of claiming the catalog is empt
   const client = { prefetchQuery: () => {}, invalidateQueries: () => {} };
   const { default: ProductsPage } = loadTypescript('app/dashboard/products/page.tsx', {
     '@/lib/api': {},
+    '@/hooks/useDialogFocus': loadTypescript('hooks/useDialogFocus.ts'),
+    '@/components/ui/commerce': loadTypescript('components/ui/commerce.tsx'),
     '@tanstack/react-query': { useQuery: () => query, useQueryClient: () => client },
     '@/components/EmptyState': { EmptyState: ({ title }) => React.createElement('p', null, title) },
     'next/image': () => null,

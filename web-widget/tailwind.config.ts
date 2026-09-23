@@ -123,7 +123,7 @@ const config: Config = {
         }
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['var(--font-inter)', 'var(--font-arabic)', 'system-ui', 'sans-serif'],
       },
       boxShadow: {
         'premium': '0 10px 28px -20px rgba(15, 23, 42, 0.22)',
