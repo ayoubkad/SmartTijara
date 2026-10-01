@@ -68,4 +68,6 @@ api-gateway/.m2/
 
 testsprite_tests/tmp/config.json
 ai-service/venv_311/
-ai-service/venv_311/
+
+
+web-widget/output
