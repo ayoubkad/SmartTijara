@@ -1,22 +1,25 @@
 import { Badge, type BadgeTone } from '@/components/ui/commerce';
 import React, { memo } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { CheckCircle2, ChevronDown, CircleHelp, PackageCheck, Truck, XCircle } from 'lucide-react';
 import { OrderDTO } from '@/lib/api';
 
 const STATUS = {
-  CONFIRMED: { label: 'Confirmée', tone: 'success' },
-  SHIPPED: { label: 'Expédiée', tone: 'info' },
-  DELIVERED: { label: 'Livrée', tone: 'success' },
-  CANCELLED: { label: 'Annulée', tone: 'danger' },
+  CONFIRMED: { label: 'Confirmée', tone: 'success', icon: CheckCircle2 },
+  SHIPPED: { label: 'Expédiée', tone: 'info', icon: Truck },
+  DELIVERED: { label: 'Livrée', tone: 'success', icon: PackageCheck },
+  CANCELLED: { label: 'Annulée', tone: 'danger', icon: XCircle },
 };
 
 export function OrderStatusBadge({ status }: { status: OrderDTO['status'] }) {
   const meta = STATUS[status] ?? {
     label: status,
     tone: 'neutral',
+    icon: CircleHelp,
   };
+  const Icon = meta.icon;
   return (
     <Badge tone={meta.tone as BadgeTone}>
+      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       {meta.label}
     </Badge>
   );

@@ -1,12 +1,10 @@
-import { Inter, Noto_Sans_Arabic } from 'next/font/google';
+import '@/app/fonts.css';
 import '@/app/globals.css';
 import '@/app/commerce.css';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { Providers } from './providers';
 
-const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
-const arabic = Noto_Sans_Arabic({ subsets: ['arabic'], variable: '--font-arabic', display: 'swap' });
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -15,8 +13,8 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: 'SmartTijara | AI-Powered Commerce Operations',
-  description: 'Transform your WhatsApp into a powerful sales engine with SmartTijara\'s AI-driven inventory and customer management.',
+  title: 'SmartTijara — حوّل محادثاتك لمبيعات',
+  description: 'SmartTijara كتعاون التجار ينظمو المحادثات والطلبات ويتابعو البيع بوضوح.',
 };
 
 export default function RootLayout({
@@ -25,7 +23,11 @@ export default function RootLayout({
   children: ReactNode;
 }) {
   return (
-    <html lang="fr" className={`${inter.variable} ${arabic.variable} font-sans`} data-scroll-behavior="smooth">
+    <html lang="ar" dir="rtl" className="font-sans" data-scroll-behavior="smooth">
+      <head>
+        <link rel="preload" href="/fonts/e4af272ccee01ff0-s.p.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/b261c59b2d76913d-s.p.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+      </head>
       <body className="antialiased min-h-screen">
         <Providers>{children}</Providers>
       </body>

@@ -2,11 +2,11 @@ package com.smarttijara.auth;
 
 import com.smarttijara.security.AuthenticatedSeller;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,6 +24,35 @@ public class AuthController {
 
     private final AuthService authService;
     private final SellerService sellerService;
+
+    @GetMapping("/session")
+    public ResponseEntity<AuthDTOs.AuthResponse> getSession(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            HttpServletRequest request
+    ) {
+        Object token = request.getAttribute(com.smarttijara.security.JwtAuthFilter.AUTHENTICATED_TOKEN_ATTRIBUTE);
+        if (!(token instanceof String currentToken) || currentToken.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");
+        }
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(authService.getSession(requireSellerId(authenticatedSeller), currentToken));
+    }
+
+    @PostMapping("/profile/phone")
+    public AuthDTOs.ProfileResponse completePhone(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @Valid @RequestBody AuthDTOs.CompletePhoneRequest request
+    ) {
+        return authService.completePersonalPhone(requireSellerId(authenticatedSeller), request.personalPhone());
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(HttpServletRequest request) {
+        com.smarttijara.security.TemporaryOAuth2AuthorizationRequestRepository.clear(request);
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        return ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header(HttpHeaders.SET_COOKIE, AuthCookies.clear(request).toString()).build();
+    }
 
     @GetMapping("/profile")
     public AuthDTOs.ProfileResponse getProfile(
@@ -65,32 +94,22 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<AuthDTOs.RegisterResponse> register(@Valid @RequestBody AuthDTOs.RegisterRequest request) {
+    public ResponseEntity<AuthDTOs.RegisterResponse> register(@Valid @RequestBody AuthDTOs.RegisterRequest request,
+            HttpServletRequest servletRequest) {
         AuthDTOs.RegisterResponse response = authService.register(request);
-        ResponseCookie cookie = ResponseCookie.from("jwt", response.token())
-                .httpOnly(true)
-                .path("/")
-                .maxAge(12 * 60 * 60)
-                .sameSite("Lax")
-                .build();
         
         return ResponseEntity.status(HttpStatus.CREATED)
-                .header(HttpHeaders.SET_COOKIE, cookie.toString())
+                .header(HttpHeaders.SET_COOKIE, AuthCookies.issue(response.token(), servletRequest).toString())
                 .body(response);
     }
 
     @PostMapping("/login")
-    public ResponseEntity<AuthDTOs.AuthResponse> login(@Valid @RequestBody AuthDTOs.LoginRequest request) {
+    public ResponseEntity<AuthDTOs.AuthResponse> login(@Valid @RequestBody AuthDTOs.LoginRequest request,
+            HttpServletRequest servletRequest) {
         AuthDTOs.AuthResponse response = authService.login(request);
-        ResponseCookie cookie = ResponseCookie.from("jwt", response.token())
-                .httpOnly(true)
-                .path("/")
-                .maxAge(12 * 60 * 60)
-                .sameSite("Lax")
-                .build();
 
         return ResponseEntity.ok()
-                .header(HttpHeaders.SET_COOKIE, cookie.toString())
+                .header(HttpHeaders.SET_COOKIE, AuthCookies.issue(response.token(), servletRequest).toString())
                 .body(response);
     }
 

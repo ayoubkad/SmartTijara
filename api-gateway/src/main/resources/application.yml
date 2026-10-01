@@ -48,6 +48,12 @@ spring:
 server:
   shutdown: graceful
   forward-headers-strategy: framework
+  servlet:
+    session:
+      timeout: 5m
+      cookie:
+        http-only: true
+        same-site: lax
   tomcat:
     max-connections: 10000
     threads:
@@ -104,6 +110,11 @@ resilience4j:
 # 🚨 SECURITY WARNING: /actuator/prometheus is public for local Prometheus scraping.
 # IN PRODUCTION, this endpoint MUST be locked down via Firewall, VPC, or Basic Auth.
 smarttijara:
+  oauth:
+    google:
+      client-id: ${GOOGLE_CLIENT_ID:}
+      client-secret: ${GOOGLE_CLIENT_SECRET:}
+      frontend-url: ${SMARTTIJARA_FRONTEND_URL:http://localhost:3000}
   security:
     public-routes:
       - GET:/health
@@ -123,6 +134,8 @@ smarttijara:
       - GET:/api/internal/orders/active
       - POST:/api/auth/register
       - POST:/api/auth/login
+      - GET:/oauth2/authorization/google
+      - GET:/login/oauth2/code/google
     tenant-header-name: X-Tenant-ID
     seller-header-name: X-Seller-ID
     request-id-header-name: X-Request-ID

@@ -21,6 +21,12 @@ public interface SellerRepository extends JpaRepository<Seller, UUID> {
 
     Optional<Seller> findByEmail(String email);
 
+    Optional<Seller> findByGoogleSubject(String googleSubject);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM Seller s WHERE s.id = :sellerId")
+    Optional<Seller> findByIdForUpdate(@Param("sellerId") UUID sellerId);
+
     /**
      * Atomically locks the row for the given email within the current transaction.
      * Prevents race conditions on concurrent registration/resume attempts (double-click, squatting).

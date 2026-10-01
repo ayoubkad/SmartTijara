@@ -16,6 +16,13 @@ test('failed catalog offers a real retry instead of claiming the catalog is empt
     '@/lib/api': {},
     '@/hooks/useDialogFocus': loadTypescript('hooks/useDialogFocus.ts'),
     '@/components/ui/commerce': loadTypescript('components/ui/commerce.tsx'),
+    '@/components/ui/dashboard-glyph': loadTypescript('components/ui/dashboard-glyph.tsx'),
+    './components/ProductMobileCards': loadTypescript('app/dashboard/products/components/ProductMobileCards.tsx', {
+      '@/components/ui/action-menu': loadTypescript('components/ui/action-menu.tsx'),
+      '@/components/ui/commerce': loadTypescript('components/ui/commerce.tsx'),
+      '@/components/ui/dashboard-glyph': loadTypescript('components/ui/dashboard-glyph.tsx'),
+      'next/image': () => null,
+    }),
     '@tanstack/react-query': { useQuery: () => query, useQueryClient: () => client },
     '@/components/EmptyState': { EmptyState: ({ title }) => React.createElement('p', null, title) },
     'next/image': () => null,

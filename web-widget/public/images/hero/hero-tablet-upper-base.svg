@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="150" viewBox="0 0 800 150" preserveAspectRatio="none" fill="none">
+<g stroke="#6EE7B7" stroke-opacity=".14" stroke-width="1" stroke-linecap="round">
+<path vector-effect="non-scaling-stroke" d="M400 150 Q241.6 93 -320 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q281.2 93 -140 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q320.8 93 40 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q360.4 93 220 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q400 93 400 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q439.6 93 580 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q479.2 93 760 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q518.8 93 940 0"/>
+<path vector-effect="non-scaling-stroke" d="M400 150 Q558.4 93 1120 0"/>
+<path vector-effect="non-scaling-stroke" d="M0 132.38 Q400 134.671 800 132.38"/>
+<path vector-effect="non-scaling-stroke" d="M0 90.734 Q400 98.439 800 90.734"/>
+<path vector-effect="non-scaling-stroke" d="M0 29.506 Q400 45.17 800 29.506"/>
+</g>
+</svg>

@@ -25,7 +25,10 @@ import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 @Entity
 @Table(
         name = "sellers",
-        uniqueConstraints = @UniqueConstraint(name = "uk_sellers_email", columnNames = "email")
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_sellers_email", columnNames = "email"),
+                @UniqueConstraint(name = "uk_sellers_google_subject", columnNames = "google_subject")
+        }
 )
 @EntityListeners(AuditingEntityListener.class)
 public class Seller implements Persistable<UUID> {
@@ -40,8 +43,12 @@ public class Seller implements Persistable<UUID> {
     @Column(nullable = false)
     private String email;
 
-    @Column(nullable = false)
+    @Column
     private String password;
+
+    /** Stable OIDC subject for the GOOGLE provider; email is not its identity key. */
+    @Column(name = "google_subject", length = 255)
+    private String googleSubject;
 
     @Column(name = "personal_phone")
     private String personalPhone;
@@ -111,6 +118,14 @@ public class Seller implements Persistable<UUID> {
 
     public String getPassword() { return password; }
     public void setPassword(String password) { this.password = password; }
+
+    public String getGoogleSubject() { return googleSubject; }
+    public void setGoogleSubject(String googleSubject) { this.googleSubject = googleSubject; }
+
+    public boolean isPhoneCompletionRequired() {
+        return googleSubject != null
+                && !PhoneNumberUtils.isValid(PhoneNumberUtils.normalize(personalPhone));
+    }
 
     public String getPersonalPhone() { return personalPhone; }
     public void setPersonalPhone(String personalPhone) { this.personalPhone = personalPhone; }

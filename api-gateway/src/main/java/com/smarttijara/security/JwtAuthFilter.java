@@ -1,6 +1,7 @@
 package com.smarttijara.security;
 
 import com.smarttijara.config.GatewaySecurityProperties;
+import com.smarttijara.auth.AuthCookies;
 import com.smarttijara.exception.ApiErrorCode;
 import jakarta.servlet.DispatcherType;
 import io.micrometer.core.instrument.Counter;
@@ -27,6 +28,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
+
+    public static final String AUTHENTICATED_TOKEN_ATTRIBUTE = JwtAuthFilter.class.getName() + ".token";
 
     private static final String BEARER_PREFIX = "Bearer ";
     private static final String SSE_TOKEN_PARAMETER = "access_token";
@@ -82,6 +85,16 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
 
         String authorizationHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+        // Password and Google logins issue the same HttpOnly SmartTijara JWT cookie.
+        // An explicit bearer header keeps priority and must pass normal validation.
+        if (!StringUtils.hasText(authorizationHeader) && request.getCookies() != null) {
+            for (jakarta.servlet.http.Cookie cookie : request.getCookies()) {
+                if (AuthCookies.JWT_COOKIE.equals(cookie.getName()) && StringUtils.hasText(cookie.getValue())) {
+                    authorizationHeader = BEARER_PREFIX + cookie.getValue();
+                    break;
+                }
+            }
+        }
         if (!StringUtils.hasText(authorizationHeader) && CONVERSATION_STREAM_PATH.equals(request.getRequestURI())) {
             String tokenParameter = request.getParameter(SSE_TOKEN_PARAMETER);
             if (StringUtils.hasText(tokenParameter)) {
@@ -126,6 +139,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 return;
             }
 
+            // Request-scoped only: bootstrap returns this validated token without renewing its expiry.
+            request.setAttribute(AUTHENTICATED_TOKEN_ATTRIBUTE, token);
             UsernamePasswordAuthenticationToken authentication =
                     UsernamePasswordAuthenticationToken.authenticated(
                             seller,

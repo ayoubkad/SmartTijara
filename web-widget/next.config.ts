@@ -42,12 +42,9 @@ const nextConfig: NextConfig = {
         { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
       ],
     },
-    {
-      source: '/_next/static/(.*)',
-      headers: [
-        { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
-      ],
-    },
+    // Next owns chunk caching: no-store in development, immutable only for
+    // content-hashed production assets. Caching dev page.js breaks hydration
+    // after client modules are added because its URL stays the same.
   ],
 };
 

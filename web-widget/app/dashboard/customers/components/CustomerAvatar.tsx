@@ -31,7 +31,7 @@ export function CustomerAvatar({ name, phone, size = 'md' }: CustomerAvatarProps
 
   return (
     <div
-      className={`flex items-center justify-center rounded-full font-semibold bg-primary/10 text-primary border border-primary/15 flex-shrink-0 ${sizeClasses[size]}`}
+      className={`flex items-center justify-center rounded-full font-semibold bg-muted text-foreground border border-border flex-shrink-0 ${sizeClasses[size]}`}
     >
       {initials}
     </div>

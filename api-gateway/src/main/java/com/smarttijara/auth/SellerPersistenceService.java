@@ -48,6 +48,7 @@ public class SellerPersistenceService {
         if (sellerRepository.existsByEmail(normalizedEmail)) {
             var existingSeller = sellerRepository.findByEmailForUpdate(normalizedEmail).orElse(null);
             if (existingSeller != null
+                    && existingSeller.getGoogleSubject() == null
                     && isOnboardingIncomplete(existingSeller)
                     && isAbandoned(existingSeller)) {
                 log.info("Cleaning up abandoned PENDING_ONBOARDING seller={} (created {})",
@@ -61,19 +62,35 @@ public class SellerPersistenceService {
             }
         }
 
+        Seller seller = newOnboardingSeller(id, name, normalizedEmail, whatsappInstanceName);
+        seller.setPassword(passwordEncoder.encode(rawPassword));
+        seller.setPersonalPhone(PhoneNormalizer.normalizeMoroccan(personalPhone));
+        return saveRegisteredSeller(seller);
+    }
+
+    /** Uses the same seller/onboarding initialization without inventing a password or phone. */
+    @Transactional(rollbackFor = Exception.class)
+    public Seller createGoogleSeller(UUID id, String name, String email, String googleSubject,
+            String whatsappInstanceName) {
+        Seller seller = newOnboardingSeller(id, name, email, whatsappInstanceName);
+        seller.setGoogleSubject(googleSubject);
+        return saveRegisteredSeller(seller);
+    }
+
+    private Seller newOnboardingSeller(UUID id, String name, String email, String whatsappInstanceName) {
         Seller seller = new Seller();
         seller.setId(id);
         seller.setName(name);
-        seller.setEmail(normalizedEmail);
-        seller.setPassword(passwordEncoder.encode(rawPassword));
-        seller.setPersonalPhone(PhoneNormalizer.normalizeMoroccan(personalPhone));
+        seller.setEmail(email.trim().toLowerCase(java.util.Locale.ROOT));
         seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING);
         seller.setWhatsAppInstanceName(whatsappInstanceName);
         seller.setWhatsAppSetupAt(null);
+        return seller;
+    }
+
+    private Seller saveRegisteredSeller(Seller seller) {
         Seller savedSeller = sellerRepository.saveAndFlush(seller);
-
-        eventPublisher.publishEvent(new SellerRegisteredEvent(id, whatsappInstanceName));
-
+        eventPublisher.publishEvent(new SellerRegisteredEvent(seller.getId(), seller.getWhatsAppInstanceName()));
         return savedSeller;
     }
 
@@ -152,15 +169,9 @@ public class SellerPersistenceService {
 
     @Transactional
     public Seller createSeller(UUID id, String name, String email, String rawPassword, String personalPhone, String whatsappInstanceName) {
-        Seller seller = new Seller();
-        seller.setId(id);
-        seller.setName(name);
-        seller.setEmail(email);
+        Seller seller = newOnboardingSeller(id, name, email, whatsappInstanceName);
         seller.setPassword(passwordEncoder.encode(rawPassword));
         seller.setPersonalPhone(PhoneNormalizer.normalizeMoroccan(personalPhone));
-        seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING);
-        seller.setWhatsAppInstanceName(whatsappInstanceName);
-        seller.setWhatsAppSetupAt(null);
         return sellerRepository.saveAndFlush(seller);
     }
 

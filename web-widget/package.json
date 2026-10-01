@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "assets:hero": "node scripts/generate-hero-svg.mjs",
+    "assets:hero:check": "node scripts/generate-hero-svg.mjs --check"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.100.14",

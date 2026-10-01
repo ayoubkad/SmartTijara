@@ -10,6 +10,8 @@ import {
   PROFILE_REFRESH_EVENT,
 } from '@/lib/sellerProfile';
 import { useWhatsAppReconnectionPoller } from '@/hooks/useWhatsAppReconnectionPoller';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { toastError } from '@/lib/appToast';
 import {
   LayoutDashboard,
   Package,
@@ -62,6 +64,48 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [whatsappStatus, setWhatsappStatus] = useState<WhatsAppProvisioningStatus | null>(null);
   const [mounted, setMounted] = useState(false);
   const [onboardingChecked, setOnboardingChecked] = useState(false);
+  const mobileNavigationRef = useRef<HTMLElement | null>(null);
+  const mobileNavigationOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const previousMobileMenuOpenRef = useRef(false);
+
+  useDialogFocus('mobile-navigation-title', isMobileMenuOpen);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const opener = mobileNavigationOpenerRef.current;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setIsMobileMenuOpen(false);
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('keydown', closeOnEscape);
+      if (opener?.isConnected && opener.getClientRects().length > 0) opener.focus();
+    };
+  }, [isMobileMenuOpen]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const closeOnDesktop = () => {
+      if (desktop.matches) setIsMobileMenuOpen(false);
+    };
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
+  }, []);
+
+  useEffect(() => {
+    if (previousMobileMenuOpenRef.current === isMobileMenuOpen) return;
+    previousMobileMenuOpenRef.current = isMobileMenuOpen;
+    const drawer = mobileNavigationRef.current;
+    if (!drawer || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    drawer.style.willChange = 'transform';
+    const timeout = window.setTimeout(() => { drawer.style.willChange = ''; }, 320);
+    return () => {
+      window.clearTimeout(timeout);
+      drawer.style.willChange = '';
+    };
+  }, [isMobileMenuOpen]);
 
   // ── Flight guard: prevents concurrent / re-entrant profile fetches ──────
   // When true, any call to validateLiveProfile() returns immediately.
@@ -90,6 +134,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       if (!profile) {
         router.replace('/auth/login');
+        return;
+      }
+
+      if (profile.phoneCompletionRequired) {
+        router.replace('/auth/phone');
         return;
       }
 
@@ -204,15 +253,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const handleLogout = useCallback(() => {
     import('@/lib/api')
-      .then(({ authStorage }) => {
+      .then(async ({ default: api, authStorage }) => {
+        await api.post('/api/auth/logout');
         authStorage.clearSession();
         router.replace('/auth/login');
       })
       .catch(() => {
-        localStorage.removeItem('token');
-        localStorage.removeItem('sellerId');
-        localStorage.removeItem('seller_name');
-        router.replace('/auth/login');
+        toastError('Impossible de vous déconnecter. Veuillez réessayer.');
       });
   }, [router]);
 
@@ -226,18 +273,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   if (!onboardingChecked) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
+      <div lang="fr" dir="ltr" className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
         <p className="text-sm font-medium">Chargement de votre espace…</p>
       </div>
     );
   }
 
   return (
-    <div className="commerce-app flex min-h-screen overflow-hidden bg-background text-foreground">
+    <div lang="fr" dir="ltr" className="commerce-app flex min-h-screen overflow-hidden bg-background text-foreground">
       <a href="#dashboard-main" className="skip-link">Aller au contenu principal</a>
       {/* Sidebar - Desktop */}
       <aside
-        className={`relative z-40 hidden flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-300 ease-in-out lg:flex ${
+        className={`relative z-40 hidden flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,background-color,border-color] duration-200 ease-in-out lg:flex ${
           isCollapsed ? 'w-20' : 'w-56'
         }`}
       >
@@ -274,7 +321,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           <button
             onClick={handleLogout}
             aria-label="Déconnexion"
-            className={`sidebar-item w-full hover:bg-destructive/15 hover:text-red-100 ${isCollapsed ? 'justify-center' : ''}`}
+            className={`sidebar-item min-h-11 w-full hover:bg-destructive/15 hover:text-red-100 ${isCollapsed ? 'justify-center' : ''}`}
           >
             <LogOut className="h-5 w-5 shrink-0" />
             {!isCollapsed && <span>Déconnexion</span>}
@@ -301,46 +348,57 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
         <button
           onClick={toggleSidebar}
-          className="ui-glass-control absolute -right-3 top-1/2 z-50 flex h-6 w-6 items-center justify-center rounded-full border text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          className="absolute -right-[22px] top-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full text-sidebar-foreground group"
           aria-label={isCollapsed ? 'Développer la navigation' : 'Réduire la navigation'}
           aria-pressed={isCollapsed}
         >
-          {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronLeft className="h-3 w-3" />}
+          <span className="ui-glass-control flex h-6 w-6 items-center justify-center rounded-full border transition-colors group-hover:bg-sidebar-accent group-hover:text-sidebar-accent-foreground">
+            {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronLeft className="h-3 w-3" />}
+          </span>
         </button>
       </aside>
 
-      {isMobileMenuOpen && (
-        <button
-          type="button"
-          className="fixed inset-0 z-[60] bg-slate-950/40 backdrop-blur-sm lg:hidden"
-          onClick={() => setIsMobileMenuOpen(false)}
-          aria-label="Fermer la navigation"
-        />
-      )}
+      <button
+        type="button"
+        className="commerce-nav-backdrop fixed inset-0 z-[60] bg-slate-950/40 lg:hidden"
+        data-open={isMobileMenuOpen}
+        onClick={() => setIsMobileMenuOpen(false)}
+        aria-label="Fermer la navigation"
+        aria-hidden={!isMobileMenuOpen}
+        tabIndex={-1}
+        ref={(node) => { if (node) node.inert = !isMobileMenuOpen; }}
+      />
 
       <aside
-        hidden={!isMobileMenuOpen}
-        className={`fixed inset-y-0 left-0 z-[70] w-72 transform border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl transition-transform duration-300 lg:hidden ${
-          isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        id="mobile-navigation"
+        role="dialog"
+        aria-modal={isMobileMenuOpen ? true : undefined}
+        aria-labelledby="mobile-navigation-title"
+        aria-hidden={!isMobileMenuOpen}
+        data-open={isMobileMenuOpen}
+        ref={(node) => {
+          mobileNavigationRef.current = node;
+          if (node) node.inert = !isMobileMenuOpen;
+        }}
+        className="commerce-nav-drawer fixed inset-y-0 left-0 z-[70] flex w-72 max-w-[calc(100vw-1rem)] flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl lg:hidden"
       >
-        <div className="p-6 flex items-center justify-between">
+        <div className="p-6 flex shrink-0 items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-sidebar-primary">
               <Store className="h-6 w-6 text-white" />
             </div>
-            <span className="text-xl font-bold text-sidebar-foreground">SmartTijara</span>
+            <span id="mobile-navigation-title" className="text-xl font-bold text-sidebar-foreground">SmartTijara</span>
           </div>
           <button
             type="button"
             onClick={() => setIsMobileMenuOpen(false)}
-            className="text-sidebar-foreground/70 hover:text-sidebar-foreground"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-sidebar-foreground/70 hover:text-sidebar-foreground"
             aria-label="Fermer la navigation"
           >
             <X className="h-6 w-6" />
           </button>
         </div>
-        <nav className="px-3 py-4 space-y-1" aria-label="Navigation principale mobile">
+        <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Navigation principale mobile">
           {navItems.map((item) => {
             const itemSegment = item.href === '/dashboard'
               ? null
@@ -360,11 +418,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             );
           })}
         </nav>
-        <div className="absolute bottom-0 w-full border-t border-sidebar-border p-4">
+        <div className="w-full shrink-0 border-t border-sidebar-border p-4">
           <button
             onClick={handleLogout}
             aria-label="Déconnexion"
-            className="sidebar-item mb-4 w-full hover:bg-destructive/15 hover:text-red-100"
+            className="sidebar-item mb-4 min-h-11 w-full hover:bg-destructive/15 hover:text-red-100"
           >
             <LogOut className="h-5 w-5 shrink-0" />
             <span>Déconnexion</span>
@@ -387,13 +445,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      <div
+        className="flex-1 flex flex-col min-w-0 overflow-hidden"
+        ref={(node) => { if (node) node.inert = isMobileMenuOpen; }}
+      >
         <header className="z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-card px-4 lg:px-6">
           <div className="flex items-center gap-4">
             <button
+              ref={mobileNavigationOpenerRef}
               onClick={() => setIsMobileMenuOpen(true)}
-              className="text-muted-foreground hover:text-foreground lg:hidden"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground lg:hidden"
               aria-label="Ouvrir la navigation"
+              aria-controls="mobile-navigation"
               aria-expanded={isMobileMenuOpen}
             >
               <Menu className="h-6 w-6" />

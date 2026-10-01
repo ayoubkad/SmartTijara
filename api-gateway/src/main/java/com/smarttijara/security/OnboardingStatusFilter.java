@@ -54,6 +54,19 @@ public class OnboardingStatusFilter extends OncePerRequestFilter {
 
         String path = request.getRequestURI();
 
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedSeller authenticatedSeller) {
+            Optional<Seller> seller = sellerRepository.findById(authenticatedSeller.sellerId());
+            if (seller.isEmpty() && !("POST".equals(request.getMethod()) && "/api/auth/logout".equals(path))) {
+                writeGate(response, HttpStatus.UNAUTHORIZED, new OnboardingGateResponse("AUTH_REQUIRED", "/auth/login"));
+                return;
+            }
+            if (seller.isPresent() && seller.get().isPhoneCompletionRequired() && !isPhoneCompletionPath(request)) {
+                writeGate(response, OnboardingGateResponse.phoneRequired());
+                return;
+            }
+        }
+
         if (isExcluded(path)) {
             filterChain.doFilter(request, response);
             return;
@@ -67,7 +80,6 @@ public class OnboardingStatusFilter extends OncePerRequestFilter {
             return;
         }
 
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedSeller authenticatedSeller) {
             UUID sellerId = authenticatedSeller.sellerId();
 
@@ -125,14 +137,31 @@ public class OnboardingStatusFilter extends OncePerRequestFilter {
     }
 
     private void writeOnboardingRequired(HttpServletResponse response) throws IOException {
+        writeGate(response, OnboardingGateResponse.required());
+    }
+
+    private void writeGate(HttpServletResponse response, OnboardingGateResponse gate) throws IOException {
+        writeGate(response, HttpStatus.FORBIDDEN, gate);
+    }
+
+    private void writeGate(HttpServletResponse response, HttpStatus status, OnboardingGateResponse gate) throws IOException {
         if (response.isCommitted()) {
             return;
         }
-        response.setStatus(HttpStatus.FORBIDDEN.value());
+        response.setStatus(status.value());
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setHeader("Cache-Control", "no-store");
-        objectMapper.writeValue(response.getWriter(), OnboardingGateResponse.required());
+        objectMapper.writeValue(response.getWriter(), gate);
+    }
+
+    private boolean isPhoneCompletionPath(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        return ("GET".equals(request.getMethod())
+                && ("/api/auth/profile".equals(path) || "/api/auth/session".equals(path)))
+                || ("POST".equals(request.getMethod())
+                && ("/api/auth/profile/phone".equals(path) || "/api/auth/logout".equals(path)))
+                || "/error".equals(path);
     }
 
     private boolean isExcluded(String path) {

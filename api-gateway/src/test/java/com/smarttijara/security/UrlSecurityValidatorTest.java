@@ -1,16 +1,52 @@
 package com.smarttijara.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mockStatic;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 class UrlSecurityValidatorTest {
 
     @Test
-    void acceptsValidPublicHttpsUrls() {
-        assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://images.unsplash.com/photo-12345.jpg")).isTrue();
-        assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://cdn.shopify.com/s/files/1/0001/products/image.png?v=123")).isTrue();
-        assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://res.cloudinary.com/demo/image/upload/sample.jpg")).isTrue();
+    void acceptsValidPublicHttpsUrls() throws Exception {
+        InetAddress publicAddress = InetAddress.getByAddress(new byte[]{8, 8, 8, 8});
+        try (MockedStatic<InetAddress> dns = mockStatic(InetAddress.class)) {
+            dns.when(() -> InetAddress.getAllByName("images.unsplash.com"))
+                    .thenReturn(new InetAddress[]{publicAddress});
+            dns.when(() -> InetAddress.getAllByName("cdn.shopify.com"))
+                    .thenReturn(new InetAddress[]{publicAddress});
+            dns.when(() -> InetAddress.getAllByName("res.cloudinary.com"))
+                    .thenReturn(new InetAddress[]{publicAddress});
+
+            assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://images.unsplash.com/photo-12345.jpg")).isTrue();
+            assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://cdn.shopify.com/s/files/1/0001/products/image.png?v=123")).isTrue();
+            assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://res.cloudinary.com/demo/image/upload/sample.jpg")).isTrue();
+        }
+    }
+
+    @Test
+    void rejectsHostnameWhenDnsResolutionFails() {
+        try (MockedStatic<InetAddress> dns = mockStatic(InetAddress.class)) {
+            dns.when(() -> InetAddress.getAllByName("unresolved.example.com"))
+                    .thenThrow(new UnknownHostException("simulated DNS failure"));
+
+            assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://unresolved.example.com/image.png")).isFalse();
+        }
+    }
+
+    @Test
+    void rejectsHostnameIfAnyResolvedAddressIsPrivate() throws Exception {
+        InetAddress publicAddress = InetAddress.getByAddress(new byte[]{8, 8, 8, 8});
+        InetAddress privateAddress = InetAddress.getByAddress(new byte[]{10, 0, 0, 1});
+        try (MockedStatic<InetAddress> dns = mockStatic(InetAddress.class)) {
+            dns.when(() -> InetAddress.getAllByName("mixed-addresses.example.com"))
+                    .thenReturn(new InetAddress[]{publicAddress, privateAddress});
+
+            assertThat(UrlSecurityValidator.isSafePublicHttpsUrl("https://mixed-addresses.example.com/image.png")).isFalse();
+        }
     }
 
     @Test

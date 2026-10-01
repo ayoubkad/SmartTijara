@@ -100,7 +100,7 @@ export default function SettingsPage() {
   if (isLoading) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center">
-        <Loader2 className="h-10 w-10 animate-spin text-brand-600" />
+        <Loader2 className="h-10 w-10 animate-spin text-primary" />
         <p className="mt-4 text-muted-foreground font-medium">Chargement des paramètres…</p>
       </div>
     );
@@ -150,7 +150,7 @@ export default function SettingsPage() {
                     Nom complet
                   </label>
                   <div className="relative group">
-                    <User className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-brand-600" />
+                    <User className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
                     <Input
                       id="name"
                       name="name"
@@ -158,7 +158,7 @@ export default function SettingsPage() {
                       required
                       value={formData.name}
                       onChange={handleInputChange}
-                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-brand-100 focus:border-brand-500 transition-all"
+                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
                       placeholder="Votre nom complet"
                     />
                   </div>
@@ -186,14 +186,14 @@ export default function SettingsPage() {
                     Téléphone WhatsApp
                   </label>
                   <div className="relative group">
-                    <Phone className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-brand-600" />
+                    <Phone className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
                     <Input
                       id="personalPhone"
                       name="personalPhone"
                       type="tel"
                       value={formData.personalPhone}
                       onChange={handleInputChange}
-                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-brand-100 focus:border-brand-500 transition-all"
+                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
                       placeholder="+212600000000"
                     />
                   </div>
@@ -207,7 +207,7 @@ export default function SettingsPage() {
                 {(formData.personalPhone || '').replace(/\D/g, '') !== (profile?.personalPhone || '').replace(/\D/g, '') && (
                   <div className="space-y-2 sm:col-span-2 pt-2 animate-fade-in-up">
                     <div className="rounded-xl bg-warning/10 border border-warning/20 p-3 text-xs font-semibold text-warning flex items-center gap-2 mb-2">
-                      <Shield className="h-4 w-4 shrink-0 text-amber-600" />
+                      <Shield className="h-4 w-4 shrink-0 text-warning" />
                       Confirmation requise car tu modifies ton numéro WhatsApp.
                     </div>
                     <div className="flex items-center justify-between">
@@ -223,7 +223,7 @@ export default function SettingsPage() {
                       required
                       value={formData.currentPassword}
                       onChange={handleInputChange}
-                      className="input-premium w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-amber-100 focus:border-amber-500 transition-all"
+                      className="input-premium w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-amber-100 focus:border-amber-500 transition-[background-color,border-color,color,box-shadow,opacity]"
                       placeholder="Entrez votre mot de passe actuel pour confirmer"
                     />
                   </div>
@@ -254,7 +254,7 @@ export default function SettingsPage() {
           {/* Subscription Info Card */}
           <section id="subscription-plan" className="scroll-mt-6 rounded-xl border border-border bg-white p-5 shadow-premium sm:p-6">
             <div className="flex items-start gap-4">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-muted text-primary">
                 <Shield className="h-6 w-6" />
               </div>
               <div className="min-w-0 flex-1">
@@ -265,7 +265,7 @@ export default function SettingsPage() {
                   </Badge>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Votre formule actuelle : <span className="font-bold text-brand-600">{profile?.plan || 'FREE'}</span>.
+                  Votre formule actuelle : <span className="font-bold text-primary">{profile?.plan || 'FREE'}</span>.
                 </p>
 
                 <p className="mt-4 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">

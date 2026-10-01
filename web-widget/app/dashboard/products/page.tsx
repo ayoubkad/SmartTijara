@@ -1,6 +1,9 @@
 'use client';
 
 import { PageHeader, Button, Table, Badge, GlassSurface, Select } from '@/components/ui/commerce';
+import { DashboardGlyph } from '@/components/ui/dashboard-glyph';
+import { ProductMobileCards } from './components/ProductMobileCards';
+import type { Product } from './types';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { AxiosError } from 'axios';
@@ -19,24 +22,11 @@ import {
   Download,
   Filter,
   ArrowUpDown,
-  CheckCircle2,
-  AlertTriangle,
-  Layers,
   TrendingUp,
   Banknote
 } from 'lucide-react';
 import Image from 'next/image';
 import { EmptyState } from '@/components/EmptyState';
-
-interface Product {
-  id: string;
-  name: string;
-  price: number;
-  stockQuantity: number;
-  coverImageUrl?: string;
-  description?: string;
-  category?: string;
-}
 
 interface PageResponse<T> {
   content: T[];
@@ -285,7 +275,7 @@ export default function ProductsPage() {
       description: product.description || '',
       price: product.price.toString(),
       category: product.category || 'General',
-      stockQuantity: product.stockQuantity.toString(),
+      stockQuantity: product.stockQuantity == null ? '' : product.stockQuantity.toString(),
     });
     setSelectedImage(null);
     setImagePreview(product.coverImageUrl || null);
@@ -322,7 +312,7 @@ export default function ProductsPage() {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh]">
         <div className="rounded-lg border border-border bg-white p-4 shadow-sm">
-          <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary" />
         </div>
         <p className="mt-4 text-sm font-medium text-muted-foreground">Chargement du catalogue…</p>
       </div>
@@ -330,11 +320,11 @@ export default function ProductsPage() {
   }
 
   return (
-    <div className="ui-page">
+    <div className="ui-page commerce-products-page">
       {/* Page-level Error Banner */}
       {pageError && (
         <div className="animate-fade-in-up flex items-center gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
-          <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
+          <AlertCircle className="h-5 w-5 shrink-0 text-destructive" />
           <p className="flex-1 text-sm font-medium text-destructive">{pageError}</p>
           {productsQuery.isError ? (
             <button
@@ -345,7 +335,7 @@ export default function ProductsPage() {
               {productsQuery.isFetching ? 'Chargement…' : 'Réessayer'}
             </button>
           ) : (
-            <button onClick={() => setError(null)} aria-label="Fermer l’erreur" className="text-red-500 transition-colors hover:text-destructive">
+            <button onClick={() => setError(null)} aria-label="Fermer l’erreur" className="text-destructive transition-colors hover:text-destructive">
               <X className="h-4 w-4" />
             </button>
           )}
@@ -386,23 +376,23 @@ export default function ProductsPage() {
               <p className="text-sm font-medium text-muted-foreground">Produits</p>
               <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{stats.total}</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
-              <Layers className="h-5 w-5" />
-            </div>
+            <span className="commerce-icon-tile" data-tone="info">
+              <DashboardGlyph name="catalog" />
+            </span>
           </div>
           <p className="mt-4 flex items-center gap-1 text-xs text-muted-foreground">
-            <TrendingUp className="h-3 w-3 text-emerald-600" /> Produits du catalogue
+            <TrendingUp className="h-3 w-3 text-success" /> Produits du catalogue
           </p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
               <p className="text-sm font-medium text-muted-foreground">En stock</p>
-              <h3 className="mt-1 text-2xl font-semibold break-words text-success">{stats.inStock}</h3>
+              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{stats.inStock}</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-success/10 text-success">
-              <CheckCircle2 className="h-5 w-5" />
-            </div>
+            <span className="commerce-icon-tile" data-tone="success">
+              <DashboardGlyph name="stock" />
+            </span>
           </div>
           <p className="mt-4 text-xs text-muted-foreground">Sur cette page</p>
         </div>
@@ -410,11 +400,11 @@ export default function ProductsPage() {
           <div className="flex items-start justify-between">
             <div>
               <p className="text-sm font-medium text-muted-foreground">Rupture de stock</p>
-              <h3 className="mt-1 text-2xl font-semibold break-words text-red-600">{stats.outOfStock}</h3>
+              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{stats.outOfStock}</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-destructive/10 text-red-600">
-              <AlertTriangle className="h-5 w-5" />
-            </div>
+            <span className="commerce-icon-tile" data-tone="danger">
+              <DashboardGlyph name="alert" />
+            </span>
           </div>
           <p className="mt-4 text-xs text-muted-foreground">Sur cette page</p>
         </div>
@@ -424,17 +414,17 @@ export default function ProductsPage() {
               <p className="text-sm font-medium text-muted-foreground">Valeur du stock</p>
               <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{Number(stats.totalValue || 0).toLocaleString('fr-FR')} MAD</h3>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-success/10 text-success">
-              <Banknote className="h-5 w-5" />
-            </div>
+            <span className="commerce-icon-tile" data-tone="success">
+              <DashboardGlyph name="revenue" />
+            </span>
           </div>
           <p className="mt-4 text-xs text-muted-foreground">Valeur de cette page</p>
         </div>
       </div>
 
       {/* Main Content: Table */}
-      <div className="card-solid overflow-hidden rounded-lg">
-        <div className="flex flex-col items-center justify-between gap-4 border-b border-border p-4 sm:flex-row sm:p-5">
+      <div className="card-solid commerce-product-collection overflow-hidden rounded-lg">
+        <div className="commerce-product-toolbar flex flex-col items-center justify-between gap-4 border-b border-border p-4 sm:flex-row sm:p-5">
           <div className="relative w-full sm:w-96">
             <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
@@ -443,7 +433,7 @@ export default function ProductsPage() {
               placeholder="Rechercher un produit…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-input bg-white py-2.5 pl-12 pr-4 text-sm text-foreground shadow-sm transition-all placeholder:text-muted-foreground focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
+              className="w-full rounded-lg border border-input bg-white py-2.5 pl-12 pr-4 text-sm text-foreground shadow-sm transition-[background-color,border-color,color,box-shadow,opacity] placeholder:text-muted-foreground focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
             />
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
@@ -494,7 +484,9 @@ export default function ProductsPage() {
             className="my-8 border-0 shadow-none py-12"
           />
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          <ProductMobileCards products={filteredProducts} onEdit={openEditModal} onDelete={handleDelete} />
+          <div className="commerce-product-table overflow-x-auto">
             <Table className="min-w-[660px]">
               <thead>
                 <tr className="bg-muted text-xs font-bold uppercase text-muted-foreground">
@@ -524,13 +516,14 @@ export default function ProductsPage() {
                           )}
                         </div>
                         <div className="min-w-0 max-w-[260px]">
-                          <p className="truncate text-sm font-bold text-foreground transition-colors group-hover:text-brand-700">{product.name}</p>
+                          <p className="truncate text-sm font-bold text-foreground transition-colors group-hover:text-primary">{product.name}</p>
                           <p className="mt-1 text-xs font-medium text-muted-foreground">{product.category || 'General'}</p>
                         </div>
                       </div>
                     </td>
                     <td className="px-6 py-5">
                       <Badge tone={product.stockQuantity > 0 ? 'success' : 'danger'}>
+                        <DashboardGlyph name={product.stockQuantity > 0 ? 'stock-status' : 'alert'} className="h-4 w-4 shrink-0" />
                         {product.stockQuantity > 0 ? 'En stock' : 'Rupture'}
                       </Badge>
                     </td>
@@ -544,7 +537,7 @@ export default function ProductsPage() {
                       <div className="flex justify-end items-center gap-2">
                         <button
                           onClick={() => openEditModal(product)}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-all hover:bg-muted hover:text-foreground"
+                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,border-color,color,box-shadow,opacity] hover:bg-muted hover:text-foreground"
                           aria-label={`Modifier ${product.name}`}
                           title={`Modifier ${product.name}`}
                         >
@@ -552,7 +545,7 @@ export default function ProductsPage() {
                         </button>
                         <button
                           onClick={() => handleDelete(product.id)}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-all hover:bg-destructive/10 hover:text-red-600"
+                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,border-color,color,box-shadow,opacity] hover:bg-destructive/10 hover:text-destructive"
                           aria-label={`Supprimer ${product.name}`}
                           title={`Supprimer ${product.name}`}
                         >
@@ -565,6 +558,7 @@ export default function ProductsPage() {
               </tbody>
             </Table>
           </div>
+          </>
         )}
         {totalPages > 1 && (
           <div className="flex flex-col gap-3 border-t border-border px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
@@ -607,12 +601,12 @@ export default function ProductsPage() {
               {/* Modal Error Message */}
               {modalError && (
                 <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
-                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold text-destructive">Enregistrement impossible</p>
-                    <p className="mt-1 text-xs text-red-600">{modalError}</p>
+                    <p className="mt-1 text-xs text-destructive">{modalError}</p>
                   </div>
-                  <button onClick={() => setModalError(null)} className="shrink-0 text-red-500 transition-colors hover:text-destructive">
+                  <button onClick={() => setModalError(null)} className="shrink-0 text-destructive transition-colors hover:text-destructive">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
@@ -624,7 +618,7 @@ export default function ProductsPage() {
                   <span className="mb-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">Visuel</span>
                   <label htmlFor="product-image" className="group relative block flex-1 cursor-pointer">
                     <input id="product-image" type="file" className="hidden" accept="image/*" onChange={handleImageChange} />
-                    <div className="relative flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border-2 border-dashed border-input bg-muted p-3 text-center transition-all group-hover:border-primaire group-hover:bg-primaire/[0.04]">
+                    <div className="relative flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border-2 border-dashed border-input bg-muted p-3 text-center transition-[background-color,border-color,color,box-shadow,opacity] group-hover:border-primaire group-hover:bg-primaire/[0.04]">
                       {imagePreview ? (
                         <>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -758,12 +752,12 @@ export default function ProductsPage() {
               {/* Import Error Message */}
               {importError && (
                 <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
-                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold text-destructive">Importation impossible</p>
-                    <p className="mt-1 text-xs text-red-600">{importError}</p>
+                    <p className="mt-1 text-xs text-destructive">{importError}</p>
                   </div>
-                  <button onClick={() => setImportError(null)} className="shrink-0 text-red-500 transition-colors hover:text-destructive">
+                  <button onClick={() => setImportError(null)} className="shrink-0 text-destructive transition-colors hover:text-destructive">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
@@ -779,7 +773,7 @@ export default function ProductsPage() {
                 <p className="text-sm text-muted-foreground">Importez votre catalogue au format CSV pour mettre à jour votre inventaire.</p>
                 <button
                   onClick={downloadCsvTemplate}
-                  className="text-xs font-bold uppercase text-brand-700 underline underline-offset-4 transition-colors hover:text-brand-900"
+                  className="text-xs font-bold uppercase text-primary underline underline-offset-4 transition-colors hover:text-primary"
                 >
                   Télécharger le modèle CSV
                 </button>
@@ -787,8 +781,8 @@ export default function ProductsPage() {
 
               <label htmlFor="products-csv" className="block group">
                 <input id="products-csv" type="file" className="hidden" accept=".csv,text/csv" onChange={handleCsvChange} />
-                <div className="flex aspect-video cursor-pointer flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-input bg-muted transition-all group-hover:border-brand-400 group-hover:bg-brand-50/40">
-                   <UploadCloud className="h-10 w-10 text-muted-foreground transition-colors group-hover:text-brand-600" />
+                <div className="flex aspect-video cursor-pointer flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-input bg-muted transition-[background-color,border-color,color,box-shadow,opacity] group-hover:border-primary/30 group-hover:bg-muted/40">
+                   <UploadCloud className="h-10 w-10 text-muted-foreground transition-colors group-hover:text-primary" />
                    {selectedCsvFile ? (
                      <div className="text-center">
                        <p className="text-sm font-bold text-foreground">{selectedCsvFile.name}</p>

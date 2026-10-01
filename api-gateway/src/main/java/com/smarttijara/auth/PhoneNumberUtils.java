@@ -1,5 +1,6 @@
 package com.smarttijara.auth;
 
+import com.smarttijara.common.PhoneNormalizer;
 import org.springframework.util.StringUtils;
 
 /**
@@ -20,22 +21,13 @@ public final class PhoneNumberUtils {
             return null;
         }
 
-        // Remove all non-digits
-        String digits = raw.replaceAll("\\D", "");
-
-        // Handle Moroccan local format
-        if (digits.startsWith("0") && digits.length() == 10) {
-            return "212" + digits.substring(1);
-        }
-
-        // If it starts with 212 but is too short/long, keep as is for validation to fail later
-        // or just return if it looks like a valid international number.
-        return digits;
+        return PhoneNormalizer.normalizeMoroccan(raw);
     }
 
     public static boolean isValid(String normalized) {
         if (normalized == null) return false;
         // Simple heuristic: length between 10 and 15 digits
-        return normalized.length() >= 10 && normalized.length() <= 15;
+        return normalized.length() >= 10 && normalized.length() <= 15
+                && normalized.chars().allMatch(character -> character >= '0' && character <= '9');
     }
 }

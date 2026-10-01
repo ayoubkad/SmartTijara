@@ -74,8 +74,8 @@ export function OrdersChart({
             <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
               <defs>
                 <linearGradient id="orderAreaGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.25} />
-                  <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0.0} />
+                  <stop offset="5%" stopColor="hsl(var(--info))" stopOpacity={0.16} />
+                  <stop offset="95%" stopColor="hsl(var(--info))" stopOpacity={0.0} />
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
@@ -113,10 +113,10 @@ export function OrdersChart({
                 isAnimationActive={false}
                 type="monotone"
                 dataKey="orders"
-                stroke="hsl(var(--primary))"
+                stroke="hsl(var(--info))"
                 fill="url(#orderAreaGradient)"
-                strokeWidth={2}
-                activeDot={{ r: 4, stroke: 'hsl(var(--primary))', strokeWidth: 2, fill: 'hsl(var(--card))' }}
+                strokeWidth={2.5}
+                activeDot={{ r: 4, stroke: 'hsl(var(--info))', strokeWidth: 2, fill: 'hsl(var(--card))' }}
               />
             </AreaChart>
           </ResponsiveContainer>

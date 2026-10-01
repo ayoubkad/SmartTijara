@@ -9,7 +9,7 @@ import { CustomerSummaryChips } from './CustomerSummaryChips';
 import { OrdersTab } from './OrdersTab';
 import { CustomerInfoTab } from './CustomerInfoTab';
 import { OrderStatusBadge } from './CompactOrderCard';
-import { STATUS_META } from '../types';
+import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
 
 const EMPTY_ORDERS: OrderDTO[] = [];
 const TABS = [
@@ -52,7 +52,6 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
     [data],
   );
   const latestOrder = orders[0];
-  const meta = STATUS_META[conversation.status];
 
   return (
     <>
@@ -136,17 +135,10 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Suivi de la conversation
                   </h3>
-                  <span
-                    className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium ${meta.className}`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`}
-                    />
-                    {meta.label}
-                  </span>
+                  <ConversationStatusBadge status={conversation.status} />
                   {conversation.priorityScore > 0 && (
                     <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Zap className="h-3.5 w-3.5 text-amber-500" />
+                      <Zap className="h-3.5 w-3.5 text-warning" />
                       Score de priorité : {conversation.priorityScore}
                     </p>
                   )}

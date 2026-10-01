@@ -13,11 +13,15 @@ import com.smarttijara.security.SpaCsrfTokenRequestHandler;
 import com.smarttijara.security.TenantContextEnrichmentFilter;
 import com.smarttijara.security.OnboardingStatusFilter;
 import com.smarttijara.security.TenantCorsConfigurationSource;
+import com.smarttijara.security.TemporaryOAuth2AuthorizationRequestRepository;
+import com.smarttijara.auth.GoogleOAuthSuccessHandler;
+import com.smarttijara.auth.GoogleOAuthFailureHandler;
 import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -26,6 +30,10 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.authentication.logout.LogoutFilter;
+import org.springframework.security.web.context.NullSecurityContextRepository;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
 
@@ -46,6 +54,11 @@ public class SecurityConfig {
     private final EvolutionWebhookSecurityFilter evolutionWebhookSecurityFilter;
     private final InternalServiceAuthenticationFilter internalServiceAuthenticationFilter;
     private final OnboardingStatusFilter onboardingStatusFilter;
+    private final ObjectProvider<ClientRegistrationRepository> clientRegistrations;
+    private final OAuth2AuthorizedClientRepository identityOnlyAuthorizedClientRepository;
+    private final TemporaryOAuth2AuthorizationRequestRepository googleAuthorizationRequestRepository;
+    private final GoogleOAuthSuccessHandler googleOAuthSuccessHandler;
+    private final GoogleOAuthFailureHandler googleOAuthFailureHandler;
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -66,6 +79,7 @@ public class SecurityConfig {
                 .requestCache(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
                 .exceptionHandling(exceptionHandling -> exceptionHandling
                         .authenticationEntryPoint(gatewayAuthenticationEntryPoint)
                         .accessDeniedHandler(gatewayAccessDeniedHandler))
@@ -95,7 +109,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/internal/**", "/api/webhook/notify-seller").permitAll()
                         .requestMatchers(publicRouteMatcher.asArray()).permitAll()
                         .anyRequest().authenticated())
-                .addFilterBefore(requestLoggingFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(requestLoggingFilter, LogoutFilter.class)
                 .addFilterAfter(internalServiceAuthenticationFilter, RequestLoggingFilter.class)
                 .addFilterAfter(evolutionWebhookSecurityFilter, InternalServiceAuthenticationFilter.class)
                 .addFilterAfter(jwtAuthFilter, EvolutionWebhookSecurityFilter.class)
@@ -104,6 +118,16 @@ public class SecurityConfig {
                 .addFilterAfter(tenantContextEnrichmentFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(onboardingStatusFilter, TenantContextEnrichmentFilter.class);
 
+        ClientRegistrationRepository registrations = clientRegistrations.getIfAvailable();
+        if (registrations != null) {
+            http.oauth2Login(oauth -> oauth
+                    .clientRegistrationRepository(registrations)
+                    .authorizedClientRepository(identityOnlyAuthorizedClientRepository)
+                    .authorizationEndpoint(endpoint -> endpoint
+                            .authorizationRequestRepository(googleAuthorizationRequestRepository))
+                    .successHandler(googleOAuthSuccessHandler)
+                    .failureHandler(googleOAuthFailureHandler));
+        }
         return http.build();
     }
 }

@@ -2,6 +2,7 @@
 
 import { PageHeader, Table, Badge } from '@/components/ui/commerce';
 import React, { useMemo } from 'react';
+import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -34,53 +35,6 @@ interface Product {
 }
 
 // ─── Status Badge Formatter ──────────────────────────────────────────────────
-
-function renderStatusBadge(status: ConversationSummary['status']) {
-  switch (status) {
-    case 'RESOLVED':
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-succes/10 px-2.5 py-1 text-xs font-semibold text-succes border border-succes/20">
-          <span className="h-1.5 w-1.5 rounded-full bg-succes" />
-          Résolu
-        </span>
-      );
-    case 'HOT_LEAD':
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-or-fond px-2.5 py-1 text-xs font-semibold text-or-encre border border-or-border">
-          <span className="h-1.5 w-1.5 rounded-full bg-or" />
-          Lead chaud
-        </span>
-      );
-    case 'REQUIRES_ATTENTION':
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-danger-fond px-2.5 py-1 text-xs font-semibold text-danger border border-danger/30">
-          <span className="h-1.5 w-1.5 rounded-full bg-danger" />
-          Intervention requise
-        </span>
-      );
-    case 'AI_HANDLING':
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-ai/10 px-2.5 py-1 text-xs font-semibold text-ai border border-ai/20">
-          <span className="h-1.5 w-1.5 rounded-full bg-ai" />
-          En cours (IA)
-        </span>
-      );
-    case 'HUMAN_TAKEN':
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-encre border border-bordure">
-          <span className="h-1.5 w-1.5 rounded-full bg-muet" />
-          Pris en main
-        </span>
-      );
-    default:
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-fond px-2.5 py-1 text-xs font-semibold text-muet border border-bordure">
-          <span className="h-1.5 w-1.5 rounded-full bg-muet" />
-          En attente
-        </span>
-      );
-  }
-}
 
 const DEFAULT_METRICS = {
   requires_attention_count: 0,
@@ -155,7 +109,7 @@ export default function Overview() {
     <div className="ui-page text-encre">
       {/* ─── En-tête de Pilotage ─────────────────────────────────────────── */}
       <PageHeader title="Pilotage commercial" description="Vos ventes, vos clients et les actions à suivre."
-        status={dashboardOverview?.whatsapp_connected ? <Badge tone="success">WhatsApp connecté</Badge> : <Link href="/dashboard/settings"><Badge tone="danger">WhatsApp déconnecté</Badge></Link>}
+        status={dashboardOverview?.whatsapp_connected ? <Badge tone="communication"><MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />WhatsApp connecté</Badge> : <Link href="/dashboard/settings"><Badge tone="danger"><AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />WhatsApp déconnecté</Badge></Link>}
         actions={<Link href="/dashboard/products" className="btn-brand"><Plus className="h-4 w-4" />Nouveau produit</Link>}
       />
 
@@ -334,7 +288,7 @@ export default function Overview() {
                         </td>
 
                         <td className="py-3.5 px-3 text-right">
-                          {renderStatusBadge(conv.status)}
+                          <ConversationStatusBadge status={conv.status} />
                         </td>
                       </tr>
                     ))
@@ -430,7 +384,7 @@ export default function Overview() {
           <div className="pt-3 border-t border-bordure flex items-center justify-between text-xs text-muet">
             <div className="flex items-center gap-1.5">
               <span
-                className={`h-2 w-2 rounded-full ${dashboardOverview?.agent_online ? 'bg-succes animate-pulse' : 'bg-muet'}`}
+                className={`h-2 w-2 rounded-full ${dashboardOverview?.agent_online ? 'bg-ai animate-pulse' : 'bg-muet'}`}
               />
               <span className="font-medium text-encre">
                 {dashboardOverview?.agent_online ? 'Agent IA Actif' : 'Agent IA en Pause'}

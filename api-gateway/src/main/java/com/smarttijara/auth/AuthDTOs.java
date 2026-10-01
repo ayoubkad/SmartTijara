@@ -80,8 +80,14 @@ public interface AuthDTOs {
             String personalPhone,
             SellerPlan plan,
             WhatsAppProvisioningStatus whatsappStatus,
-            boolean onboardingDismissed
+            boolean onboardingDismissed,
+            boolean phoneCompletionRequired
     ) {
+        public ProfileResponse(UUID id, String name, String email, String personalPhone,
+                SellerPlan plan, WhatsAppProvisioningStatus whatsappStatus, boolean onboardingDismissed) {
+            this(id, name, email, personalPhone, plan, whatsappStatus, onboardingDismissed, false);
+        }
+
         public static ProfileResponse fromEntity(Seller seller) {
             return new ProfileResponse(
                     seller.getId(),
@@ -90,7 +96,8 @@ public interface AuthDTOs {
                     seller.getPersonalPhone(),
                     seller.getPlan(),
                     seller.getWhatsAppStatus(),
-                    seller.getOnboardingDismissedAt() != null
+                    seller.getOnboardingDismissedAt() != null,
+                    seller.isPhoneCompletionRequired()
             );
         }
     }
@@ -100,6 +107,9 @@ public interface AuthDTOs {
             String personalPhone,
             String currentPassword
     ) {
+    }
+
+    record CompletePhoneRequest(@NotBlank String personalPhone) {
     }
 
     enum WhatsAppProvisioningStatus {

@@ -1,45 +1,104 @@
 /* SmartTijara commerce tokens. Scoped to preserve the authentication surface. */
 .commerce-app {
-  --teal-900: 194 73% 12%;
-  --teal-700: 194 73% 20%;
-  --blue-700: 213 78% 36%;
-  --green-700: 159 64% 29%;
-  --amber-700: 35 85% 30%;
-  --red-700: 5 64% 39%;
-  --background: 160 16% 97%;
-  --foreground: var(--teal-900);
-  --primary: var(--teal-700);
-  --accent: var(--teal-700);
-  --ring: var(--teal-700);
-  --border: 171 13% 87%;
-  --input: 171 13% 78%;
-  --muted: 165 17% 95%;
-  --muted-foreground: 173 9% 36%;
-  --ai: var(--blue-700);
-  --success: var(--green-700);
-  --warning: var(--amber-700);
-  --destructive: var(--red-700);
-  --sidebar: var(--teal-900);
-  --sidebar-primary: 190 44% 26%;
-  --sidebar-accent: 190 45% 19%;
-  --sidebar-border: 190 30% 25%;
+  --dash-bg: 222.857 53.846% 97.451%; /* #F5F7FC */
+  --dash-surface: 0.000 0.000% 100.000%; /* #FFFFFF */
+  --dash-surface-soft: 222.000 50.000% 96.078%; /* #F0F3FA */
+  --dash-surface-active: 175.000 31.579% 92.549%; /* #E6F2F1 */
+  --dash-ink: 219.512 39.048% 20.588%; /* #202E49 */
+  --dash-muted: 220.541 16.895% 42.941%; /* #5B6780 */
+  --dash-border: 217.895 37.255% 90.000%; /* #DCE3EF */
+  --dash-input: 217.714 30.435% 77.451%; /* #B4C1D7 */
+  --dash-action: 183.371 65.926% 26.471%; /* #176B70 */
+  --dash-action-hover: 184.110 66.972% 21.373%; /* #12565B */
+  --dash-blue: 224.278 76.327% 48.039%; /* #1D4ED8 */
+  --dash-cyan: 188.633 100.000% 27.255%; /* #00778B */
+  --dash-violet: 262.123 83.256% 57.843%; /* #7C3AED */
+  --dash-amber: 25.342 90.960% 34.706%; /* #A94C08 */
+  --dash-red: 346.235 73.913% 45.098%; /* #C81E45 */
+  --dash-success: 162.931 93.548% 24.314%; /* #047857 */
+  --dash-blue-soft: 222.000 100.000% 94.118%; /* #E1EAFF */
+  --dash-cyan-soft: 189.091 76.744% 91.569%; /* #D9F5FA */
+  --dash-violet-soft: 263.077 100.000% 94.902%; /* #EFE5FF */
+  --dash-amber-soft: 38.049 100.000% 91.961%; /* #FFF0D6 */
+  --dash-red-soft: 344.444 100.000% 94.706%; /* #FFE4EB */
+  --dash-success-soft: 150.857 71.429% 90.392%; /* #D5F8E7 */
+  --dash-sidebar: 195.652 67.647% 13.333%; /* #0B2D39 */
+  --dash-sidebar-active: 187.119 56.190% 20.588%; /* #174B52 */
+  --dash-sidebar-control: 200.000 45.882% 16.667%; /* #17313E */
+  --dash-nav-accent: 158.857 58.011% 64.510%; /* #70D9B4 */
+  /* Mobile catalog surfaces requested by the product-card brief. */
+  --dash-mobile-bg: 204.000 33.333% 97.059%; /* #F5F8FA */
+  --dash-mobile-ink: 200.000 45.882% 16.667%; /* #17313E */
+  --dash-mobile-muted: 203.226 14.976% 40.588%; /* #586B77 */
+  --dash-mobile-border: 204.000 27.273% 89.216%; /* #DCE5EB */
+  --dash-mobile-success-soft: 149.268 80.392% 90.000%; /* #D1FAE5 */
+  --dash-mobile-danger: 345.349 82.692% 40.784%; /* #BE123C */
+  --dash-mobile-danger-soft: 355.556 100.000% 94.706%; /* #FFE4E6 */
+
+  --teal-900: var(--dash-ink);
+  --teal-700: var(--dash-action);
+  --blue-700: var(--dash-blue);
+  --green-700: var(--dash-success);
+  --amber-700: var(--dash-amber);
+  --red-700: var(--dash-red);
+  --background: var(--dash-bg);
+  --foreground: var(--dash-ink);
+  --card: var(--dash-surface);
+  --card-foreground: var(--dash-ink);
+  --popover: var(--dash-surface);
+  --popover-foreground: var(--dash-ink);
+  --primary: var(--dash-action);
+  --primary-foreground: var(--dash-surface);
+  --accent: var(--dash-surface-active);
+  --accent-foreground: var(--dash-action);
+  --ring: var(--dash-action);
+  --border: var(--dash-border);
+  --input: var(--dash-input);
+  --muted: var(--dash-surface-soft);
+  --muted-foreground: var(--dash-muted);
+  --ai: var(--dash-violet);
+  --info: var(--dash-blue);
+  --communication: var(--dash-cyan);
+  --success: var(--dash-success);
+  --warning: var(--dash-amber);
+  --destructive: var(--dash-red);
+  --sidebar: var(--dash-sidebar);
+  --sidebar-primary: var(--dash-sidebar-active);
+  --sidebar-accent: var(--dash-sidebar-active);
+  --sidebar-border: 195 25% 25%;
+  /* Existing French utilities use the same semantics, scoped to the dashboard. */
+  --commerce-ink: var(--foreground);
+  --commerce-primary: var(--primary);
+  --commerce-primary-hover: var(--dash-action-hover);
+  --commerce-warning: var(--warning);
+  --commerce-warning-surface: hsl(var(--dash-amber-soft));
+  --commerce-warning-border: hsl(var(--warning) / .20);
+  --commerce-bg: var(--background);
+  --commerce-surface: var(--card);
+  --commerce-surface-hover: var(--muted);
+  --commerce-border: var(--border);
+  --commerce-success: var(--success);
+  --commerce-danger: var(--destructive);
+  --commerce-danger-surface: hsl(var(--dash-red-soft));
+  --commerce-muted: var(--muted-foreground);
   --control-height: 2.5rem;
   --control-radius: .5rem;
   --panel-radius: .75rem;
   --panel-padding: 1.25rem;
   --shell-header-height: 3.5rem;
-  /* Elevated surface semantics: reuse the calm-commerce palette only. */
-  --glass-popover-bg: hsl(var(--card) / .7);
-  --glass-dialog-bg: hsl(var(--card) / .91);
-  --glass-floating-bg: hsl(var(--card) / .7);
-  --glass-surface-border: hsl(var(--primary) / .13);
+  /* Elevated surfaces stay opaque; retain the shared GlassSurface API. */
+  --glass-popover-bg: hsl(var(--card));
+  --glass-dialog-bg: hsl(var(--card));
+  --glass-floating-bg: hsl(var(--card));
+  --glass-surface-border: hsl(var(--border));
   --glass-surface-shadow: 0 12px 30px -24px hsl(var(--teal-900) / .36);
   --glass-popover-shadow: 0 18px 44px -32px hsl(var(--teal-900) / .28);
-  --glass-popover-blur: 16px;
-  --glass-dialog-blur: 14px;
-  --glass-floating-blur: 18px;
-  --glass-surface-saturation: 1.16;
+  --glass-popover-blur: 0px;
+  --glass-dialog-blur: 0px;
+  --glass-floating-blur: 0px;
+  --glass-surface-saturation: 1;
   --glass-backdrop-bg: hsl(var(--teal-900) / .38);
+  color-scheme: light;
   height: 100dvh;
   font-size: .875rem;
 }
@@ -55,11 +114,11 @@
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
   min-height: var(--control-height); padding: .5rem .875rem; border: 1px solid hsl(var(--border));
   border-radius: var(--control-radius); font-size: .875rem; line-height: 1.25rem; font-weight: 600;
-  box-shadow: none; transition: background-color 150ms, border-color 150ms;
+  box-shadow: none; transition: background-color 180ms, border-color 180ms, color 180ms, box-shadow 180ms;
 }
 .ui-button--secondary { background: hsl(var(--card)); color: hsl(var(--foreground)); }
 .commerce-app .ui-button--primary, .commerce-app .btn-brand { background: hsl(var(--primary)); color: white; border-color: hsl(var(--primary)); }
-.commerce-app .ui-button--primary:hover, .commerce-app .btn-brand:hover { background: hsl(var(--teal-900)); }
+.commerce-app .ui-button--primary:hover, .commerce-app .btn-brand:hover { background: hsl(var(--dash-action-hover)); }
 .ui-button--secondary:hover { background: hsl(var(--muted)); }
 .commerce-app .ui-button--ghost { border-color: transparent; color: hsl(var(--muted-foreground)); background: transparent; }
 .ui-button--ghost:hover { background: hsl(var(--muted)); }
@@ -142,7 +201,8 @@
 .ui-table th, .ui-table td { padding: .875rem 1rem; border-bottom: 1px solid hsl(var(--border)); }
 .ui-table tbody tr:last-child td { border-bottom: 0; }
 .ui-table tbody tr:hover { background: hsl(var(--muted) / .7); }
-.commerce-app .sidebar-item--active::before { background: white; }
+.commerce-app .sidebar-item--active::before { background: hsl(var(--dash-nav-accent)); }
+.commerce-app .sidebar-item--active svg { color: hsl(var(--dash-nav-accent)); }
 .commerce-app .sidebar-item--active { box-shadow: none; }
 .commerce-app .shadow-premium, .commerce-app .shadow-glow-primary, .commerce-app .shadow-sm { box-shadow: none; }
 .commerce-app label { text-transform: none; letter-spacing: normal; }
@@ -201,4 +261,133 @@
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+/* Vivid semantic accents: paired tints keep small text readable on colored surfaces. */
+.commerce-app :focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 3px; }
+.commerce-app .ui-badge--success { color: hsl(var(--success)); background: hsl(var(--dash-success-soft)); border-color: hsl(var(--success) / .22); }
+.commerce-app .ui-badge--warning { color: hsl(var(--warning)); background: hsl(var(--dash-amber-soft)); border-color: hsl(var(--warning) / .22); }
+.commerce-app .ui-badge--danger { color: hsl(var(--destructive)); background: hsl(var(--dash-red-soft)); border-color: hsl(var(--destructive) / .22); }
+.commerce-app .ui-badge--ai { color: hsl(var(--ai)); background: hsl(var(--dash-violet-soft)); border-color: hsl(var(--ai) / .22); }
+.commerce-app .ui-badge--communication { color: hsl(var(--communication)); background: hsl(var(--dash-cyan-soft)); border-color: hsl(var(--communication) / .22); }
+.commerce-app .ui-badge--info { color: hsl(var(--info)); background: hsl(var(--dash-blue-soft)); border-color: hsl(var(--info) / .22); }
+.commerce-app .ui-button--secondary:hover, .commerce-app .btn-premium:hover { border-color: hsl(var(--input)); }
+.commerce-app .sidebar-item { transition: background-color 180ms, color 180ms; }
+.commerce-app .commerce-metric, .commerce-app .commerce-icon-tile { --metric-accent: var(--muted-foreground); --metric-surface: var(--muted); }
+.commerce-app .commerce-metric { position: relative; }
+.commerce-app .commerce-metric::before { content: ""; position: absolute; inset-block-start: 0; inset-inline-start: 1.25rem; width: 2rem; height: 3px; border-radius: 0 0 3px 3px; background: hsl(var(--metric-accent)); }
+.commerce-app .commerce-metric[data-tone="success"], .commerce-app .commerce-icon-tile[data-tone="success"] { --metric-accent: var(--success); --metric-surface: var(--dash-success-soft); }
+.commerce-app .commerce-metric[data-tone="info"], .commerce-app .commerce-icon-tile[data-tone="info"] { --metric-accent: var(--info); --metric-surface: var(--dash-blue-soft); }
+.commerce-app .commerce-metric[data-tone="communication"], .commerce-app .commerce-icon-tile[data-tone="communication"] { --metric-accent: var(--communication); --metric-surface: var(--dash-cyan-soft); }
+.commerce-app .commerce-metric[data-tone="warning"], .commerce-app .commerce-icon-tile[data-tone="warning"] { --metric-accent: var(--warning); --metric-surface: var(--dash-amber-soft); }
+.commerce-app .commerce-metric[data-tone="danger"], .commerce-app .commerce-icon-tile[data-tone="danger"] { --metric-accent: var(--destructive); --metric-surface: var(--dash-red-soft); }
+.commerce-app .commerce-metric__icon, .commerce-app .commerce-icon-tile { display: flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: .625rem; color: hsl(var(--metric-accent)); background: hsl(var(--metric-surface)); border: 1px solid hsl(var(--metric-accent) / .10); }
+.commerce-app .commerce-metric__icon { width: 2.25rem; height: 2.25rem; }
+.commerce-app .commerce-icon-tile { width: 2.75rem; height: 2.75rem; }
+.commerce-app .commerce-metric__delta { color: hsl(var(--metric-accent)); }
+.commerce-app .commerce-conversation[aria-current="true"] { background: hsl(var(--communication) / .05); box-shadow: inset 3px 0 0 hsl(var(--communication)); }
+.commerce-app .commerce-input:focus, .commerce-app .ui-input:focus, .commerce-app .input-premium:focus { border-color: hsl(var(--primary)); box-shadow: 0 0 0 3px hsl(var(--primary) / .10); }
+.commerce-app [aria-invalid="true"]:focus { border-color: hsl(var(--destructive)); outline-color: hsl(var(--destructive)); box-shadow: 0 0 0 3px hsl(var(--destructive) / .10); }
+
+.commerce-app .ui-glass-control { background: hsl(var(--dash-sidebar-control) / .72); }
+
+/* Keep both layers mounted so opening, closing and quick reversals interpolate. */
+.commerce-app .commerce-nav-drawer {
+  visibility: hidden;
+  transform: translate3d(-100%, 0, 0);
+  transition: transform 280ms cubic-bezier(.22, 1, .36, 1), visibility 0s linear 280ms;
+}
+.commerce-app .commerce-nav-drawer[data-open="true"] {
+  visibility: visible;
+  transform: translate3d(0, 0, 0);
+  transition-delay: 0s;
+}
+.commerce-app .commerce-nav-backdrop {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  background: hsl(var(--dash-sidebar) / .42);
+  transition: opacity 220ms ease-out, visibility 0s linear 280ms;
+}
+.commerce-app .commerce-nav-backdrop[data-open="true"] {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+.commerce-app .commerce-nav-drawer :focus-visible { outline-color: hsl(var(--dash-nav-accent)); }
+@media (prefers-reduced-motion: reduce) {
+  .commerce-app .commerce-nav-drawer, .commerce-app .commerce-nav-backdrop { transition: none; }
+}
+
+/* One catalog query feeds the desktop table and the mobile card presentation. */
+.commerce-app .commerce-product-cards { display: none; }
+.commerce-app .commerce-action-menu { flex-shrink: 0; }
+.commerce-app .commerce-action-menu__trigger {
+  display: inline-flex; width: 44px; height: 44px; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 10px;
+  background: hsl(var(--muted) / .8); color: hsl(var(--muted-foreground));
+  transition: background-color 180ms, border-color 180ms, color 180ms;
+}
+.commerce-app .commerce-action-menu__trigger svg { width: 20px; height: 20px; }
+.commerce-app .commerce-action-menu__trigger:hover { background: hsl(var(--muted)); color: hsl(var(--foreground)); }
+.commerce-app .commerce-action-menu__trigger[aria-expanded="true"] { background: hsl(var(--accent)); color: hsl(var(--primary)); border-color: hsl(var(--primary) / .2); }
+.commerce-app .commerce-action-menu__menu {
+  position: fixed; z-index: 1101; width: 184px; max-width: calc(100vw - 16px); padding: 4px;
+  border: 1px solid hsl(var(--dash-mobile-border)); border-radius: 12px;
+  background: hsl(var(--card)); color: hsl(var(--dash-mobile-ink));
+  box-shadow: 0 6px 20px -8px hsl(var(--dash-mobile-ink) / .2);
+}
+.commerce-app .commerce-action-menu__item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 10px 12px;
+  border-radius: 8px; text-align: start; font-size: 14px; line-height: 20px; font-weight: 500;
+  color: hsl(var(--dash-mobile-ink)); background: transparent;
+}
+.commerce-app .commerce-action-menu__item svg { width: 18px; height: 18px; flex-shrink: 0; }
+.commerce-app .commerce-action-menu__item:hover, .commerce-app .commerce-action-menu__item:focus-visible { background: hsl(var(--muted)); }
+.commerce-app .commerce-action-menu__item[data-tone="danger"] { color: hsl(var(--dash-mobile-danger)); }
+.commerce-app .commerce-action-menu__item[data-tone="danger"]:hover, .commerce-app .commerce-action-menu__item[data-tone="danger"]:focus-visible { background: hsl(var(--dash-mobile-danger-soft)); }
+@media (max-width: 640px) {
+  .commerce-app .commerce-products-page {
+    --foreground: var(--dash-mobile-ink); --muted-foreground: var(--dash-mobile-muted);
+    --border: var(--dash-mobile-border); --destructive: var(--dash-mobile-danger);
+    --dash-success-soft: var(--dash-mobile-success-soft); --dash-red-soft: var(--dash-mobile-danger-soft);
+    min-height: 100%; padding: 16px; background: hsl(var(--dash-mobile-bg));
+  }
+  .commerce-app .commerce-product-collection {
+    display: flex; flex-direction: column; gap: 12px; overflow: visible;
+    border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  }
+  .commerce-app .commerce-product-toolbar {
+    padding: 14px; border: 1px solid hsl(var(--border)); border-radius: 16px; background: hsl(var(--card));
+  }
+  .commerce-app .commerce-product-table { display: none; }
+  .commerce-app .commerce-product-cards { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+  .commerce-app .commerce-product-cards > li { min-width: 0; }
+  .commerce-app .commerce-product-card {
+    min-width: 0; padding: 12px; border: 1px solid hsl(var(--border)); border-radius: 16px;
+    background: hsl(var(--card)); color: hsl(var(--foreground)); box-shadow: 0 1px 2px hsl(var(--foreground) / .035);
+  }
+  .commerce-app .commerce-product-card__header { display: grid; grid-template-columns: 56px minmax(0, 1fr) 44px; align-items: start; gap: 10px; min-width: 0; }
+  .commerce-app .commerce-product-card__thumbnail {
+    position: relative; display: flex; width: 56px; height: 56px; align-items: center; justify-content: center;
+    overflow: hidden; border: 1px solid hsl(var(--info) / .1); border-radius: 12px;
+    background: hsl(var(--dash-blue-soft) / .45); color: hsl(var(--info));
+  }
+  .commerce-app .commerce-product-card__identity { min-width: 0; padding-block-start: 1px; }
+  .commerce-app .commerce-product-card__name {
+    display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    overflow-wrap: anywhere; font-size: 14px; line-height: 20px; font-weight: 700; color: hsl(var(--foreground));
+  }
+  .commerce-app .commerce-product-card__category {
+    overflow: hidden; margin-block-start: 2px; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 12px; line-height: 16px; color: hsl(var(--muted-foreground));
+  }
+  .commerce-app .commerce-product-card__price {
+    margin-block: 6px 8px; overflow-wrap: anywhere; font-size: 20px; line-height: 24px; font-weight: 700;
+    font-variant-numeric: tabular-nums; color: hsl(var(--foreground));
+  }
+  .commerce-app .commerce-product-card__price span { font-size: 13px; font-weight: 500; }
+  .commerce-app .commerce-product-card__footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block-start: 8px; border-block-start: 1px solid hsl(var(--border)); }
+  .commerce-app .commerce-product-card__quantity { min-width: 0; overflow-wrap: anywhere; text-align: end; font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; color: hsl(var(--muted-foreground)); }
 }

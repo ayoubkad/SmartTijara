@@ -42,6 +42,7 @@ public class AuthService {
     private static final String LOGIN_BAD_CREDENTIALS_MESSAGE = "Invalid email or password.";
     private static final String DASHBOARD_REDIRECT = "/dashboard";
     private static final String ONBOARDING_REDIRECT = "/auth/onboarding";
+    private static final String PHONE_COMPLETION_REDIRECT = "/auth/phone";
     private static final String EMAIL_ALREADY_EXISTS_REASON = "EMAIL_ALREADY_EXISTS";
     private static final java.time.Duration ABANDONED_ONBOARDING_TTL = java.time.Duration.ofDays(7);
     private final SellerRepository sellerRepository;
@@ -107,11 +108,32 @@ public class AuthService {
         Seller seller = sellerRepository.findByEmail(email)
                 .orElseThrow(() -> new BadCredentialsException(LOGIN_BAD_CREDENTIALS_MESSAGE));
 
-        if (!passwordEncoder.matches(request.password(), seller.getPassword())) {
+        if (!StringUtils.hasText(seller.getPassword())
+                || !passwordEncoder.matches(request.password(), seller.getPassword())) {
             throw new BadCredentialsException(LOGIN_BAD_CREDENTIALS_MESSAGE);
         }
 
+        return authenticateSeller(seller);
+    }
+
+    /** Password login and validated Google identity both issue the same SmartTijara JWT. */
+    public AuthDTOs.AuthResponse authenticateSeller(Seller seller) {
         String token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
+        return authenticatedResponse(seller, token);
+    }
+
+    private AuthDTOs.AuthResponse authenticatedResponse(Seller seller, String token) {
+        if (seller.getGoogleSubject() != null) {
+            // Registration normally fills these keys. Google creation uses the
+            // same seller/event path and retains its domain values on sign-in.
+            redisTemplate.opsForValue().set(SELLER_NAME_KEY_PREFIX + seller.getId(), seller.getName());
+            if (StringUtils.hasText(seller.getWhatsAppInstanceName())) {
+                redisTemplate.opsForValue().set("smarttijara:wa:instance:" + seller.getId(), seller.getWhatsAppInstanceName());
+            }
+        }
+        if (seller.isPhoneCompletionRequired()) {
+            return AuthDTOs.AuthResponse.afterLogin(token, seller, PHONE_COMPLETION_REDIRECT);
+        }
 
         if (seller.getWhatsAppStatus() != AuthDTOs.WhatsAppProvisioningStatus.READY) {
             AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
@@ -125,10 +147,42 @@ public class AuthService {
         return AuthDTOs.AuthResponse.afterLogin(token, seller, DASHBOARD_REDIRECT);
     }
 
+    /** Reads authenticated state without extending the validated JWT's original lifetime. */
+    public AuthDTOs.AuthResponse getSession(UUID sellerId, String currentToken) {
+        if (!StringUtils.hasText(currentToken)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");
+        }
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required."));
+        return authenticatedResponse(seller, currentToken);
+    }
+
     public AuthDTOs.ProfileResponse getProfile(UUID sellerId) {
         Seller seller = sellerRepository.findById(sellerId)
                 .orElseThrow(() -> new RuntimeException("Seller not found"));
         return AuthDTOs.ProfileResponse.fromEntity(seller);
+    }
+
+    @Transactional
+    public AuthDTOs.ProfileResponse completePersonalPhone(UUID sellerId, String submittedPhone) {
+        String normalizedPhone = PhoneNumberUtils.normalize(submittedPhone);
+        if (!PhoneNumberUtils.isValid(normalizedPhone)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_PERSONAL_PHONE");
+        }
+
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required."));
+        if (seller.getGoogleSubject() == null) {
+            // Legacy profile changes retain their existing current-password policy.
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "PROFILE_COMPLETION_NOT_REQUIRED");
+        }
+        if (PhoneNumberUtils.isValid(PhoneNumberUtils.normalize(seller.getPersonalPhone()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "PERSONAL_PHONE_ALREADY_COMPLETED");
+        }
+
+        seller.setPersonalPhone(normalizedPhone);
+        Seller saved = sellerRepository.saveAndFlush(seller);
+        return AuthDTOs.ProfileResponse.fromEntity(saved);
     }
 
     public void dismissOnboarding(UUID sellerId) {
@@ -151,11 +205,13 @@ public class AuthService {
 
         if (isPhoneModified) {
             if (!StringUtils.hasText(request.currentPassword())
+                    || !StringUtils.hasText(seller.getPassword())
                     || !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
                 throw new InvalidLoginPasswordException();
             }
         } else if (StringUtils.hasText(request.currentPassword())
-                && !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+                && (!StringUtils.hasText(seller.getPassword())
+                    || !passwordEncoder.matches(request.currentPassword(), seller.getPassword()))) {
             throw new InvalidLoginPasswordException();
         }
 

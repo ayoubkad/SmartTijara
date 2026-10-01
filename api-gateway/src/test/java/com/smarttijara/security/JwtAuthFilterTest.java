@@ -1,29 +1,46 @@
 package com.smarttijara.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smarttijara.config.GatewaySecurityProperties;
+import com.smarttijara.exception.ApiErrorCode;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.JwtException;
 
 class JwtAuthFilterTest {
 
     private JwtAuthFilter filter;
     private HttpServletRequest request;
     private PublicRouteMatcher publicRouteMatcher;
+    private JwtUtils jwtUtils;
+    private ApiProblemResponseWriter problemWriter;
 
     @BeforeEach
     void setUp() {
-        JwtUtils jwtUtils = mock(JwtUtils.class);
+        jwtUtils = mock(JwtUtils.class);
         publicRouteMatcher = mock(PublicRouteMatcher.class);
-        ApiProblemResponseWriter problemWriter = mock(ApiProblemResponseWriter.class);
+        problemWriter = mock(ApiProblemResponseWriter.class);
         GatewaySecurityProperties securityProperties = new GatewaySecurityProperties(
                 List.of("POST:/api/auth/login"),
                 "X-Tenant-Id",
@@ -50,6 +67,64 @@ class JwtAuthFilterTest {
                 new SimpleMeterRegistry()
         );
         request = mock(HttpServletRequest.class);
+    }
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void jwtCookieAuthenticatesTheSameSellerAsBearerToken() throws Exception {
+        MockHttpServletRequest cookieRequest = new MockHttpServletRequest("GET", "/api/products");
+        cookieRequest.setCookies(new Cookie("jwt", "smarttijara-token"));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+        AuthenticatedSeller seller = new AuthenticatedSeller(UUID.randomUUID(), "seller@example.com", Set.of("SELLER"));
+        when(jwtUtils.decode("smarttijara-token")).thenReturn(seller);
+
+        filter.doFilterInternal(cookieRequest, response, chain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication().getPrincipal()).isSameAs(seller);
+        assertThat(SecurityContextHolder.getContext().getAuthentication().getCredentials()).isNull();
+        verify(chain).doFilter(cookieRequest, response);
+        verify(problemWriter, never()).write(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void explicitInvalidBearerDoesNotFallBackToValidCookie() throws Exception {
+        MockHttpServletRequest cookieRequest = new MockHttpServletRequest("GET", "/api/products");
+        cookieRequest.addHeader("Authorization", "Bearer invalid-token");
+        cookieRequest.setCookies(new Cookie("jwt", "valid-cookie-token"));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+        when(jwtUtils.decode("invalid-token")).thenThrow(new JwtException("invalid"));
+
+        filter.doFilterInternal(cookieRequest, response, chain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        verify(jwtUtils, never()).decode("valid-cookie-token");
+        verify(chain, never()).doFilter(cookieRequest, response);
+        verify(problemWriter).write(eq(cookieRequest), eq(response), eq(HttpStatus.UNAUTHORIZED),
+                eq(ApiErrorCode.AUTH_INVALID_TOKEN), any());
+    }
+
+    @Test
+    void cookieIdentityStillRejectsConflictingTenantHeader() throws Exception {
+        MockHttpServletRequest cookieRequest = new MockHttpServletRequest("GET", "/api/products");
+        cookieRequest.setCookies(new Cookie("jwt", "smarttijara-token"));
+        cookieRequest.addHeader("X-Tenant-Id", UUID.randomUUID().toString());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+        when(jwtUtils.decode("smarttijara-token")).thenReturn(
+                new AuthenticatedSeller(UUID.randomUUID(), "seller@example.com", Set.of("SELLER")));
+
+        filter.doFilterInternal(cookieRequest, response, chain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        verify(chain, never()).doFilter(cookieRequest, response);
+        verify(problemWriter).write(eq(cookieRequest), eq(response), eq(HttpStatus.FORBIDDEN),
+                eq(ApiErrorCode.TENANT_HEADER_MISMATCH), any());
     }
 
     @Test

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="112" viewBox="0 0 800 112" preserveAspectRatio="none" fill="none">
+<g stroke="#fff" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round">
+<path vector-effect="non-scaling-stroke" d="M400 0 Q241.6 42.56 -320 112"/>
+<path vector-effect="non-scaling-stroke" d="M400 0 Q320.8 42.56 40 112"/>
+<path vector-effect="non-scaling-stroke" d="M400 0 Q400 42.56 400 112"/>
+<path vector-effect="non-scaling-stroke" d="M400 0 Q479.2 42.56 760 112"/>
+<path vector-effect="non-scaling-stroke" d="M0 8.379 Q400 7.289 800 8.379"/>
+<path vector-effect="non-scaling-stroke" d="M0 57.298 Q400 49.849 800 57.298"/>
+</g>
+</svg>

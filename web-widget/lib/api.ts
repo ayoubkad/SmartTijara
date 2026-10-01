@@ -10,7 +10,7 @@ import { installReadRateLimitRetry } from './rateLimitRetry';
 const TOKEN_KEY = 'token';
 const SELLER_ID_KEY = 'sellerId';
 const SELLER_NAME_KEY = 'seller_name';
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 const XSRF_COOKIE_NAME = 'XSRF-TOKEN';
 const XSRF_HEADER_NAME = 'X-XSRF-TOKEN';
 const UNSAFE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
@@ -85,6 +85,13 @@ export const authStorage = {
   },
 };
 
+/** Google redirects through Spring; the existing JWT session is restored afterward. */
+export function startGoogleAuthentication(): void {
+  if (typeof window === 'undefined') return;
+  authStorage.clearSession();
+  window.location.assign(`${API_BASE_URL.replace(/\/$/, '')}/oauth2/authorization/google`);
+}
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export type WhatsAppProvisioningStatus =
@@ -134,7 +141,7 @@ export interface LoginResponse {
 }
 
 export interface OnboardingRequiredError {
-  error: 'ONBOARDING_REQUIRED';
+  error: 'ONBOARDING_REQUIRED' | 'PHONE_COMPLETION_REQUIRED';
   redirect: string;
 }
 
@@ -148,10 +155,11 @@ export interface ProfileResponse {
   id: string;
   name: string;
   email: string;
-  personalPhone: string;
+  personalPhone: string | null;
   plan: 'FREE' | 'STARTER' | 'PRO';
   whatsappStatus: WhatsAppProvisioningStatus | null;
   onboardingDismissed?: boolean;
+  phoneCompletionRequired: boolean;
 }
 
 export const ONBOARDING_REASON_PARAM = 'reason';
@@ -277,6 +285,16 @@ const api = axios.create({
   },
 });
 
+/** Restores the same browser session used by password login from the JWT cookie. */
+export async function restoreAuthenticatedSession(): Promise<LoginResponse> {
+  const { data } = await api.get<LoginResponse>('/api/auth/session', {
+    // A previous tab's bearer must not supersede the OAuth callback's cookie.
+    headers: { Authorization: false },
+  });
+  authStorage.setSession(data.token, data.sellerId, data.name);
+  return data;
+}
+
 // FIX[8]: instance longue durée pour QR polling + CSV upload
 export const longRunningApi = axios.create({
   baseURL: API_BASE_URL,
@@ -315,7 +333,7 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
       }
     }
 
-    if (!config.headers.Authorization) {
+    if (!config.headers.has('Authorization')) {
       const token = authStorage.getToken();
       if (token) {
         config.headers.Authorization = `Bearer ${token}`;
@@ -337,12 +355,15 @@ function isCredentialAuthRequest(url: string | undefined): boolean {
 function isOnboardingRequiredError(data: unknown): data is OnboardingRequiredError {
   if (!data || typeof data !== 'object') return false;
   const payload = data as OnboardingRequiredError;
-  return payload.error === 'ONBOARDING_REQUIRED' && typeof payload.redirect === 'string';
+  return (payload.error === 'ONBOARDING_REQUIRED' || payload.error === 'PHONE_COMPLETION_REQUIRED')
+      && typeof payload.redirect === 'string';
 }
 
-function redirectToOnboarding(reason: string = ONBOARDING_REASON_REQUIRED): void {
+function redirectToOnboarding(redirect: string): void {
   if (typeof window === 'undefined') return;
-  window.location.replace(buildOnboardingRedirectUrl(reason));
+  window.location.replace(redirect === '/auth/phone'
+      ? '/auth/phone'
+      : buildOnboardingRedirectUrl(ONBOARDING_REASON_REQUIRED));
 }
 
 // FIX[5]: Setup function pour l'intercepteur 401
@@ -355,7 +376,7 @@ export function setupAxiosInterceptors() {
         (response: AxiosResponse) => response,
         (error: AxiosError<ProblemDetail | OnboardingRequiredError>) => {
           if (error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
-            redirectToOnboarding(ONBOARDING_REASON_REQUIRED);
+            redirectToOnboarding(error.response.data.redirect);
             return Promise.reject(error);
           }
 

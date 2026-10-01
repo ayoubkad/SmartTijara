@@ -14,7 +14,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={join('ui-card', className)} {...props} />;
 }
-export type BadgeTone = 'neutral' | 'brand' | 'info' | 'success' | 'warning' | 'danger';
+export type BadgeTone = 'neutral' | 'brand' | 'info' | 'ai' | 'communication' | 'success' | 'warning' | 'danger';
 export function Badge({ tone = 'neutral', className, ...props }: React.HTMLAttributes<HTMLSpanElement> & { tone?: BadgeTone }) {
   return <span className={join('ui-badge', `ui-badge--${tone}`, className)} {...props} />;
 }
@@ -204,5 +204,5 @@ export function Table({ className, ...props }: React.TableHTMLAttributes<HTMLTab
   return <table className={join('ui-table', className)} {...props} />;
 }
 export function PageHeader({ title, description, actions, status }: { title: string; description?: string; actions?: React.ReactNode; status?: React.ReactNode }) {
-  return <header className="ui-page-header"><div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h1>{title}</h1>{status}</div>{description && <p>{description}</p>}</div>{actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}</header>;
+  return <header className="ui-page-header"><div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h1>{title}</h1>{status}</div>{description && <p>{description}</p>}</div>{actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}</header>;
 }

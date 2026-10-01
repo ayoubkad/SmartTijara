@@ -1,16 +1,19 @@
 'use client';
 
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useReducer } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Virtuoso } from 'react-virtuoso';
 import {
   AlertCircle,
   Bot,
+  CheckCircle2,
   Loader2,
   MessageCircle,
   RefreshCw,
   Search,
   Send,
+  SlidersHorizontal,
+  UserCheck,
   UserPlus,
   Users,
   X,
@@ -37,6 +40,7 @@ import { TABS } from './types';
 import { conversationIdKey } from './utils/conversationIdKey';
 import { mergeConversation, mergeConversationLists } from './utils/mergeConversation';
 import { sortConversations } from './utils/sortConversations';
+import { getMessagePresentation } from './utils/messagePresentation';
 import { useConversationStream } from './hooks/useConversationStream';
 import { ConversationRow } from './components/ConversationRow';
 import { CustomerHeader } from './components/CustomerHeader';
@@ -48,9 +52,9 @@ import { EmptyState } from './components/EmptyState';
 import { NewCustomerDialog } from './components/NewCustomerDialog';
 import { EditCustomerDialog } from './components/EditCustomerDialog';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
-import { isRtlText } from './utils/isRtlText';
 import { normalizePhone } from '@/lib/phone';
-import { Select } from '@/components/ui/commerce';
+import { Button, Select } from '@/components/ui/commerce';
+import { ComposerGlass } from './components/ComposerGlass';
 
 const PAGE_SIZE = 20;
 const MAX_MESSAGES_IN_MEMORY = 200;
@@ -300,6 +304,11 @@ export default function CustomersPage() {
   const [isConversationActionPending, setIsConversationActionPending] = useState(false);
   const [counts, setCounts] = useState<ConversationCounts | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const followMessagesRef = useRef(true);
+  const messageViewportSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const mobileViewportRef = useRef<{ id: string; top: number; follow: boolean } | null>(null);
+  const olderViewportRef = useRef<{ height: number; top: number } | null>(null);
   const deletedConversationIds = useRef<Set<string>>(new Set());
   const seenStreamMessageKeys = useRef<Map<string, Set<string>>>(new Map());
 
@@ -313,6 +322,59 @@ export default function CustomersPage() {
     }
     return null;
   }, [conversations, detail, selectedId]);
+
+  const resizeComposer = useCallback(() => {
+    const input = composerInputRef.current;
+    if (!input) return;
+    const style = window.getComputedStyle(input);
+    const minHeight = parseFloat(style.minHeight);
+    const maxHeight = parseFloat(style.maxHeight);
+    input.style.height = '0px';
+    const contentHeight = input.scrollHeight;
+    input.style.height = `${Math.min(maxHeight, Math.max(minHeight, contentHeight))}px`;
+    input.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
+  }, []);
+
+  useLayoutEffect(() => {
+    resizeComposer();
+  }, [draft, selectedId, selectedConversation?.status, resizeComposer]);
+
+  useEffect(() => {
+    const input = composerInputRef.current;
+    if (!input) return;
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth === width) return;
+      width = input.clientWidth;
+      resizeComposer();
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [selectedId, selectedConversation?.status, resizeComposer]);
+
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    let height = container.clientHeight;
+    let width = container.clientWidth;
+    messageViewportSizeRef.current = { width, height };
+    const observer = new ResizeObserver(() => {
+      const nextHeight = container.clientHeight;
+      const nextWidth = container.clientWidth;
+      if (nextHeight === height && nextWidth === width) return;
+      height = nextHeight;
+      width = nextWidth;
+      messageViewportSizeRef.current = { width, height };
+      if (height > 0 && width > 0 && followMessagesRef.current) {
+        container.scrollTop = container.scrollHeight;
+      }
+    });
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+      messageViewportSizeRef.current = null;
+    };
+  }, [selectedId, selectedConversation?.status, mobileView]);
 
   const filteredConversations = useMemo(() => {
     const query = deferredSearchQuery.trim().toLowerCase();
@@ -403,19 +465,26 @@ export default function CustomersPage() {
     if (!container) {
       return;
     }
-    container.scrollTop = container.scrollHeight;
-  }, [detail?.summary.id, isLoadingDetail]);
+    const saved = mobileViewportRef.current;
+    const restoreReading = saved && saved.id === detail?.summary.id && !saved.follow;
+    followMessagesRef.current = !restoreReading;
+    olderViewportRef.current = null;
+    container.scrollTop = restoreReading ? saved.top : container.scrollHeight;
+  }, [detail?.summary.id, isLoadingDetail, mobileView]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = messagesContainerRef.current;
-    if (!container) {
-      return;
-    }
-    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (distanceFromBottom < 140) {
+    if (!container) return;
+    // History prepends retain the reader's position; live messages follow only
+    // when the reader was already near the bottom before the DOM changed.
+    const previous = olderViewportRef.current;
+    if (previous) {
+      container.scrollTop = previous.top + container.scrollHeight - previous.height;
+      olderViewportRef.current = null;
+    } else if (followMessagesRef.current) {
       container.scrollTop = container.scrollHeight;
     }
-  }, [messages.length]);
+  }, [messages]);
 
   useEffect(() => {
     dispatchMessages({ type: 'CLEAR' }); // FIX[9]: vider l'état avant tout changement de conversation
@@ -508,6 +577,10 @@ export default function CustomersPage() {
           nextCursor: response.nextCursor
         };
       });
+      const container = messagesContainerRef.current;
+      if (container) {
+        olderViewportRef.current = { height: container.scrollHeight, top: container.scrollTop };
+      }
       dispatchMessages({ type: 'SET_MESSAGES', messages: response.messages });
     } catch {
       setError('Impossible de charger les messages précédents.');
@@ -517,10 +590,21 @@ export default function CustomersPage() {
   }, [detail?.nextCursor, isLoadingOlder, selectedId]);
 
   const handleMessagesScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
-    if (event.currentTarget.scrollTop < 48) {
+    const container = event.currentTarget;
+    followMessagesRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < 140;
+    if (container.scrollTop < 48) {
       void loadOlderMessages();
     }
   }, [loadOlderMessages]);
+
+  const handleMessageViewportScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    const container = event.currentTarget;
+    const size = messageViewportSizeRef.current;
+    // Resizing can emit a scroll event before ResizeObserver runs. Retain the
+    // reader's intent until the observer reconciles the new viewport size.
+    if (size && (container.clientWidth !== size.width || container.clientHeight !== size.height)) return;
+    handleMessagesScroll(event);
+  }, [handleMessagesScroll]);
 
   const updateSummary = useCallback((summary: ConversationSummary) => {
     setConversations((current) => mergeConversation(current, summary, activeStatus));
@@ -697,9 +781,13 @@ export default function CustomersPage() {
   const showContext = useCallback(() => setIsContextOpen(true), []);
   const hideContext = useCallback(() => setIsContextOpen(false), []);
   const showCustomerList = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (container && selectedId) {
+      mobileViewportRef.current = { id: selectedId, top: container.scrollTop, follow: followMessagesRef.current };
+    }
     setMobileView('list');
     setIsContextOpen(false);
-  }, []);
+  }, [selectedId]);
 
   const handleDraftKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== 'Enter' || event.shiftKey) {
@@ -713,26 +801,26 @@ export default function CustomersPage() {
   }, [draft, isSending, selectedConversation]);
 
   return (
-      <div className={`flex h-[calc(100dvh-var(--shell-header-height))] flex-col overflow-hidden bg-muted`}>
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-white px-4 py-3">
+      <div className={`commerce-conversations ${styles.workspace}`} data-view={mobileView}>
+        <div className={styles.pageHeader}>
           <div className="flex min-w-0 items-center gap-3">
-            <Users className="h-5 w-5 shrink-0 text-primaire" />
+            <Users className="h-5 w-5 shrink-0 text-communication" />
             <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">Conversations</h1>
             <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
-              <span className={`h-1.5 w-1.5 rounded-full ${streamState === 'live' ? 'bg-success/100' : streamState === 'connecting' ? 'bg-warning/100' : 'bg-destructive/100'}`} />
+              <span className={`h-1.5 w-1.5 rounded-full ${streamState === 'live' ? 'bg-communication' : streamState === 'connecting' ? 'bg-warning/100' : 'bg-destructive/100'}`} />
               {streamState === 'live' ? 'En direct' : streamState === 'connecting' ? 'Connexion…' : 'Reconnexion…'}
             </span>
           </div>
-          <button onClick={() => setIsNewCustomerOpen(true)} className="inline-flex shrink-0 items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-primaire hover:bg-muted" aria-label="Nouveau client">
+          <button onClick={() => setIsNewCustomerOpen(true)} className={styles.newCustomer} aria-label="Nouveau client">
             <UserPlus className="h-4 w-4" /><span className="hidden sm:inline">Nouveau client</span>
           </button>
         </div>
 
         {error && (
-            <div className="mx-4 mt-4 flex items-center gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3 text-sm font-semibold text-destructive sm:mx-6" role="alert">
+            <div className={styles.errorBanner} role="alert">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="flex-1">{error}</span>
-              <button onClick={() => setError(null)} className="text-red-500 hover:text-destructive">
+              <button onClick={() => setError(null)} className="min-h-11 shrink-0 px-2 text-destructive">
                 Fermer
               </button>
             </div>
@@ -764,44 +852,46 @@ export default function CustomersPage() {
         )}
 
         <div className={`${styles.columns} min-h-0 flex-1`}>
-          <aside className={`${mobileView === 'conversation' ? 'hidden lg:flex' : 'flex'} min-h-0 flex-col border-r border-border bg-white`}>
-            <div className="flex items-center gap-2 px-4 pb-1 pt-3">
-              <Select
-                id="conversation-filter"
-                value={activeStatus}
-                onValueChange={setActiveStatus}
-                ariaLabel="Filtrer les conversations"
-                className="min-w-0 flex-1"
-                options={TABS.map((tab) => ({
-                  value: tab.value,
-                  label: `${tab.label}${typeof counts?.[tab.countKey] === 'number' ? ` (${counts[tab.countKey]})` : ''}`,
-                }))}
-              />
-              <button type="button" onClick={() => void loadConversations(0)} className="rounded-lg p-2 text-muted-foreground hover:bg-muted" aria-label="Actualiser les conversations"><RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} /></button>
-            </div>
-
-            <div className="px-4 pb-3 pt-2">
-              <label className="relative block">
-                <span className="sr-only">Rechercher dans les conversations</span>
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Rechercher un client…"
-                    className="w-full rounded-lg border border-border bg-muted py-2 pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground focus:border-brand-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-100"
-                />
-                {searchQuery && (
-                    <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-muted-foreground"
-                        aria-label="Effacer la recherche"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                )}
-              </label>
+          <aside className={styles.listPane}>
+            <div className={styles.listToolbar}>
+              <div className={styles.searchControls}>
+                <label className={styles.search}>
+                  <span className="sr-only">Rechercher dans les conversations</span>
+                  <Search aria-hidden="true" className={styles.searchIcon} />
+                  <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder="Rechercher un client…"
+                  />
+                  {searchQuery && (
+                      <button type="button" onClick={() => setSearchQuery('')}
+                          aria-label="Effacer la recherche" className={styles.clearSearch}>
+                        <X className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                  )}
+                </label>
+                <div className={styles.filterControl}>
+                  <SlidersHorizontal aria-hidden="true" className={styles.filterIcon} />
+                  <Select
+                    id="conversation-filter"
+                    value={activeStatus}
+                    onValueChange={setActiveStatus}
+                    ariaLabel="Filtrer les conversations"
+                    options={TABS.map((tab) => ({
+                      value: tab.value,
+                      label: `${tab.label}${typeof counts?.[tab.countKey] === 'number' ? ` (${counts[tab.countKey]})` : ''}`,
+                    }))}
+                  />
+                </div>
+              </div>
+              <div className={styles.listMeta}>
+                <p>{TABS.find(tab => tab.value === activeStatus)?.label} <span aria-hidden="true">·</span> {counts?.[TABS.find(tab => tab.value === activeStatus)!.countKey] ?? conversations.length} conversations</p>
+                <button type="button" onClick={() => void loadConversations(0)} className={styles.refresh}
+                    aria-label="Actualiser les conversations">
+                  <RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} aria-hidden="true" />
+                </button>
+              </div>
             </div>
 
             <div className="min-h-0 flex-1">
@@ -842,7 +932,7 @@ export default function CustomersPage() {
             </div>
           </aside>
 
-          <section aria-label="Conversation active" className={`${mobileView === 'list' ? 'hidden lg:flex' : 'flex'} min-h-0 min-w-0 flex-col bg-muted`}>
+          <section aria-label="Conversation active" className={styles.chatPane}>
             {!selectedConversation ? (
                 <div className="flex flex-1 items-center justify-center p-6">
                   <div className="text-center">
@@ -864,13 +954,14 @@ export default function CustomersPage() {
 
                   <div
                       ref={messagesContainerRef}
-                      onScroll={handleMessagesScroll}
-                      className="custom-scrollbar min-h-0 flex-1 overflow-y-auto bg-muted px-4 py-5 sm:px-6"
+                      onScroll={handleMessageViewportScroll}
+                      data-composer={selectedConversation.status === 'HUMAN_TAKEN'}
+                      className={`custom-scrollbar ${styles.messages}`}
                   >
                     {isLoadingDetail ? (
                         <LoadingState label="Chargement de l’historique…" />
                     ) : (
-                        <div className="mx-auto flex max-w-4xl flex-col gap-3">
+                        <div className={styles.messageThread}>
                           {isLoadingOlder && (
                               <div className="flex justify-center py-2">
                                 <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
@@ -884,21 +975,19 @@ export default function CustomersPage() {
                             const showSeparator = prevDateStr !== currDateStr;
 
                             return (
-                                <React.Fragment key={`bubble-${message.id}-${index}-${message.role}`}>
+                                <React.Fragment key={message.id ?? `bubble-${index}-${message.role}`}>
                                   {showSeparator && (
-                                      <div className="my-4 flex justify-center">
-                                        <div className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-muted-foreground shadow-sm ring-1 ring-slate-200/70">
-                                          {currDateStr}
-                                        </div>
+                                      <div className={styles.daySeparator} role="separator" aria-label={currDateStr}>
+                                        <span>{currDateStr}</span>
                                       </div>
                                   )}
-                                  <ChatBubble message={message} />
+                                  <ChatBubble message={message} {...getMessagePresentation(messages, index)} />
                                 </React.Fragment>
                             );
                           })}
                           {messages.length === 0 && (
                               <div className="rounded-lg border border-border bg-white p-6 text-center text-sm font-semibold text-muted-foreground">
-                                History will appear here as messages are processed.
+                                Les messages de cette conversation apparaîtront ici.
                               </div>
                           )}
                         </div>
@@ -906,42 +995,52 @@ export default function CustomersPage() {
                   </div>
 
                   {selectedConversation.status === 'HUMAN_TAKEN' ? (
-                      <form onSubmit={handleSend} className="shrink-0 border-t border-border bg-white px-3 py-3 sm:px-4">
-                        <div className="mx-auto flex max-w-4xl items-end gap-2 rounded-2xl border border-border bg-white px-2 py-2 shadow-sm">
-                    <textarea
-                        dir={isRtlText(draft) ? 'rtl' : 'ltr'}
-                        value={draft}
-                        onChange={(event) => setDraft(event.target.value)}
-                        onKeyDown={handleDraftKeyDown}
-                        rows={2}
-                        aria-label="Votre message"
-                        className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[15px] leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none"
-                        placeholder="Écrire un message…"
-                    />
+                      <form onSubmit={handleSend} className={styles.composer}>
+                        <ComposerGlass>
+                          <textarea
+                              ref={composerInputRef}
+                              dir="auto"
+                              value={draft}
+                              onChange={(event) => setDraft(event.target.value)}
+                              onKeyDown={handleDraftKeyDown}
+                              rows={1}
+                              aria-label="Votre message"
+                              className={styles.composerInput}
+                              placeholder="Écrire un message…"
+                          />
                           <button
                               type="submit"
                               disabled={isSending || !draft.trim()}
-                              className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+                              className={styles.sendButton}
                               aria-label="Envoyer le message"
                           >
                             {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                           </button>
-                        </div>
-                        <p className="mx-auto mt-1.5 max-w-4xl px-2 text-xs font-medium text-muted-foreground">Entrée pour envoyer · Maj + Entrée pour une nouvelle ligne</p>
+                        </ComposerGlass>
                       </form>
                   ) : selectedConversation.status === 'RESOLVED' ? (
-                      <div className="border-t border-border bg-white px-4 py-3">
-                        <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-success">
-                          <Bot className="h-4 w-4" />
-                          Cette conversation est résolue. Utilisez « Rouvrir la conversation » pour répondre manuellement.
+                      <div className={styles.bottomBar}>
+                        <div className={`${styles.desktopAiHint} text-success`}>
+                          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          Conversation résolue.
                         </div>
+                        <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
+                            className={styles.mobileTakeover}>
+                          {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
+                          Rouvrir la conversation
+                        </Button>
                       </div>
                   ) : (
-                      <div className="border-t border-border bg-white px-4 py-3">
-                        <div className="mx-auto flex max-w-4xl items-center gap-2 text-sm font-semibold text-muted-foreground">
-                          <Bot className="h-4 w-4" />
-                          L’IA gère cette conversation. Cliquez sur « Prendre en charge » en haut pour répondre manuellement.
+                      <div className={styles.bottomBar}>
+                        <div className={styles.desktopAiHint}>
+                          <Bot className="h-4 w-4 shrink-0 text-ai" aria-hidden="true" />
+                          L’IA gère actuellement cette conversation.
                         </div>
+                        <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
+                            className={styles.mobileTakeover}>
+                          {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
+                          Prendre en charge
+                        </Button>
                       </div>
                   )}
                 </>

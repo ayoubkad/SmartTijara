@@ -78,7 +78,7 @@ export default function PersonalizationPage() {
   if (isLoading) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center">
-        <Loader2 className="h-10 w-10 animate-spin text-brand-600" />
+        <Loader2 className="h-10 w-10 animate-spin text-primary" />
         <p className="mt-4 font-medium text-muted-foreground">Chargement des consignes…</p>
       </div>
     );
@@ -131,11 +131,11 @@ export default function PersonalizationPage() {
               dir="auto"
               rows={6}
               placeholder="Exemple : Répondez en darija lorsque le client utilise la darija. Privilégiez des réponses courtes et utiles."
-              className={`w-full min-h-[160px] resize-y rounded-lg border bg-muted p-4 text-sm text-foreground leading-relaxed sm:leading-7 outline-none transition-all placeholder:text-muted-foreground focus:bg-white focus:ring-4 ${
+              className={`commerce-input w-full min-h-[160px] resize-y rounded-lg border bg-muted p-4 text-sm text-foreground leading-relaxed sm:leading-7 outline-none transition-[background-color,border-color,color,box-shadow,opacity] placeholder:text-muted-foreground focus:bg-white focus:ring-4 ${
                 'text-start [unicode-bidi:plaintext]'
               } ${
                 validationError
-                  ? 'border-red-300 focus:border-red-500 focus:ring-red-100'
+                  ? 'border-destructive/30 focus:border-destructive focus:ring-destructive/15'
                   : 'border-border focus:border-primaire focus:ring-primaire/20'
               }`}
             />

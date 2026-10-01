@@ -54,7 +54,7 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
             <p className="break-words text-sm text-muted-foreground">{conversation.customerName || maskPhone(conversation.customerPhone)}</p>
           </div>
           <button type="button" autoFocus onClick={onClose} aria-label="Retour à la conversation"
-            className="rounded-lg p-2 text-muted-foreground hover:bg-muted">
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted">
             <X className="h-5 w-5" />
           </button>
         </div>
