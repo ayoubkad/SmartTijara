@@ -1,0 +1,59 @@
+- generic [ref=e3]:
+  - link "Aller au formulaire" [ref=e4] [cursor=pointer]:
+    - /url: "#auth-form"
+  - banner [ref=e5]:
+    - link "SmartTijara — accueil" [ref=e6] [cursor=pointer]:
+      - /url: /
+      - text: SmartTijara
+    - link "Retour au site" [ref=e13] [cursor=pointer]:
+      - /url: /
+  - generic [ref=e16]:
+    - complementary "Votre espace SmartTijara" [ref=e17]:
+      - generic [ref=e18]:
+        - paragraph [ref=e19]: VOTRE COMMERCE, EN CLAIR
+        - heading "Chaque conversation. Une suite plus simple." [level=2] [ref=e21]: Chaque conversation.Une suite plus simple.
+        - paragraph [ref=e22]: Retrouvez vos conversations, vos clients et vos commandes dans un même espace. Gardez le contexte, choisissez la prochaine action.
+      - generic "Exemple illustratif de suivi d’une conversation" [ref=e23]:
+        - generic [ref=e24]:
+          - generic [ref=e25]: Une conversation, tout le contexte
+          - generic [ref=e28]: Exemple
+        - generic [ref=e29]:
+          - text: MESSAGE DU CLIENT
+          - paragraph [ref=e30]: Bonjour, ce modèle est encore disponible ? J’en voudrais deux.
+        - generic [ref=e31]:
+          - generic [ref=e36]:
+            - text: Contexte client
+            - generic [ref=e37]: Retrouver les échanges
+          - generic [ref=e45]:
+            - text: Commandes liées
+            - generic [ref=e46]: Suivre chaque étape
+        - paragraph [ref=e49]: De la première question au suivi de la commande.
+      - paragraph [ref=e50]: Pensé pour les commerçants au Maroc.
+    - main [ref=e51]:
+      - generic [ref=e52]:
+        - navigation "Accès au compte" [ref=e53]:
+          - link "Se connecter" [ref=e54] [cursor=pointer]:
+            - /url: /auth/login
+          - link "Créer un compte" [ref=e55] [cursor=pointer]:
+            - /url: /auth/register
+        - generic [ref=e56]:
+          - paragraph [ref=e57]: VOTRE ESPACE VOUS ATTEND
+          - heading "Heureux de vous revoir" [level=1] [ref=e58]
+          - paragraph [ref=e59]: Connectez-vous pour retrouver vos conversations, vos clients et vos commandes.
+        - generic [ref=e60]:
+          - generic [ref=e61]:
+            - generic [ref=e62]: Adresse e-mail
+            - textbox "Adresse e-mail" [ref=e64]:
+              - /placeholder: nom@entreprise.com
+          - generic [ref=e65]:
+            - generic [ref=e66]: Mot de passe
+            - generic [ref=e68]:
+              - textbox "Mot de passe" [ref=e69]:
+                - /placeholder: Votre mot de passe
+              - button "Afficher le mot de passe" [ref=e70] [cursor=pointer]
+          - button "Se connecter" [ref=e74] [cursor=pointer]
+        - paragraph [ref=e78]:
+          - text: Vous n'avez pas de compte ?
+          - link "Créer un compte" [ref=e79] [cursor=pointer]:
+            - /url: /auth/register
+      - paragraph [ref=e80]: SmartTijara · Conversations claires, commerce organisé.

@@ -1,0 +1,85 @@
+- generic [active] [ref=f2e1]:
+  - generic [ref=f2e154]:
+    - link "Aller au formulaire" [ref=f2e155] [cursor=pointer]:
+      - /url: "#auth-form"
+    - complementary "Découvrez SmartTijara" [ref=f2e156]:
+      - link "SmartTijara — accueil" [ref=f2e157] [cursor=pointer]:
+        - /url: /
+        - text: SmartTijara
+        - generic [ref=f2e164]: .
+      - generic [ref=f2e165]:
+        - paragraph [ref=f2e166]: LE COMMERCE, PLUS SIMPLEMENT
+        - heading "Votre commerce. Tout se connecte." [level=2] [ref=f2e168]: Votre commerce.Tout se connecte.
+        - paragraph [ref=f2e169]: Vos conversations, vos clients et vos commandes. Enfin réunis dans un seul espace.
+        - generic [ref=f2e170]:
+          - generic [aria-hidden] [ref=f2e171]:
+            - generic [ref=f2e172]:
+              - generic [ref=f2e177]: Votre espace SmartTijara
+              - generic [ref=f2e178]: Aperçu
+            - generic [ref=f2e214]:
+              - generic [ref=f2e215]:
+                - generic [ref=f2e216]: SA
+                - generic [ref=f2e217]:
+                  - strong [ref=f2e218]: Sara A.
+                  - generic [ref=f2e219]: Conversation WhatsApp
+                - generic [ref=f2e221]: ···
+              - generic [ref=f2e222]:
+                - generic [ref=f2e223]: Aujourd’hui
+                - generic [ref=f2e224]:
+                  - text: Bonjour ! Le sac en beige est toujours disponible ?
+                  - generic [ref=f2e225]: 10:42
+                - generic [ref=f2e226]:
+                  - text: Bonjour Sara, oui ! Je vous prépare votre commande.
+                  - generic [ref=f2e227]: 10:43
+              - generic [ref=f2e230]: Répondre à Sara…
+          - generic [ref=f2e242]:
+            - strong [ref=f2e243]: Une conversation. Une commande.
+            - generic [ref=f2e244]: Tout le contexte, au même endroit.
+          - generic [ref=f2e248]: "Aperçu illustratif : une conversation WhatsApp et sa commande réunies dans SmartTijara."
+        - generic [ref=f2e249]:
+          - generic [ref=f2e250]: Conversations centralisées
+          - generic [ref=f2e253]: Suivi simplifié
+      - paragraph [ref=f2e256]: Pensé pour les commerçants au Maroc.
+    - generic [ref=f2e258]:
+      - banner [ref=f2e259]:
+        - navigation "Accès au compte" [ref=f2e260]:
+          - generic [ref=f2e261]: Déjà un compte ?
+          - link "Se connecter" [ref=f2e262] [cursor=pointer]:
+            - /url: /auth/login
+      - main [ref=f2e265]:
+        - generic [ref=f2e266]:
+          - generic [ref=f2e267]:
+            - heading "Créer un compte" [level=1] [ref=f2e274]
+            - paragraph [ref=f2e275]: Un seul espace pour vos conversations, vos clients et vos commandes.
+          - generic [ref=f2e276]:
+            - generic [ref=f2e277]:
+              - generic [ref=f2e278]: Nom complet
+              - textbox "Nom complet" [ref=f2e280]:
+                - /placeholder: Nom et prénom
+            - generic [ref=f2e281]:
+              - generic [ref=f2e282]: Adresse e-mail
+              - textbox "Adresse e-mail" [ref=f2e284]:
+                - /placeholder: nom@entreprise.com
+            - generic [ref=f2e285]:
+              - generic [ref=f2e286]: Téléphone personnel
+              - textbox "Téléphone personnel" [ref=f2e288]:
+                - /placeholder: +212 6 00 00 00 00
+            - generic [ref=f2e289]:
+              - generic [ref=f2e290]: Mot de passe
+              - generic [ref=f2e291]:
+                - textbox "Mot de passe" [ref=f2e292]:
+                  - /placeholder: Au moins 8 caractères
+                - button "Afficher le mot de passe" [ref=f2e293] [cursor=pointer]
+              - paragraph [ref=f2e297]: Utilisez au moins 8 caractères.
+            - button "Créer mon compte" [ref=f2e298] [cursor=pointer]
+          - paragraph [ref=f2e301]:
+            - text: Vous avez déjà un compte ?
+            - link "Se connecter" [ref=f2e302] [cursor=pointer]:
+              - /url: /auth/login
+          - paragraph [ref=f2e303]: Votre espace, accessible en toute sécurité.
+      - contentinfo [ref=f2e307]:
+        - link "Retour au site" [ref=f2e308] [cursor=pointer]:
+          - /url: /
+        - generic [ref=f2e311]: © 2026 SmartTijara
+  - button "Open Next.js Dev Tools" [ref=f2e317] [cursor=pointer]
+  - alert [ref=f2e153]

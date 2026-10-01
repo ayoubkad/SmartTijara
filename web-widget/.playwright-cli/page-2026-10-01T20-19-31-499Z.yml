@@ -1,0 +1,69 @@
+- generic [ref=e3]:
+  - link "Aller au formulaire" [ref=e4] [cursor=pointer]:
+    - /url: "#auth-form"
+  - complementary "Découvrez SmartTijara" [ref=e5]:
+    - link "SmartTijara — accueil" [ref=e6] [cursor=pointer]:
+      - /url: /
+      - text: SmartTijara
+      - generic [ref=e13]: .
+    - generic [ref=e14]:
+      - paragraph [ref=e15]: VOTRE AGENT IA SUR WHATSAPP
+      - heading "Votre commerce. Tout se connecte." [level=2] [ref=e17]: Votre commerce.Tout se connecte.
+      - paragraph [ref=e18]: Votre agent IA répond sur WhatsApp. Les commandes suivent, vous gardez le fil.
+      - generic [ref=e19]:
+        - generic [aria-hidden] [ref=e20]:
+          - generic [ref=e21]:
+            - generic [ref=e26]: Votre espace SmartTijara
+            - generic [ref=e27]: Aperçu
+          - generic [ref=e63]:
+            - generic [ref=e64]:
+              - generic [ref=e65]: SA
+              - generic [ref=e66]:
+                - strong [ref=e67]: Sara A.
+                - generic [ref=e68]: Conversation WhatsApp
+              - generic [ref=e70]: ···
+            - generic [ref=e71]:
+              - generic [ref=e72]: Aujourd’hui
+              - generic [ref=e73]:
+                - text: Bonjour ! Le sac en beige est toujours disponible ?
+                - generic [ref=e74]: 10:42
+              - generic [ref=e75]:
+                - generic [ref=e76]: Agent IA SmartTijara
+                - text: Oui Sara, le sac beige est disponible. Je prépare votre commande.
+                - generic [ref=e83]: 10:43
+            - generic [ref=e86]: Répondre à Sara…
+        - generic [ref=e98]:
+          - strong [ref=e99]: Une conversation. Une commande.
+          - generic [ref=e100]: Tout le contexte, au même endroit.
+        - generic [ref=e104]: "Aperçu illustratif : l’agent IA SmartTijara répond à Sara sur WhatsApp et prépare sa commande."
+      - generic [ref=e105]:
+        - generic [ref=e106]: Conversations centralisées
+        - generic [ref=e109]: Suivi simplifié
+    - paragraph [ref=e112]: Pensé pour les commerçants au Maroc.
+  - generic [ref=e114]:
+    - banner [ref=e115]:
+      - navigation "Accès au compte" [ref=e116]:
+        - generic [ref=e117]: Nouveau sur SmartTijara ?
+        - link "Créer un compte" [ref=e118] [cursor=pointer]:
+          - /url: /auth/register
+    - main [ref=e121]:
+      - generic [ref=e122]:
+        - generic [ref=e123]:
+          - heading "Heureux de vous revoir" [level=1] [ref=e130]
+          - paragraph [ref=e131]: Connectez-vous et reprenez le fil de votre activité.
+        - generic [ref=e132]:
+          - generic [ref=e133]:
+            - generic [ref=e134]: Adresse e-mail
+            - textbox "Adresse e-mail" [ref=e136]:
+              - /placeholder: nom@entreprise.com
+          - generic [ref=e138]:
+            - generic [ref=e139]: Mot de passe
+            - generic [ref=e140]:
+              - textbox "Mot de passe" [ref=e141]:
+                - /placeholder: Votre mot de passe
+              - button "Afficher le mot de passe" [ref=e142] [cursor=pointer]
+          - button "Se connecter" [ref=e147] [cursor=pointer]
+    - contentinfo [ref=e150]:
+      - link "Retour au site" [ref=e151] [cursor=pointer]:
+        - /url: /
+      - generic [ref=e154]: © 2026 SmartTijara
