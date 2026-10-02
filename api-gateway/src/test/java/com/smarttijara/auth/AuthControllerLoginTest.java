@@ -93,7 +93,7 @@ class AuthControllerLoginTest {
                                 }
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").value("jwt-token"))
+                .andExpect(jsonPath("$.token").doesNotExist())
                 .andExpect(jsonPath("$.sellerId").value(sellerId.toString()))
                 .andExpect(jsonPath("$.name").value("Test Seller"))
                 .andExpect(jsonPath("$.whatsappProvisioningStatus").value("PENDING_ONBOARDING"))

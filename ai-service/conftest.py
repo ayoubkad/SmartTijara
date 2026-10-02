@@ -34,6 +34,7 @@ mock_st_module.SentenceTransformer = MockSentenceTransformer
 sys.modules['sentence_transformers'] = mock_st_module
 
 os.environ["GEMINI_API_KEY"] = "dummy-key"
+os.environ.setdefault("SMARTTIJARA_INTERNAL_API_SECRET", "test-only-internal-service-secret-32-bytes")
 
 from app.main import app
 from app.db import postgres_db

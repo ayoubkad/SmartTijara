@@ -255,7 +255,7 @@ Validation highlights:
     - Path: /
     - Max-Age: 12 hours
 - Access control integration
-  - JwtAuthFilter extracts Bearer token from Authorization header or SSE access_token parameter, decodes via JwtUtils, validates tenant headers, and populates SecurityContext with AuthenticatedSeller.
+  - JwtAuthFilter extracts Bearer token from an explicit Authorization header for non-browser clients or the HttpOnly JWT cookie, decodes via JwtUtils, validates tenant headers, and populates SecurityContext with AuthenticatedSeller.
 
 ```mermaid
 sequenceDiagram

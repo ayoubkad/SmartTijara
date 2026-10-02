@@ -103,12 +103,10 @@ public final class UrlSecurityValidator {
 
             return true;
         } catch (UnknownHostException uhe) {
-            log.warn("SSRF Guard: DNS resolution failed for host in URL {}: {}",
-                    LogSanitizer.sanitize(trimmed), uhe.getMessage());
+            log.warn("SSRF Guard: DNS resolution failed errorType={}", uhe.getClass().getSimpleName());
             return false;
         } catch (Exception ex) {
-            log.warn("SSRF Guard: Failed to validate URL {}: {}",
-                    LogSanitizer.sanitize(trimmed), ex.getMessage());
+            log.warn("SSRF Guard: Failed to validate URL errorType={}", ex.getClass().getSimpleName());
             return false;
         }
     }

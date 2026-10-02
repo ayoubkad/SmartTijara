@@ -100,9 +100,9 @@ public class WhatsAppProvisioningService {
             }
         } catch (EvolutionInstanceAlreadyConnectedException exception) {
             markSellerConnected(sellerId, defaultInstanceName);
-            log.info("Marked WhatsApp connected from Evolution connect response sellerId={} error={}",
+            log.info("Marked WhatsApp connected from Evolution connect response sellerId={} errorType={}",
                     sellerId,
-                    exception.getMessage());
+                    exception.getClass().getSimpleName());
         } catch (RuntimeException exception) {
             try {
                 String existingInstanceName = redisTemplate.opsForValue().get(INSTANCE_KEY_PREFIX + sellerId);
@@ -113,17 +113,17 @@ public class WhatsAppProvisioningService {
                     return;
                 }
             } catch (Exception e) {
-                log.warn("Fallback connection check failed sellerId={} error={}", sellerId, e.getMessage());
+                log.warn("Fallback connection check failed sellerId={} errorType={}", sellerId, e.getClass().getSimpleName());
             }
 
             if (whatsAppRedisStatePublisher.isReady(sellerId)) {
-                log.info("Ignoring WhatsApp provisioning failure because seller is already connected sellerId={} error={}",
+                log.info("Ignoring WhatsApp provisioning failure because seller is already connected sellerId={} errorType={}",
                         sellerId,
-                        exception.getMessage());
+                        exception.getClass().getSimpleName());
                 return;
             }
 
-            log.error("WhatsApp provisioning failed sellerId={}", sellerId, exception);
+            log.error("WhatsApp provisioning failed sellerId={} errorType={}", sellerId, exception.getClass().getSimpleName());
             boolean failedRedis = whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, resolveErrorDetail(exception));
             if (failedRedis) {
                 sellerPersistenceService.markOnboardingFailed(sellerId);
@@ -223,8 +223,8 @@ public class WhatsAppProvisioningService {
         try {
             return evolutionOnboardingClient.doesInstanceExist(instanceName);
         } catch (Exception ex) {
-            log.warn("Instance existence check failed sellerId={} instance={} error={}",
-                    sellerId, instanceName, ex.getMessage());
+            log.warn("Instance existence check failed sellerId={} instance={} errorType={}",
+                    sellerId, instanceName, ex.getClass().getSimpleName());
             return false; // Fail-safe: create a new instance if existence check is inconclusive
         }
     }
@@ -251,7 +251,7 @@ public class WhatsAppProvisioningService {
                 return dbName;
             }
         } catch (Exception ex) {
-            log.warn("Failed to resolve instance name from DB sellerId={} error={}", sellerId, ex.getMessage());
+            log.warn("Failed to resolve instance name from DB sellerId={} errorType={}", sellerId, ex.getClass().getSimpleName());
         }
 
         // Tier 3: Default (new registration)
@@ -275,7 +275,7 @@ public class WhatsAppProvisioningService {
                 evolutionOnboardingClient.deleteInstanceSynchronous(dbInstanceName);
             }
         } catch (Exception ex) {
-            log.warn("Orphaned instance cleanup failed sellerId={} error={}", sellerId, ex.getMessage());
+            log.warn("Orphaned instance cleanup failed sellerId={} errorType={}", sellerId, ex.getClass().getSimpleName());
         }
     }
 
@@ -290,8 +290,8 @@ public class WhatsAppProvisioningService {
 
     private static String resolveErrorDetail(RuntimeException exception) {
         // Exception messages can include Evolution's URL, request path, or transport
-        // details. They remain in the server log above, but must never enter the
-        // onboarding response that is sent to a merchant.
+        // details. Keep them out of both logs and the onboarding response
+        // that is sent to a merchant.
         return PROVISIONING_FAILURE_MESSAGE;
     }
 }

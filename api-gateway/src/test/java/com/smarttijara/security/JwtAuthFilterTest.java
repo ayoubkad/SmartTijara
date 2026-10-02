@@ -92,6 +92,37 @@ class JwtAuthFilterTest {
     }
 
     @Test
+    void conversationStreamAuthenticatesWithJwtCookie() throws Exception {
+        MockHttpServletRequest streamRequest = new MockHttpServletRequest("GET", "/api/conversations/stream");
+        streamRequest.setCookies(new Cookie("jwt", "cookie-stream-token"));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+        AuthenticatedSeller seller = new AuthenticatedSeller(UUID.randomUUID(), "seller@example.com", Set.of("SELLER"));
+        when(jwtUtils.decode("cookie-stream-token")).thenReturn(seller);
+
+        filter.doFilterInternal(streamRequest, response, chain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication().getPrincipal()).isSameAs(seller);
+        verify(chain).doFilter(streamRequest, response);
+    }
+
+    @Test
+    void conversationStreamDoesNotAcceptJwtInQueryString() throws Exception {
+        MockHttpServletRequest streamRequest = new MockHttpServletRequest("GET", "/api/conversations/stream");
+        streamRequest.addParameter("access_token", "query-stream-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        filter.doFilterInternal(streamRequest, response, chain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        verify(jwtUtils, never()).decode(any());
+        verify(chain, never()).doFilter(streamRequest, response);
+        verify(problemWriter).write(eq(streamRequest), eq(response), eq(HttpStatus.UNAUTHORIZED),
+                eq(ApiErrorCode.AUTH_REQUIRED), any());
+    }
+
+    @Test
     void explicitInvalidBearerDoesNotFallBackToValidCookie() throws Exception {
         MockHttpServletRequest cookieRequest = new MockHttpServletRequest("GET", "/api/products");
         cookieRequest.addHeader("Authorization", "Bearer invalid-token");

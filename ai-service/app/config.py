@@ -1,6 +1,7 @@
 import os
 import re
 from typing import Dict, Any
+from urllib.parse import urlsplit
 
 # Embedding & Search
 EMBEDDING_MODEL_VERSION = "multilingual-e5-base-v1"
@@ -35,17 +36,29 @@ def get_gateway_internal_base_url() -> str:
 
 
 def get_gateway_internal_headers() -> Dict[str, str]:
-    secret = os.getenv("INTERNAL_API_SECRET")
-    if not secret:
-        env = os.getenv("ENVIRONMENT", "production").lower()
-        if env not in ("local", "test", "development"):
-            raise RuntimeError("INTERNAL_API_SECRET must be configured in non-local environments")
-        secret = "dev-internal-secret-change-in-prod"
-    return {
-        "X-Internal-Secret": secret,
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
+    # Legacy environment names remain accepted, but never a public fallback.
+    secret = (os.getenv("SMARTTIJARA_INTERNAL_API_SECRET")
+              or os.getenv("INTERNAL_SERVICE_SECRET") or os.getenv("INTERNAL_API_SECRET"))
+    lowered = (secret or "").lower()
+    if (not secret or len(secret.encode("utf-8")) < 32 or len(set(secret)) < 8
+            or "change-me" in lowered or "changeme" in lowered or "change-in-prod" in lowered
+            or lowered.startswith(("example-", "default-", "your-"))
+            or lowered == "smarttijara-internal-service-secret-at-least-32-chars-2026!"):
+        # Rejected secret values must never be part of diagnostics.
+        raise RuntimeError("SMARTTIJARA_INTERNAL_API_SECRET must be an explicit, non-default secret of at least 32 bytes")
+    header = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
+    return {header: secret}
+
+
+def is_gateway_internal_url(url: str, gateway_base: str) -> bool:
+    """Send service credentials only to the configured gateway origin."""
+    destination = urlsplit(url)
+    gateway = urlsplit(gateway_base)
+    return (destination.scheme in ("http", "https")
+            and destination.scheme == gateway.scheme and destination.netloc == gateway.netloc
+            and destination.username is None
+            and (destination.path.startswith("/api/internal/")
+                 or destination.path == "/api/webhook/notify-seller"))
 
 
 def sanitize_log_value(value: Any) -> str:

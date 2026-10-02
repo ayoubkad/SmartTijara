@@ -26,6 +26,7 @@ import logging
 import os
 import sys
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import asyncpg
 import redis.asyncio as aioredis
@@ -39,6 +40,10 @@ log = logging.getLogger("replay_dlq")
 
 DEAD_LETTER_KEY = os.getenv("CHAT_DEAD_KEY", "chat:dead")
 STREAM_KEY = os.getenv("CHAT_STREAM_KEY", "chat:events")
+
+
+class ConfigurationError(ValueError):
+    """Configuration messages contain property names, never credential values."""
 
 
 def parse_args():
@@ -83,20 +88,31 @@ def parse_args():
 
 async def get_redis_client() -> aioredis.Redis:
     redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-    redis_password = os.getenv("REDIS_PASSWORD", "SecretRedis_2026")
-    if redis_password and "@" not in redis_url and "://" in redis_url:
-        proto, rest = redis_url.split("://", 1)
-        redis_url = f"{proto}://:{redis_password}@{rest}"
-    return aioredis.from_url(redis_url, decode_responses=True)
+    redis_password = os.getenv("REDIS_PASSWORD")
+    try:
+        url_password = urlsplit(redis_url).password
+    except ValueError:
+        raise ConfigurationError("REDIS_URL must be a valid authenticated Redis URL") from None
+    if not redis_password and not url_password:
+        raise ConfigurationError("REDIS_PASSWORD or an authenticated REDIS_URL must be configured")
+    try:
+        # Pass separate credentials without interpolating them into a URI.
+        return aioredis.from_url(redis_url, password=redis_password, decode_responses=True)
+    except ValueError:
+        raise ConfigurationError("REDIS_URL must be a valid authenticated Redis URL") from None
 
 
 async def get_db_pool() -> Optional[asyncpg.Pool]:
+    password = os.getenv("POSTGRES_PASSWORD")
+    if not password:
+        # Keep this outside the connection fallback: missing credentials must fail.
+        raise ConfigurationError("POSTGRES_PASSWORD must be configured")
     try:
         pool = await asyncpg.create_pool(
             host=os.getenv("POSTGRES_HOST", "localhost"),
             port=int(os.getenv("POSTGRES_PORT", "5432")),
             user=os.getenv("POSTGRES_USER", "smarttijara_user"),
-            password=os.getenv("POSTGRES_PASSWORD", "TonMotDePasseSuperSecret123!"),
+            password=password,
             database=os.getenv("POSTGRES_DB", "smarttijara_db"),
             min_size=1,
             max_size=3,
@@ -105,7 +121,7 @@ async def get_db_pool() -> Optional[asyncpg.Pool]:
         )
         return pool
     except Exception as e:
-        log.warning("Could not connect to PostgreSQL (drift checks may be skipped): %s", e)
+        log.warning("Could not connect to PostgreSQL (drift checks may be skipped): %s", type(e).__name__)
         return None
 
 
@@ -383,10 +399,12 @@ async def run_replay(
 
 async def main_cli():
     args = parse_args()
-    redis = await get_redis_client()
-    pool = await get_db_pool()
+    redis = None
+    pool = None
 
     try:
+        redis = await get_redis_client()
+        pool = await get_db_pool()
         if args.list:
             await list_dlq(redis, pool, args.filter_term)
             return
@@ -410,10 +428,18 @@ async def main_cli():
         dlq_rem = await redis.xlen(DEAD_LETTER_KEY)
         print(f"  - Remaining DLQ messages: {dlq_rem}\n")
     finally:
-        await redis.aclose()
+        if redis is not None:
+            await redis.aclose()
         if pool:
             await pool.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main_cli())
+    try:
+        asyncio.run(main_cli())
+    except ConfigurationError as error:
+        log.error("%s", error)
+        sys.exit(1)
+    except Exception as error:
+        log.error("Replay failed (%s); check configuration and connectivity.", type(error).__name__)
+        sys.exit(1)

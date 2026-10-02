@@ -81,8 +81,8 @@ export default function LoginPage() {
       const response = await api.post<LoginResponse>('/api/auth/login', payload);
 
       if (response.status === 200 || response.status === 201) {
-        const { sellerId, token, name, redirectTo } = response.data;
-        authStorage.setSession(token, sellerId, name);
+        const { sellerId, name, redirectTo } = response.data;
+        authStorage.setSession(sellerId, name);
         router.replace(normalizePostLoginRedirect(redirectTo ?? '/dashboard/products'));
       }
     } catch (err) {

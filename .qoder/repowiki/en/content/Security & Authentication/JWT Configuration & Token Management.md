@@ -204,7 +204,7 @@ Operational notes:
 
 ### Authentication Filter and Security Integration
 - JwtAuthFilter:
-  - Extracts Authorization header or SSE access_token parameter.
+  - Extracts an explicit Authorization header for non-browser clients or the HttpOnly JWT cookie.
   - Validates Bearer scheme and non-empty token.
   - Calls JwtUtils.decode to obtain AuthenticatedSeller.
   - Enforces tenant header alignment with the authenticated seller.

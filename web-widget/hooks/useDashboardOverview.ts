@@ -196,6 +196,7 @@ export function useDashboardRealtime(sellerId: string | null) {
     };
 
     const stopConversations = subscribeToEventStream(conversationStreamUrl(), {
+      scope: sellerId,
       events: {
         'order.created': invalidate,
         'order.updated': invalidate,
@@ -207,7 +208,7 @@ export function useDashboardRealtime(sellerId: string | null) {
     // WhatsApp / agent status shares the same debounce and lifecycle.
     const stopWhatsApp = subscribeToEventStream(
       `${AI_API_BASE}/api/v1/settings/whatsapp-events?merchant_id=${encodeURIComponent(sellerId)}`,
-      { events: { 'state-change': invalidate, ready: invalidate } },
+      { scope: sellerId, events: { 'state-change': invalidate, ready: invalidate } },
     );
 
     return () => {

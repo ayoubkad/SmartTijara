@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ChatMessage, ConversationSummary, conversationStreamUrl } from '@/lib/api';
+import { authStorage, ChatMessage, ConversationSummary, conversationStreamUrl } from '@/lib/api';
 import { isConversationSummary, normalizeConversationSummary } from '../utils/isConversationSummary';
 import { subscribeToEventStream } from '@/lib/eventStream';
 
@@ -13,6 +13,7 @@ export interface StreamHandlers {
 }
 
 export function useConversationStream(handlers: StreamHandlers): StreamState {
+  const sellerId = authStorage.getSellerId();
   const [state, setState] = useState<StreamState>('connecting');
   const handlersRef = useRef(handlers);
 
@@ -21,8 +22,10 @@ export function useConversationStream(handlers: StreamHandlers): StreamState {
   }, [handlers]);
 
   useEffect(() => {
+    if (!sellerId) return;
     setState('connecting');
     return subscribeToEventStream(conversationStreamUrl(), {
+      scope: sellerId,
       onOpen: () => setState('live'),
       onError: () => setState('offline'),
       events: {
@@ -53,7 +56,7 @@ export function useConversationStream(handlers: StreamHandlers): StreamState {
         },
       },
     });
-  }, []);
+  }, [sellerId]);
 
   return state;
 }

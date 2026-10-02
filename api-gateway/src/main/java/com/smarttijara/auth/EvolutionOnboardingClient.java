@@ -134,10 +134,10 @@ public class EvolutionOnboardingClient {
             }
         }
         log.error(
-                "Failed to create Evolution instance after retries. instance={} status={} error={}",
+                "Failed to create Evolution instance after retries. instance={} status={} errorType={}",
                 instanceName,
                 ex.status(),
-                ex.getMessage()
+                ex.getClass().getSimpleName()
         );
         throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, SAFE_UPSTREAM_FAILURE_MESSAGE);
     }
@@ -145,9 +145,9 @@ public class EvolutionOnboardingClient {
     @Recover
     public String recoverCreateInstance(ResourceAccessException ex, String instanceName) {
         log.error(
-                "Failed to create Evolution instance due to network/timeout error after retries. instance={} error={}",
+                "Failed to create Evolution instance due to network/timeout error after retries. instance={} errorType={}",
                 instanceName,
-                ex.getMessage()
+                ex.getClass().getSimpleName()
         );
         throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, SAFE_UPSTREAM_FAILURE_MESSAGE);
     }
@@ -155,9 +155,9 @@ public class EvolutionOnboardingClient {
     @Recover
     public String recoverCreateInstance(Exception ex, String instanceName) {
         log.error(
-                "Failed to create Evolution instance due to unexpected error after retries. instance={} error={}",
+                "Failed to create Evolution instance due to unexpected error after retries. instance={} errorType={}",
                 instanceName,
-                ex.getMessage()
+                ex.getClass().getSimpleName()
         );
         throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, SAFE_UPSTREAM_FAILURE_MESSAGE);
     }
@@ -194,7 +194,7 @@ public class EvolutionOnboardingClient {
                         .toBodilessEntity();
                 log.info("Evolution instance logged out synchronously. instance={}", instanceName);
             } catch (Exception ex) {
-                log.debug("Evolution instance logout skipped/ignored. instance={} error={}", instanceName, ex.getMessage());
+                log.debug("Evolution instance logout skipped/ignored. instance={} errorType={}", instanceName, ex.getClass().getSimpleName());
             }
 
             executeDeleteInstance(instanceName);
@@ -203,10 +203,10 @@ public class EvolutionOnboardingClient {
             if (ex.status().value() == HttpStatus.NOT_FOUND.value()) {
                 log.debug("Evolution instance already gone. instance={}", instanceName);
             } else {
-                log.warn("Synchronous instance deletion failed. instance={} error={}", instanceName, ex.getMessage());
+                log.warn("Synchronous instance deletion failed. instance={} errorType={}", instanceName, ex.getClass().getSimpleName());
             }
         } catch (Exception ex) {
-            log.warn("Synchronous instance deletion error. instance={} error={}", instanceName, ex.getMessage());
+            log.warn("Synchronous instance deletion error. instance={} errorType={}", instanceName, ex.getClass().getSimpleName());
         }
     }
 
@@ -230,12 +230,12 @@ public class EvolutionOnboardingClient {
 
             Duration retryDelay = retryDelayFor(attempt);
             log.warn(
-                    "Evolution instance deletion failed; scheduling retry. instance={} attempt={} nextAttempt={} delaySeconds={} error={}",
+                    "Evolution instance deletion failed; scheduling retry. instance={} attempt={} nextAttempt={} delaySeconds={} errorType={}",
                     instanceName,
                     attempt,
                     attempt + 1,
                     retryDelay.toSeconds(),
-                    ex.getMessage()
+                    ex.getClass().getSimpleName()
             );
             scheduleDeleteAttempt(instanceName, attempt + 1, retryDelay);
         } catch (Exception ex) {
@@ -263,9 +263,9 @@ public class EvolutionOnboardingClient {
     @Recover
     public void recoverDeleteInstance(Exception ex, String instanceName) {
         log.error(
-                "CRITICAL: ORPHANED_WHATSAPP_INSTANCE — manual cleanup required. instance={} error={}",
+                "CRITICAL: ORPHANED_WHATSAPP_INSTANCE — manual cleanup required. instance={} errorType={}",
                 instanceName,
-                ex.getMessage()
+                ex.getClass().getSimpleName()
         );
         eventPublisher.publishEvent(new OrphanedInstanceEvent(instanceName));
         // Do NOT rethrow — compensation is best-effort.
@@ -393,8 +393,8 @@ public class EvolutionOnboardingClient {
                     .body(JsonNode.class);
             return extractConnectionState(response);
         } catch (Exception exception) {
-            log.warn("Failed to check WhatsApp instance connection state via Evolution API. instance={} error={}",
-                    instanceName, exception.getMessage());
+            log.warn("Failed to check WhatsApp instance connection state via Evolution API. instance={} errorType={}",
+                    instanceName, exception.getClass().getSimpleName());
             return InstanceConnectionState.UNKNOWN;
         }
     }
@@ -622,7 +622,7 @@ public class EvolutionOnboardingClient {
         try {
             return objectMapper.readTree(body);
         } catch (IOException exception) {
-            log.debug("Unable to parse Evolution API error body as JSON.", exception);
+            log.debug("Unable to parse Evolution API error body as JSON errorType={}", exception.getClass().getSimpleName());
             return null;
         }
     }

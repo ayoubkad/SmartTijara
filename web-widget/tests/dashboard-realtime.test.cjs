@@ -25,16 +25,14 @@ function setup() {
   if (eventStream._resetSharedStreamsForTesting) {
     eventStream._resetSharedStreamsForTesting();
   }
-  let currentSeller = null;
   const { useDashboardRealtime } = loadTypescript('hooks/useDashboardOverview.ts', {
     '@tanstack/react-query': { useQueryClient: () => client },
-    '@/lib/api': { conversationStreamUrl: () => `/api/conversations/stream?seller=${currentSeller || ''}` },
+    '@/lib/api': { conversationStreamUrl: () => '/api/conversations/stream' },
     '@/lib/eventStream': eventStream,
   }, globals);
   function Component({ sellerId }) { useDashboardRealtime(sellerId); return null; }
   let renderer;
   const render = (sellerId) => act(() => {
-    currentSeller = sellerId;
     const element = React.createElement(Component, { sellerId });
     if (renderer) renderer.update(element);
     else renderer = create(element);
@@ -84,6 +82,8 @@ test('seller changes close old streams and cancel pending refreshes', () => {
     env.render('seller-a');
     env.sources[0].emit('message');
     env.render('seller-b');
+    assert.equal(env.sources[0].url, env.sources[2].url);
+    assert.equal(env.sources.length, 4);
     env.flush();
     assert.ok(env.sources.slice(0, 2).every(s => s.closed));
     env.sources[0].emit('message'); // An already queued browser callback is harmless.

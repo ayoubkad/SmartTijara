@@ -106,7 +106,7 @@ public class SellerPersistenceService {
                     "smarttijara:wa:instance:" + sellerId
             ));
         } catch (Exception ex) {
-            log.error("Compensation: Redis cleanup failed sellerId={}", sellerId, ex);
+            log.error("Compensation: Redis cleanup failed sellerId={} errorType={}", sellerId, ex.getClass().getSimpleName());
         }
     }
 
@@ -259,8 +259,8 @@ public class SellerPersistenceService {
                     STATUS_CACHE_TTL
             );
         } catch (Exception e) {
-            log.warn("Failed to set WhatsApp READY status in Redis after DB commit sellerId={} error={}",
-                    sellerId, e.getMessage());
+            log.warn("Failed to set WhatsApp READY status in Redis after DB commit sellerId={} errorType={}",
+                    sellerId, e.getClass().getSimpleName());
         }
     }
 

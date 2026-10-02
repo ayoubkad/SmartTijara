@@ -48,7 +48,7 @@ public class AbandonedOnboardingCleanupJob {
                 sellerPersistenceService.deleteSeller(sellerId);
                 statusKeysToDelete.add(WhatsAppRedisStatePublisher.statusKey(sellerId));
             } catch (Exception deleteError) {
-                log.error("Abandoned onboarding cleanup: failed to delete seller={}", sellerId, deleteError);
+                log.error("Abandoned onboarding cleanup: failed to delete seller={} errorType={}", sellerId, deleteError.getClass().getSimpleName());
             }
         }
 
@@ -57,8 +57,8 @@ public class AbandonedOnboardingCleanupJob {
                 Long removed = redisTemplate.delete(statusKeysToDelete);
                 log.info("Abandoned onboarding cleanup: removed {} Redis status key(s)", removed);
             } catch (Exception redisError) {
-                log.error("Abandoned onboarding cleanup: Redis status key purge failed count={}",
-                        statusKeysToDelete.size(), redisError);
+                log.error("Abandoned onboarding cleanup: Redis status key purge failed count={} errorType={}",
+                        statusKeysToDelete.size(), redisError.getClass().getSimpleName());
             }
         }
     }

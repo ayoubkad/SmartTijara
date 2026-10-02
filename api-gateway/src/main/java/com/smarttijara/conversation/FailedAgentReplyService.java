@@ -43,7 +43,8 @@ public class FailedAgentReplyService {
             failedAgentReplyRepository.save(failedReply);
             log.info("Saved failed agent reply to dead-letter queue for sellerId={}, phone={}", sellerId, phone);
         } catch (Exception e) {
-            log.error("CRITICAL: Could not persist failed agent reply to dead-letter queue for sellerId={}, phone={}, error={}", sellerId, phone, e.getMessage(), e);
+            log.error("CRITICAL: Could not persist failed agent reply to dead-letter queue for sellerId={}, errorType={}",
+                    sellerId, e.getClass().getSimpleName());
         }
     }
 
@@ -79,7 +80,8 @@ public class FailedAgentReplyService {
         try {
             selfProvider.getObject().tryDeliverReply(reply);
         } catch (Exception e) {
-            log.warn("DLQ Recovery Failed: Still cannot send reply for id={}, phone={}. Error: {}", reply.getId(), reply.getPhone(), e.getMessage());
+            log.warn("DLQ Recovery Failed: Still cannot send reply for id={} errorType={}",
+                    reply.getId(), e.getClass().getSimpleName());
         }
     }
 

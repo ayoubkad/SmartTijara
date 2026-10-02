@@ -249,12 +249,20 @@ class GoogleOAuthSecurityIntegrationTest {
     }
 
     @Test
-    void sessionBootstrapReturnsTheAuthenticatedJwtWithoutRenewingIt() throws Exception {
+    void conversationStreamRequiresCookieOrExplicitBearerAndRejectsQueryOnlyAuthentication() throws Exception {
+        mvc.perform(get("/api/conversations/stream").cookie(jwtCookie()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.sellerId").value(SELLER_ID.toString()));
+        mvc.perform(get("/api/conversations/stream").param("access_token", "existing-smarttijara-jwt"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void sessionBootstrapReturnsMetadataWithoutExposingOrRenewingTheJwt() throws Exception {
         when(authService.getSession(SELLER_ID, "existing-smarttijara-jwt")).thenReturn(new AuthDTOs.AuthResponse(
                 "existing-smarttijara-jwt", SELLER_ID, seller.getName(), seller.getWhatsAppStatus(), "/dashboard"));
         MvcResult result = mvc.perform(get("/api/auth/session").cookie(jwtCookie()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").value("existing-smarttijara-jwt"))
+                .andExpect(jsonPath("$.token").doesNotExist())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andReturn();
         assertThat(result.getResponse().getHeaders("Set-Cookie"))
@@ -372,7 +380,7 @@ class GoogleOAuthSecurityIntegrationTest {
 
     @RestController
     static class ProbeController {
-        @GetMapping({"/api/products", "/api/conversations"})
+        @GetMapping({"/api/products", "/api/conversations", "/api/conversations/stream"})
         java.util.Map<String, String> protectedResource() {
             AuthenticatedSeller seller = AuthenticatedSellerResolver.currentSeller().orElseThrow();
             return java.util.Map.of("sellerId", seller.sellerId().toString());

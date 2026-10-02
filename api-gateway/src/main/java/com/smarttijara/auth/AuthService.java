@@ -88,7 +88,7 @@ public class AuthService {
 
             token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
         } catch (RuntimeException registrationStateError) {
-            log.error("Registration setup failed sellerId={}, rolling back seller", sellerId, registrationStateError);
+            log.error("Registration setup failed sellerId={}, rolling back seller errorType={}", sellerId, registrationStateError.getClass().getSimpleName());
             compensateRegistrationSetup(sellerId);
             throw new RegistrationFailedException("Failed to complete registration.", registrationStateError);
         }
@@ -325,7 +325,7 @@ public class AuthService {
             // the browser while preserving the distributed provisioning lock.
             whatsAppProvisioningService.retrySellerInstance(sellerId, instanceName);
         } catch (RuntimeException provisioningStartError) {
-            log.error("Could not start WhatsApp provisioning retry sellerId={}", sellerId, provisioningStartError);
+            log.error("Could not start WhatsApp provisioning retry sellerId={} errorType={}", sellerId, provisioningStartError.getClass().getSimpleName());
             whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, WHATSAPP_PROVISIONING_FAILED_MESSAGE);
         }
 
@@ -337,7 +337,7 @@ public class AuthService {
         try {
             sellerPersistenceService.deleteSeller(sellerId);
         } catch (Exception ex) {
-            log.error("CRITICAL: compensation failed to delete seller={} — manual cleanup required", sellerId, ex);
+            log.error("CRITICAL: compensation failed to delete seller={} — manual cleanup required errorType={}", sellerId, ex.getClass().getSimpleName());
         }
     }
 
@@ -352,7 +352,7 @@ public class AuthService {
                     "smarttijara:wa:instance:" + sellerId
             ));
         } catch (Exception ex) {
-            log.error("Compensation: Redis cleanup failed sellerId={}", sellerId, ex);
+            log.error("Compensation: Redis cleanup failed sellerId={} errorType={}", sellerId, ex.getClass().getSimpleName());
         }
     }
 

@@ -84,10 +84,10 @@ public class NotificationController {
                 ));
                 return ResponseEntity.ok().build();
             } catch (com.smarttijara.order.InsufficientStockException | com.smarttijara.order.DiscountNotAllowedException e) {
-                log.warn("Order creation rejected via notify-seller: {}", e.getMessage());
+                log.warn("Order creation rejected via notify-seller: {}", e.getClass().getSimpleName());
                 throw e;
             } catch (Exception e) {
-                log.warn("OrderService could not process notify-seller request directly (fallback to legacy notify): {}", e.getMessage());
+                log.warn("OrderService could not process notify-seller request directly (fallback to legacy notify): {}", e.getClass().getSimpleName());
             }
         }
 
@@ -135,7 +135,7 @@ public class NotificationController {
             // On send failure, drop the idempotency key so a legitimate retry
             // from upstream actually reaches the seller.
             redisTemplate.delete(idempotencyKey);
-            log.error("Failed to send WhatsApp notification to seller {}", seller.getId(), e);
+            log.error("Failed to send WhatsApp notification to seller {} errorType={}", seller.getId(), e.getClass().getSimpleName());
         }
 
         return ResponseEntity.ok().build();

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_BROWSER_CHANNEL ? { channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL } : {}) });
   const page = await browser.newPage({
     viewport: { width: 1600, height: 1000 },
   });
@@ -65,7 +65,6 @@ const { chromium } = require('playwright');
     createdAt: new Date(Date.now() - (12 - index) * 60000).toISOString(),
   }));
   await page.addInitScript(() => {
-    localStorage.setItem('token', 'ui-test-token');
     localStorage.setItem('sellerId', 'seller-test');
     window.testStreams = [];
     window.EventSource = class extends EventTarget {

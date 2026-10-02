@@ -39,7 +39,7 @@ public class EvolutionWebhookController {
             rawNode = objectMapper.readTree(sanitizedBody);
             payload = objectMapper.treeToValue(rawNode, EvolutionWebhookPayload.class);
         } catch (Exception e) {
-            log.warn("Failed to parse Evolution webhook payload sellerId={} error={}", sellerId, LogSanitizer.sanitize(e.getMessage()));
+            log.warn("Failed to parse Evolution webhook payload sellerId={} errorType={}", sellerId, e.getClass().getSimpleName());
             return ResponseEntity.ok().build();
         }
 
@@ -78,7 +78,7 @@ public class EvolutionWebhookController {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Void> handleMalformedPayload(HttpMessageNotReadableException exception) {
-        log.warn("Malformed Evolution webhook payload received", exception);
+        log.warn("Malformed Evolution webhook payload received errorType={}", exception.getClass().getSimpleName());
         return ResponseEntity.ok().build();
     }
 

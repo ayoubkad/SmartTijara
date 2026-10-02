@@ -28,7 +28,7 @@ async function setupPhone({ sessionRedirect = '/auth/phone', post } = {}) {
       authStorage: { clearSession: () => { cleared = true; } },
       normalizePostLoginRedirect: destination => destination,
       restoreAuthenticatedSession: async () => ({
-        sellerId: 'seller-test', name: 'Merchant', token: 'test-jwt',
+        sellerId: 'seller-test', name: 'Merchant',
         redirectTo: ++sessions === 1 ? sessionRedirect : '/auth/onboarding',
       }),
     },

@@ -137,8 +137,8 @@ public class EvolutionApiService {
 
         // 1. SSRF Guard: Validate media URL is a safe public HTTPS endpoint
         if (!com.smarttijara.security.UrlSecurityValidator.isSafePublicHttpsUrl(mediaUrl)) {
-            log.warn("🚨 [SSRF Guard] Rejected unsafe mediaUrl={} for sellerId={}, userId={}. Falling back to text message.",
-                    LogSanitizer.sanitize(mediaUrl), sellerId, LogSanitizer.maskPhone(userId));
+            log.warn("🚨 [SSRF Guard] Rejected unsafe media URL for sellerId={}, userId={}. Falling back to text message.",
+                    sellerId, LogSanitizer.maskPhone(userId));
             sendTextMessage(sellerId, userId, caption);
             return;
         }
@@ -181,7 +181,7 @@ public class EvolutionApiService {
             }
         } catch (Exception mediaEx) {
             log.warn("⚠️ [Media Delivery Failed - Fallback to Text] WhatsApp media dispatch failed for sellerId={}, userId={}: {}. Falling back to sendTextMessage.",
-                    sellerId, LogSanitizer.maskPhone(userId), mediaEx.getMessage());
+                    sellerId, LogSanitizer.maskPhone(userId), mediaEx.getClass().getSimpleName());
             sendTextMessage(sellerId, userId, caption);
         }
     }
@@ -295,11 +295,11 @@ public class EvolutionApiService {
             if (ex.status() != null && ex.status().value() == HttpStatus.NOT_FOUND.value()) {
                 log.debug("Evolution instance already deleted or not found: instance={}", instanceName);
             } else {
-                log.warn("Evolution API returned error while deleting instance: instance={} status={} error={}",
-                        instanceName, ex.status(), ex.getMessage());
+                log.warn("Evolution API returned error while deleting instance: instance={} status={} errorType={}",
+                        instanceName, ex.status(), ex.getClass().getSimpleName());
             }
         } catch (Exception ex) {
-            log.warn("Failed to delete Evolution instance: instance={} error={}", instanceName, ex.getMessage());
+            log.warn("Failed to delete Evolution instance: instance={} errorType={}", instanceName, ex.getClass().getSimpleName());
         }
     }
 

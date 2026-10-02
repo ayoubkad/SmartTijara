@@ -1,4 +1,6 @@
 export interface StreamOptions {
+  /** Non-sensitive account identity; never appended to the network URL. */
+  scope?: string;
   events: Record<string, (event: MessageEvent) => void>;
   onOpen?: () => void;
   onError?: () => void;
@@ -6,6 +8,7 @@ export interface StreamOptions {
 }
 
 interface SharedStreamEntry {
+  key: string;
   url: string;
   source?: EventSource;
   refCount: number;
@@ -47,7 +50,7 @@ function disposeEntry(entry: SharedStreamEntry) {
   }
   entry.subscribers.clear();
   entry.registeredEvents.clear();
-  sharedStreams.delete(entry.url);
+  if (sharedStreams.get(entry.key) === entry) sharedStreams.delete(entry.key);
 }
 
 function handleError(entry: SharedStreamEntry) {
@@ -107,7 +110,7 @@ function connect(entry: SharedStreamEntry) {
   }
 
   try {
-    const current = new EventSource(entry.url);
+    const current = new EventSource(entry.url, { withCredentials: true });
     entry.source = current;
 
     current.onopen = () => {
@@ -141,21 +144,23 @@ function connect(entry: SharedStreamEntry) {
 
 /**
  * Shared singleton / ref-counted EventSource manager.
- * Multiple subscribers to the same URL share a single underlying EventSource.
+ * Subscribers share a connection only within the same URL and account scope.
  */
 export function subscribeToEventStream(url: string, options: StreamOptions): () => void {
   const gracePeriodMs = options.gracePeriodMs ?? 200;
-  let entry = sharedStreams.get(url);
+  const key = JSON.stringify([url, options.scope ?? null]);
+  let entry = sharedStreams.get(key);
 
   if (!entry) {
     entry = {
+      key,
       url,
       refCount: 0,
       subscribers: new Map(),
       failures: 0,
       registeredEvents: new Set(),
     };
-    sharedStreams.set(url, entry);
+    sharedStreams.set(key, entry);
   }
 
   // Cancel any pending grace period disposal
@@ -211,15 +216,14 @@ export function subscribeToEventStream(url: string, options: StreamOptions): () 
   };
 }
 
-export function _resetSharedStreamsForTesting(): void {
-  for (const entry of sharedStreams.values()) {
-    if (entry.graceTimer) clearTimeout(entry.graceTimer);
-    if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
-    if (entry.source) {
-      try {
-        entry.source.close();
-      } catch {}
-    }
+/** Auth transitions must end connections opened under the previous cookie. */
+export function closeEventStreams(): void {
+  for (const entry of Array.from(sharedStreams.values())) {
+    entry.refCount = 0;
+    disposeEntry(entry);
   }
-  sharedStreams.clear();
+}
+
+export function _resetSharedStreamsForTesting(): void {
+  closeEventStreams();
 }

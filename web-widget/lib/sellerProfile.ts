@@ -45,10 +45,6 @@ export function getCachedWhatsAppStatus(): WhatsAppProvisioningStatus | null {
  * calls (e.g. polling ticks) always get fresh data.
  */
 export async function fetchSellerProfile(): Promise<ProfileResponse | null> {
-  if (!authStorage.getToken()) {
-    return null;
-  }
-
   // Deduplication: if a request is already in flight, return the existing Promise.
   // This prevents layout + hooks + event listeners from stacking concurrent calls.
   if (inFlightProfilePromise !== null) {
@@ -63,7 +59,6 @@ export async function fetchSellerProfile(): Promise<ProfileResponse | null> {
     const profile = response.data ?? null;
     if (profile?.name) {
       authStorage.setSession(
-          authStorage.getToken()!,
           profile.id,
           profile.name
       );

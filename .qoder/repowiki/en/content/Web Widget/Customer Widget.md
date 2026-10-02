@@ -243,7 +243,7 @@ class ApiModule {
 +extractErrorMessage(err, fallback)
 }
 class AuthStorage {
-+getToken()
++getSellerId()
 +getSellerId()
 +setSession(token, sellerId, name)
 +clearSession()

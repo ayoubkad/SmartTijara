@@ -4,10 +4,11 @@ import axios, {
   AxiosResponse,
 } from 'axios';
 import { installReadRateLimitRetry } from './rateLimitRetry';
+import { closeEventStreams } from './eventStream';
 
 // ─── Auth Storage ────────────────────────────────────────────────────────────
 
-const TOKEN_KEY = 'token';
+const LEGACY_TOKEN_KEY = 'token';
 const SELLER_ID_KEY = 'sellerId';
 const SELLER_NAME_KEY = 'seller_name';
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
@@ -59,16 +60,34 @@ async function ensureCsrfCookie(): Promise<void> {
 // FIX[5]: guard SSR pour tous les accès localStorage
 const isBrowserEnv = typeof window !== 'undefined';
 
-export const authStorage = {
-  getToken: (): string | null =>
-      isBrowserEnv ? localStorage.getItem(TOKEN_KEY) : null,
+/** Remove JWTs left by older frontend versions without ever reading them. */
+function clearLegacyBrowserToken(): void {
+  if (!isBrowserEnv) return;
+  try { localStorage.removeItem(LEGACY_TOKEN_KEY); } catch {}
+  try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); } catch {}
+}
 
+clearLegacyBrowserToken();
+
+if (isBrowserEnv) {
+  window.addEventListener('storage', event => {
+    if (event.key === SELLER_ID_KEY || event.key === null) {
+      closeEventStreams();
+      // Re-establish the cookie-authoritative identity and discard old caches.
+      window.location.reload();
+    }
+  });
+}
+
+/** UI metadata only; authentication is established by the HttpOnly cookie. */
+export const authStorage = {
   getSellerId: (): string | null =>
       isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null,
 
-  setSession: (token: string, sellerId: string, name?: string): void => {
+  setSession: (sellerId: string, name?: string): void => {
+    clearLegacyBrowserToken();
     if (isBrowserEnv) {
-      localStorage.setItem(TOKEN_KEY, token);
+      if (localStorage.getItem(SELLER_ID_KEY) !== sellerId) closeEventStreams();
       localStorage.setItem(SELLER_ID_KEY, sellerId);
       if (name) {
         localStorage.setItem(SELLER_NAME_KEY, name);
@@ -77,10 +96,12 @@ export const authStorage = {
   },
 
   clearSession: (): void => {
+    closeEventStreams();
+    clearLegacyBrowserToken();
     if (isBrowserEnv) {
-      localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(SELLER_ID_KEY);
       localStorage.removeItem(SELLER_NAME_KEY);
+      try { sessionStorage.removeItem('seller_whatsapp_status'); } catch {}
     }
   },
 };
@@ -119,7 +140,6 @@ export interface RegisterRequest {
 }
 
 export interface RegisterResponse {
-  token: string;
   sellerId: string;
   name: string;
   qrCodeBase64: string | null;
@@ -133,7 +153,6 @@ export interface LoginRequest {
 }
 
 export interface LoginResponse {
-  token: string;
   sellerId: string;
   name: string;
   whatsappProvisioningStatus?: WhatsAppProvisioningStatus;
@@ -287,11 +306,8 @@ const api = axios.create({
 
 /** Restores the same browser session used by password login from the JWT cookie. */
 export async function restoreAuthenticatedSession(): Promise<LoginResponse> {
-  const { data } = await api.get<LoginResponse>('/api/auth/session', {
-    // A previous tab's bearer must not supersede the OAuth callback's cookie.
-    headers: { Authorization: false },
-  });
-  authStorage.setSession(data.token, data.sellerId, data.name);
+  const { data } = await api.get<LoginResponse>('/api/auth/session');
+  authStorage.setSession(data.sellerId, data.name);
   return data;
 }
 
@@ -333,12 +349,6 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
       }
     }
 
-    if (!config.headers.has('Authorization')) {
-      const token = authStorage.getToken();
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
-      }
-    }
     return config;
     // No error handler here; Axios naturally propagates the error.
   });
@@ -457,12 +467,7 @@ export async function sendConversationMessage(
 }
 
 export function conversationStreamUrl(): string {
-  const url = new URL('/api/conversations/stream', API_BASE_URL);
-  const token = authStorage.getToken();
-  if (token) {
-    url.searchParams.set('access_token', token);
-  }
-  return url.toString();
+  return new URL('/api/conversations/stream', API_BASE_URL).toString();
 }
 
 // ─── Customers ──────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@ import asyncio
 import pytest
 import time
 import json
+import os
 from unittest.mock import AsyncMock, patch, MagicMock, ANY
 from app.chat_worker import chat_worker, STREAM_KEY, GROUP_NAME, GUARDIAN_SET, MESSAGE_BUFFER_MAX_SIZE, CHAT_LOCK_TIMEOUT_SECONDS
 from app.main import BufferedMessage, GeminiMaxQuotaExhaustedError
@@ -849,7 +850,7 @@ async def test_internal_auth_header_injection_in_chat_worker():
 
     headers = get_gateway_internal_headers()
     assert "X-SmartTijara-Internal-Secret" in headers
-    assert headers["X-SmartTijara-Internal-Secret"] == "smarttijara-internal-service-secret-at-least-32-chars-2026!"
+    assert headers["X-SmartTijara-Internal-Secret"] == os.environ["SMARTTIJARA_INTERNAL_API_SECRET"]
 
     # Gateway internal endpoint
     kwargs = _inject_internal_auth_headers("http://api-gateway:8080/api/internal/chat/log-message", {})
@@ -1035,5 +1036,3 @@ def test_arabic_unicode_escape_mojibake_immunity():
     assert "حاسوب" in text
     assert "بوصة" in text
     assert pid == "p1"
-
-

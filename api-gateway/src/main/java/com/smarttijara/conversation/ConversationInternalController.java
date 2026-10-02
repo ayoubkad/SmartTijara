@@ -49,8 +49,8 @@ public class ConversationInternalController {
         try {
             redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
         } catch (Exception exception) {
-            log.warn("Failed to invalidate dashboard overview cache after upsert sellerId={} error={}",
-                    sellerId, exception.getMessage());
+            log.warn("Failed to invalidate dashboard overview cache after upsert sellerId={} errorType={}",
+                    sellerId, exception.getClass().getSimpleName());
         }
     }
 }

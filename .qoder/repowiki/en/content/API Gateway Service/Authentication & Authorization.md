@@ -112,7 +112,7 @@ PEC --> AS
 - AuthService: Implements registration, login, profile updates, and onboarding state management using Redis and JWT.
 - JwtUtils: Generates and validates JWT tokens with issuer, TTL, and claims mapping.
 - JwtBeanConfiguration: Provides JwtDecoder and JwtEncoder beans wired from GatewaySecurityProperties.
-- JwtAuthFilter: Extracts Bearer tokens from Authorization headers or SSE access_token parameter, decodes JWT, enforces tenant header alignment, and populates SecurityContext.
+- JwtAuthFilter: Extracts Bearer tokens from explicit Authorization headers for non-browser clients or the HttpOnly JWT cookie, decodes JWT, enforces tenant header alignment, and populates SecurityContext.
 - SecurityConfig: Defines stateless security policy, CSRF handling, CORS, and filter chain order.
 - TenantContextEnrichmentFilter: Injects tenant and seller identifiers into downstream headers and attributes.
 - GatewaySecurityProperties: Centralized configuration for JWT secret, issuer, claims, and tenant header names.

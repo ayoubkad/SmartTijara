@@ -119,10 +119,10 @@ public class LiveChatDebouncer {
 
             scheduleFlush(request.sellerId(), request.phone(), DEBOUNCE_MS);
         } catch (JsonProcessingException e) {
-            log.error("Failed to serialize message for debouncing", e);
+            log.error("Failed to serialize message for debouncing errorType={}", e.getClass().getSimpleName());
         } catch (Exception e) {
-            log.error("Failed to enqueue live chat message for debouncing sellerId={} phone={}",
-                    request.sellerId(), LogSanitizer.sanitize(request.phone()), e);
+            log.error("Failed to enqueue live chat message for debouncing sellerId={} phone={} errorType={}",
+                    request.sellerId(), LogSanitizer.sanitize(request.phone()), e.getClass().getSimpleName());
         }
     }
 
@@ -150,8 +150,8 @@ public class LiveChatDebouncer {
         try {
             flushResult = drainDueMessages(sellerId, phone);
         } catch (Exception e) {
-            log.error("Error while checking debounced live chat buffer for sellerId={} phone={}",
-                    sellerId, LogSanitizer.sanitize(phone), e);
+            log.error("Error while checking debounced live chat buffer for sellerId={} phone={} errorType={}",
+                    sellerId, LogSanitizer.sanitize(phone), e.getClass().getSimpleName());
             return;
         }
 
@@ -169,7 +169,7 @@ public class LiveChatDebouncer {
                     try {
                         return objectMapper.readValue(json, InternalChatController.LogMessageRequest.class);
                     } catch (JsonProcessingException e) {
-                        log.error("Failed to deserialize buffered message", e);
+                        log.error("Failed to deserialize buffered message errorType={}", e.getClass().getSimpleName());
                         return null;
                     }
                 })
@@ -261,7 +261,7 @@ public class LiveChatDebouncer {
                     lockToken
             );
         } catch (Exception e) {
-            log.warn("Failed to release live chat debounce lock {}", lockKey, e);
+            log.warn("Failed to release live chat debounce lock {} errorType={}", lockKey, e.getClass().getSimpleName());
         }
     }
 
@@ -278,8 +278,8 @@ public class LiveChatDebouncer {
                     aiCallExecutor
             );
         } catch (RejectedExecutionException e) {
-            log.error("AI executor rejected debounced inference for sellerId={} phone={}",
-                    sellerId, LogSanitizer.sanitize(phone), e);
+            log.error("AI executor rejected debounced inference for sellerId={} phone={} errorType={}",
+                    sellerId, LogSanitizer.sanitize(phone), e.getClass().getSimpleName());
         }
     }
 
@@ -328,7 +328,7 @@ public class LiveChatDebouncer {
                 conversationService.recordAiReply(sellerId, phone, aiResponse.agentReply());
             }
         } catch (Exception e) {
-            log.error("Failed to trigger AI inference for debounced messages", e);
+            log.error("Failed to trigger AI inference for debounced messages errorType={}", e.getClass().getSimpleName());
         }
     }
 }

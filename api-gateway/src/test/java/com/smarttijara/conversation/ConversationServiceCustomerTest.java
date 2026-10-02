@@ -11,6 +11,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.PhoneNormalizer;
+import com.smarttijara.testsupport.SafeLogCapture;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.time.Instant;
 import java.util.List;
@@ -76,6 +77,31 @@ class ConversationServiceCustomerTest {
             TransactionSynchronizationManager.clearSynchronization();
         }
         TransactionSynchronizationManager.setActualTransactionActive(false);
+    }
+
+    @Test
+    void escalationPreservesStateWithoutLoggingUpstreamDiagnosticReason() {
+        String phone = "212600000000";
+        String marker = "synthetic-private-escalation-marker";
+        Conversation existing = new Conversation();
+        existing.setId(UUID.randomUUID());
+        existing.setSellerId(sellerId);
+        existing.setCustomerPhone(phone);
+        existing.setStatus(MessageClassifier.AI_HANDLING);
+        existing.setPriorityScore(0);
+        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, phone))
+                .thenReturn(Optional.of(existing));
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        stubConversationPublish();
+
+        try (SafeLogCapture logs = new SafeLogCapture(ConversationService.class)) {
+            ConversationDTOs.ConversationSummary result = conversationService.escalateToRequiresAttention(sellerId, phone, marker);
+            assertThat(result.status()).isEqualTo(MessageClassifier.REQUIRES_ATTENTION);
+            assertThat(existing.getPreviousStatus()).isEqualTo(MessageClassifier.AI_HANDLING);
+            assertThat(existing.getLastMessage()).doesNotContain(marker);
+            verify(conversationRepository).save(existing);
+            logs.assertSafe(marker);
+        }
     }
 
     @Test

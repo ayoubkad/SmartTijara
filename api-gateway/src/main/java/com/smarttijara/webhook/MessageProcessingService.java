@@ -255,7 +255,7 @@ public class MessageProcessingService {
                         }
                     } catch (Exception e) {
                         log.warn("⚠️ [Deduplication Fail-Open] Redis error during deduplication check for sellerId={}, messageId={}: {}. Proceeding with processing.",
-                                sellerId, logSafe(messageId), e.getMessage());
+                                sellerId, logSafe(messageId), e.getClass().getSimpleName());
                     }
                 }
 
@@ -324,20 +324,15 @@ public class MessageProcessingService {
                             if ("audio".equals(media.messageType())) {
                                 streamData.put("seconds", media.seconds() != null ? media.seconds().toString() : "0");
                             }
-                            log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
-                                    logSafe(media.messageType()), logSafe(effectiveMessageId), logSafe(media.mediaKey()),
+                            log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mimetype={}",
+                                    logSafe(media.messageType()), logSafe(effectiveMessageId),
                                     logSafe(media.mimetype()));
                         } else {
                             String messageText = extractMessageText(msgContent);
                             if (!StringUtils.hasText(messageText)) {
-                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', unknownKeys={}) rawMessage={} for messageId={}",
+                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} unknownKeys={} for messageId={}",
                                         msgContent != null ? "present" : "null",
-                                        logSafe(msgContent != null ? msgContent.conversation() : "N/A"),
-                                        logSafe(msgContent != null && msgContent.extendedTextMessage() != null
-                                                ? msgContent.extendedTextMessage().text()
-                                                : "null"),
                                         logSafe(msgContent != null ? msgContent.unknownKeys() : "N/A"),
-                                        logSafe(rawWebhookMessage != null ? rawWebhookMessage.toString() : "null"),
                                         logSafe(effectiveMessageId));
                                 continue;
                             }
@@ -365,8 +360,8 @@ public class MessageProcessingService {
                                     effectiveMessageId
                             );
                         } catch (Exception exception) {
-                            log.error("Failed to reopen conversation if resolved sellerId={} phone={} error={}",
-                                    sellerId, senderPhone, logSafe(exception.getMessage()));
+                            log.error("Failed to reopen conversation if resolved sellerId={} phone={} errorType={}",
+                                    sellerId, senderPhone, exception.getClass().getSimpleName());
                         }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
@@ -374,8 +369,8 @@ public class MessageProcessingService {
                         releaseProcessingLock(processingKey, processingToken);
                     }
                 } catch (Exception exception) {
-                    log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} error={}",
-                            logSafe(effectiveMessageId), sellerId, logSafe(exception.getMessage()));
+                    log.error("🔍 DEBUG WEBHOOK: Exception during processing for messageId={} sellerId={} errorType={}",
+                            logSafe(effectiveMessageId), sellerId, exception.getClass().getSimpleName());
                 }
             }
         } finally {
@@ -387,9 +382,9 @@ public class MessageProcessingService {
         try {
             redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
         } catch (Exception exception) {
-            log.warn("Failed to invalidate dashboard overview cache sellerId={} error={}",
+            log.warn("Failed to invalidate dashboard overview cache sellerId={} errorType={}",
                     sellerId,
-                    logSafe(exception.getMessage()));
+                    exception.getClass().getSimpleName());
         }
     }
 
@@ -436,9 +431,9 @@ public class MessageProcessingService {
                 scheduleActivationRetry(sellerId, instanceName, 0);
             }
         } catch (Exception exception) {
-            log.warn("Failed to mark WhatsApp connected sellerId={} error={}",
+            log.warn("Failed to mark WhatsApp connected sellerId={} errorType={}",
                     sellerId,
-                    logSafe(exception.getMessage()));
+                    exception.getClass().getSimpleName());
         }
     }
 
@@ -474,8 +469,8 @@ public class MessageProcessingService {
                     scheduleActivationRetry(sellerId, instanceName, attemptIndex + 1);
                 }
             } catch (Exception ex) {
-                log.warn("Async activation retry error sellerId={} attempt={} error={}",
-                        sellerId, attemptIndex + 1, logSafe(ex.getMessage()));
+                log.warn("Async activation retry error sellerId={} attempt={} errorType={}",
+                        sellerId, attemptIndex + 1, ex.getClass().getSimpleName());
                 scheduleActivationRetry(sellerId, instanceName, attemptIndex + 1);
             }
         }, delayMs, TimeUnit.MILLISECONDS);
@@ -525,8 +520,7 @@ public class MessageProcessingService {
         }
 
         String alertText = messageNode.asText();
-        log.warn("Evolution API instance alert payload received sellerId={} message={}",
-                sellerId, logSafe(alertText));
+        log.warn("Evolution API instance alert received sellerId={}", sellerId);
 
         if (isTerminalSessionAlert(alertText)) {
             markWhatsappDisconnected(sellerId, instanceName);
@@ -548,8 +542,8 @@ public class MessageProcessingService {
         try {
             return objectMapper.treeToValue(messageNode, EvolutionWebhookPayload.MessageContent.class);
         } catch (Exception exception) {
-            log.warn("Failed to map Evolution message object to MessageContent error={}",
-                    logSafe(exception.getMessage()));
+            log.warn("Failed to map Evolution message object to MessageContent errorType={}",
+                    exception.getClass().getSimpleName());
             return null;
         }
     }
@@ -569,9 +563,9 @@ public class MessageProcessingService {
             String resolvedInstance = resolveInstanceNameSafe(sellerId, instanceName);
             evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhookAsync(resolvedInstance, sellerId, true);
         } catch (Exception exception) {
-            log.warn("Failed to mark WhatsApp disconnected sellerId={} error={}",
+            log.warn("Failed to mark WhatsApp disconnected sellerId={} errorType={}",
                     sellerId,
-                    logSafe(exception.getMessage()));
+                    exception.getClass().getSimpleName());
         }
     }
 
@@ -667,10 +661,8 @@ public class MessageProcessingService {
         }
 
         if (dataNode.has("statusCode") && dataNode.get("statusCode").asInt() >= 400) {
-            log.warn("Evolution API returned error payload for qrcode.updated event sellerId={} statusCode={} message={}",
-                    sellerId,
-                    dataNode.get("statusCode").asInt(),
-                    dataNode.path("message").asText("Unknown error"));
+            log.warn("Evolution API returned error payload for qrcode.updated event sellerId={} statusCode={}",
+                    sellerId, dataNode.get("statusCode").asInt());
             return;
         }
 
@@ -690,9 +682,9 @@ public class MessageProcessingService {
                     WHATSAPP_QRCODE_KEY_PREFIX + sellerId,
                     WHATSAPP_QRCODE_TTL.toSeconds());
         } catch (Exception exception) {
-            log.warn("Failed to store WhatsApp QR code sellerId={} error={}",
+            log.warn("Failed to store WhatsApp QR code sellerId={} errorType={}",
                     sellerId,
-                    logSafe(exception.getMessage()));
+                    exception.getClass().getSimpleName());
             return;
         }
 
@@ -736,9 +728,9 @@ public class MessageProcessingService {
             firstAlert = redisTemplate.opsForValue()
                     .setIfAbsent(WHATSAPP_QRCODE_ALERT_KEY_PREFIX + sellerId, "1", WHATSAPP_QRCODE_ALERT_TTL);
         } catch (Exception exception) {
-            log.warn("Failed to set WhatsApp QR alert flag sellerId={} error={}",
+            log.warn("Failed to set WhatsApp QR alert flag sellerId={} errorType={}",
                     sellerId,
-                    logSafe(exception.getMessage()));
+                    exception.getClass().getSimpleName());
         }
 
         if (firstAlert != null && !firstAlert) {
@@ -762,9 +754,9 @@ public class MessageProcessingService {
                     .filter(StringUtils::hasText)
                     .orElse(null);
         } catch (Exception exception) {
-            log.warn("Failed to resolve seller phone sellerId={} error={}",
+            log.warn("Failed to resolve seller phone sellerId={} errorType={}",
                     sellerId,
-                    logSafe(exception.getMessage()));
+                    exception.getClass().getSimpleName());
             return null;
         }
     }
@@ -903,7 +895,7 @@ public class MessageProcessingService {
             ImageIO.write(image, "PNG", outputStream);
             return Base64.getEncoder().encodeToString(outputStream.toByteArray());
         } catch (WriterException | IOException exception) {
-            log.warn("Failed to render raw WhatsApp QR payload as image error={}", logSafe(exception.getMessage()));
+            log.warn("Failed to render raw WhatsApp QR payload as image errorType={}", exception.getClass().getSimpleName());
             return null;
         }
     }

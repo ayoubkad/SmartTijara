@@ -23,6 +23,7 @@ cache/
 *.pem
 *.key
 monitoring/k6/tokens.json
+monitoring/k6/.tokens-*
 
 # =========================
 # 3. AI Service (Python / FastAPI)
@@ -71,3 +72,9 @@ ai-service/venv_311/
 
 
 web-widget/output
+
+# Local debug output and incremental build caches
+cookies.txt
+*.patch
+*.tsbuildinfo
+.playwright-cli/

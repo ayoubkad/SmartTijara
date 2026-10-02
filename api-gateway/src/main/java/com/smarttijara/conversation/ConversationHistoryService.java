@@ -91,8 +91,8 @@ public class ConversationHistoryService {
         } catch (ResponseStatusException exception) {
             throw exception;
         } catch (Exception exception) {
-            log.warn("Could not reserve monotonic chat timestamp sellerId={} phone={} error={}",
-                    sellerId, LogSanitizer.sanitize(normalizedPhone), LogSanitizer.sanitize(exception.getMessage()));
+            log.warn("Could not reserve monotonic chat timestamp sellerId={} phone={} errorType={}",
+                    sellerId, LogSanitizer.maskPhone(normalizedPhone), exception.getClass().getSimpleName());
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "Could not serialize message timeline."

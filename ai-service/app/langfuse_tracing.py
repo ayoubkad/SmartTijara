@@ -82,7 +82,9 @@ def exit_langfuse_observation(observation_cm: Any, exc: Optional[BaseException] 
         if exc is None:
             observation_cm.__exit__(None, None, None)
         else:
-            observation_cm.__exit__(type(exc), exc, exc.__traceback__)
+            # Mark the observation failed without exporting provider messages or URLs.
+            safe_exception = RuntimeError(type(exc).__name__)
+            observation_cm.__exit__(type(safe_exception), safe_exception, None)
     except Exception:
         pass
 

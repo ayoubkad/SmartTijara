@@ -120,7 +120,7 @@ class RedisStore:
                 ))
             return history
         except Exception as e:
-            log.warning("Redis read error: %s", sanitize_log_value(e))
+            log.warning("Redis read error: %s", type(e).__name__)
             return []
 
     async def append_history(self, session_key: str, role: str, content: str):
@@ -137,7 +137,7 @@ class RedisStore:
                 pipe.expire(redis_key, 86400 * 30)
                 await pipe.execute()
         except Exception as e:
-            log.warning("Redis write error: %s", sanitize_log_value(e))
+            log.warning("Redis write error: %s", type(e).__name__)
 
     async def get_value(self, key: str) -> Optional[str]:
         return await self.client.get(key)
@@ -156,7 +156,7 @@ class RedisStore:
                 if cursor == "0" or cursor == 0:
                     break
         except Exception as e:
-            log.warning("Failed to clear search cache in Redis: %s", sanitize_log_value(e))
+            log.warning("Failed to clear search cache in Redis: %s", type(e).__name__)
 
     async def close(self):
         await self.client.close()
@@ -192,7 +192,7 @@ class PostgresDB:
                         )
                         log.info("PostgreSQL connection pool created successfully.")
                     except Exception as e:
-                        log.error("Failed to create Postgres pool: %s", sanitize_log_value(e))
+                        log.error("Failed to create Postgres pool: %s", type(e).__name__)
                         self.pool = None
 
     async def ensure_pool(self):
@@ -203,7 +203,7 @@ class PostgresDB:
         try:
             await register_vector(conn)
         except Exception as e:
-            log.warning("pgvector codec registration failed: %s", sanitize_log_value(e))
+            log.warning("pgvector codec registration failed: %s", type(e).__name__)
 
     async def get_products_by_ids(self, product_ids: List[str], seller_id: str) -> List[Dict[str, Any]]:
         if not product_ids or not seller_id:
@@ -250,7 +250,7 @@ class PostgresDB:
                 )
                 return [dict(r) for r in rows]
         except Exception as e:
-            log.error("Error fetching products from Postgres: %s", sanitize_log_value(e))
+            log.error("Error fetching products from Postgres: %s", type(e).__name__)
             return []
 
 
@@ -271,7 +271,7 @@ class PostgresDB:
                 )
                 return [r["category"] for r in rows if r.get("category")]
         except Exception as e:
-            log.warning("Error fetching seller categories: %s", sanitize_log_value(e))
+            log.warning("Error fetching seller categories: %s", type(e).__name__)
             return []
 
     async def get_seller_products(self, seller_id: str, limit: int = 100) -> List[Dict[str, Any]]:
@@ -300,7 +300,7 @@ class PostgresDB:
                 )
                 return [dict(r) for r in rows]
         except Exception as e:
-            log.error("Error fetching seller products from Postgres: %s", sanitize_log_value(e))
+            log.error("Error fetching seller products from Postgres: %s", type(e).__name__)
             return []
 
     async def close(self):
@@ -653,7 +653,7 @@ class PgVectorStore:
                 )
                 return [dict(r) for r in fallback_rows]
         except Exception as e:
-            log.error("Error executing search_store_products: %s", sanitize_log_value(e))
+            log.error("Error executing search_store_products: %s", type(e).__name__)
             return []
 
 

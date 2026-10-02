@@ -32,8 +32,6 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     public static final String AUTHENTICATED_TOKEN_ATTRIBUTE = JwtAuthFilter.class.getName() + ".token";
 
     private static final String BEARER_PREFIX = "Bearer ";
-    private static final String SSE_TOKEN_PARAMETER = "access_token";
-    private static final String CONVERSATION_STREAM_PATH = "/api/conversations/stream";
 
     private final JwtUtils jwtUtils;
     private final PublicRouteMatcher publicRouteMatcher;
@@ -95,12 +93,6 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 }
             }
         }
-        if (!StringUtils.hasText(authorizationHeader) && CONVERSATION_STREAM_PATH.equals(request.getRequestURI())) {
-            String tokenParameter = request.getParameter(SSE_TOKEN_PARAMETER);
-            if (StringUtils.hasText(tokenParameter)) {
-                authorizationHeader = BEARER_PREFIX + tokenParameter.trim();
-            }
-        }
         if (!StringUtils.hasText(authorizationHeader)) {
             SecurityContextHolder.clearContext();
             apiProblemResponseWriter.write(
@@ -139,7 +131,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 return;
             }
 
-            // Request-scoped only: bootstrap returns this validated token without renewing its expiry.
+            // Request-scoped only: session bootstrap preserves the validated token's expiry.
             request.setAttribute(AUTHENTICATED_TOKEN_ATTRIBUTE, token);
             UsernamePasswordAuthenticationToken authentication =
                     UsernamePasswordAuthenticationToken.authenticated(

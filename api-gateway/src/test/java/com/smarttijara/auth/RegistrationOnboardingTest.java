@@ -75,7 +75,7 @@ class RegistrationOnboardingTest {
         registry.add("spring.data.redis.host", redis::getHost);
         registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
         registry.add("spring.data.redis.password", () -> "");
-        registry.add("smarttijara.evolution.base-url", () -> "http://localhost:" + wireMock.getMappedPort(8080));
+        registry.add("smarttijara.evolution.base-url", () -> "http://" + wireMock.getHost() + ":" + wireMock.getMappedPort(8080));
         registry.add("smarttijara.evolution.api-key", () -> "test-api-key");
         registry.add("smarttijara.evolution.webhook-secret", () -> "test-webhook-secret-32-bytes-minimum!!");
         registry.add("smarttijara.security.jwt.secret", () -> "test-jwt-secret-32-bytes-minimum!!!");
@@ -83,7 +83,7 @@ class RegistrationOnboardingTest {
 
     @BeforeEach
     void setUp() {
-        WireMock.configureFor("localhost", wireMock.getMappedPort(8080));
+        WireMock.configureFor(wireMock.getHost(), wireMock.getMappedPort(8080));
         stubFor(post(urlEqualTo("/instance/create"))
                 .willReturn(aResponse()
                         .withStatus(200)
@@ -132,7 +132,8 @@ class RegistrationOnboardingTest {
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
 
-        String token = registerResponse.jsonPath().getString("token");
+        assertThat(registerResponse.jsonPath().getString("token")).isNull();
+        String token = registerResponse.cookie("jwt");
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         String qrCodeBase64 = registerResponse.jsonPath().getString("qrCodeBase64");
         String provisioningStatus = registerResponse.jsonPath().getString("whatsappProvisioningStatus");
@@ -158,7 +159,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .header("Authorization", "Bearer " + token)
+                    .cookie("jwt", token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -169,7 +170,7 @@ class RegistrationOnboardingTest {
             Response sellerScopedOnboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .header("Authorization", "Bearer " + token)
+                    .cookie("jwt", token)
                     .when()
                     .get("/api/whatsapp/onboarding/{sellerId}", sellerId);
 
@@ -201,7 +202,8 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        String token = registerResponse.jsonPath().getString("token");
+        assertThat(registerResponse.jsonPath().getString("token")).isNull();
+        String token = registerResponse.cookie("jwt");
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -212,7 +214,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .header("Authorization", "Bearer " + token)
+                    .cookie("jwt", token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -269,7 +271,8 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        String token = registerResponse.jsonPath().getString("token");
+        assertThat(registerResponse.jsonPath().getString("token")).isNull();
+        String token = registerResponse.cookie("jwt");
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -277,7 +280,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .header("Authorization", "Bearer " + token)
+                    .cookie("jwt", token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -320,7 +323,8 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        String token = registerResponse.jsonPath().getString("token");
+        assertThat(registerResponse.jsonPath().getString("token")).isNull();
+        String token = registerResponse.cookie("jwt");
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -328,7 +332,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .header("Authorization", "Bearer " + token)
+                    .cookie("jwt", token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -345,7 +349,7 @@ class RegistrationOnboardingTest {
                                 """)));
 
         Response retryResponse = givenWithCsrf(port)
-                .header("Authorization", "Bearer " + token)
+                .cookie("jwt", token)
                 .when()
                 .post("/api/auth/whatsapp/onboarding/retry");
 
@@ -355,7 +359,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .header("Authorization", "Bearer " + token)
+                    .cookie("jwt", token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 

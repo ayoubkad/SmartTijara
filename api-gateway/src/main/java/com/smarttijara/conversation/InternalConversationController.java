@@ -83,9 +83,9 @@ public class InternalConversationController {
         try {
             redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
         } catch (Exception exception) {
-            log.warn("Failed to invalidate dashboard overview cache after escalation sellerId={} error={}",
+            log.warn("Failed to invalidate dashboard overview cache after escalation sellerId={} errorType={}",
                     sellerId,
-                    LogSanitizer.sanitize(exception.getMessage()));
+                    exception.getClass().getSimpleName());
         }
     }
 
@@ -96,11 +96,10 @@ public class InternalConversationController {
     CompletableFuture<Void> notifySellerBestEffort(EscalationRequest request) {
         return CompletableFuture.runAsync(() -> doNotifySellerBestEffort(request), escalationNotificationExecutor)
                 .exceptionally(throwable -> {
-                    log.error("Async seller notification task failed sellerId={} correlationId={} error={}",
+                    log.error("Async seller notification task failed sellerId={} correlationId={} errorType={}",
                             request.sellerId(),
                             LogSanitizer.sanitize(request.correlationId()),
-                            LogSanitizer.sanitize(throwable.getMessage()),
-                            throwable);
+                            throwable.getClass().getSimpleName());
                     return null;
                 });
     }
@@ -129,11 +128,10 @@ public class InternalConversationController {
             log.info("AI terminal failure alert sent to seller sellerId={} correlationId={}",
                     request.sellerId(), LogSanitizer.sanitize(request.correlationId()));
         } catch (Exception exception) {
-            log.error("Failed to send AI terminal failure alert; escalation remains acknowledged sellerId={} correlationId={} error={}",
+            log.error("Failed to send AI terminal failure alert; escalation remains acknowledged sellerId={} correlationId={} errorType={}",
                     request.sellerId(),
                     LogSanitizer.sanitize(request.correlationId()),
-                    LogSanitizer.sanitize(exception.getMessage()),
-                    exception);
+                    exception.getClass().getSimpleName());
         }
     }
 

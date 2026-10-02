@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import api, { authStorage, WhatsAppOnboardingResponse } from '@/lib/api';
+import api, { authStorage, restoreAuthenticatedSession, WhatsAppOnboardingResponse } from '@/lib/api';
 import { toastSuccess } from '@/lib/appToast';
 
 const REGULAR_POLL_INTERVAL_MS = 1_500;
@@ -75,14 +75,14 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
   }, [clearCountdown, clearPolling]);
 
   const fetchStatus = useCallback(async (): Promise<WhatsAppOnboardingResponse | null> => {
-    const sellerId = authStorage.getSellerId();
-    if (!sellerId) return null;
-
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     try {
+      const sellerId = authStorage.getSellerId()
+        ?? (await restoreAuthenticatedSession()).sellerId;
+      if (!isMountedRef.current || controller.signal.aborted) return null;
       const { data } = await api.get<WhatsAppOnboardingResponse>(
         `/api/whatsapp/onboarding/${sellerId}`,
         { signal: controller.signal },

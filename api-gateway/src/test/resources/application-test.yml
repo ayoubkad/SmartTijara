@@ -11,12 +11,10 @@ spring:
   flyway:
     enabled: true
     clean-on-validation-error: true
-    execute-in-transaction: false
-    postgresql:
-      transactional-lock: false
 
 smarttijara:
   security:
+    auth-cookie-secure: false
     internal-api:
       secret: smarttijara-test-internal-secret-at-least-32-bytes
     jwt:

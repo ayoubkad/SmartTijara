@@ -6,10 +6,12 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 
 import com.smarttijara.exception.ApiProblemFactory;
 import com.smarttijara.exception.EmailAlreadyExistsResponse;
 import com.smarttijara.exception.GlobalExceptionHandler;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,26 @@ class AuthControllerRegisterTest {
         mockMvc = MockMvcBuilders.standaloneSetup(authController)
                 .setControllerAdvice(exceptionHandler)
                 .build();
+    }
+
+    @Test
+    void registrationIssuesHttpOnlyCookieWithoutExposingJwtInJson() throws Exception {
+        UUID sellerId = UUID.randomUUID();
+        when(authService.register(any())).thenReturn(new AuthDTOs.RegisterResponse(
+                "registration-test-token", sellerId, "Test Seller", null,
+                AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING, "Continue onboarding"));
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"seller@example.com","name":"Test Seller","password":"password123"}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.token").doesNotExist())
+                .andExpect(jsonPath("$.sellerId").value(sellerId.toString()))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("HttpOnly")))
+                .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Secure")));
     }
 
     @Test

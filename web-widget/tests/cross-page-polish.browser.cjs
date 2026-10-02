@@ -9,7 +9,7 @@ const baseUrl = process.env.FRONTEND_URL || 'http://127.0.0.1:3100';
 fs.mkdirSync(output, { recursive: true });
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_BROWSER_CHANNEL ? { channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL } : {}) });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const runtimeErrors = [];
   page.on('pageerror', (error) => runtimeErrors.push(error.message));
@@ -33,7 +33,6 @@ fs.mkdirSync(output, { recursive: true });
   ];
 
   await page.addInitScript(() => {
-    localStorage.setItem('token', 'ui-test-token');
     localStorage.setItem('sellerId', 'seller-test');
     localStorage.setItem('seller_name', 'Boutique Atlas');
     window.EventSource = class extends EventTarget {

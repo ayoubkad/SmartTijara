@@ -2,10 +2,10 @@ FROM maven:3.9.9-eclipse-temurin-21 AS builder
 
 WORKDIR /workspace
 COPY pom.xml ./
-COPY .m2-repository /root/.m2/repository
 COPY src ./src
 
-RUN mvn -B -o clean package -DskipTests || mvn -B clean package -DskipTests
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -ntp clean package -DskipTests
 
 FROM eclipse-temurin:21-jre
 

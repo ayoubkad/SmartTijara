@@ -1,6 +1,7 @@
 package com.smarttijara.auth;
 
 import com.smarttijara.security.SellerPlanResolver.SellerPlan;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -23,7 +24,7 @@ public interface AuthDTOs {
     }
 
     record AuthResponse(
-            String token,
+            @JsonIgnore String token,
             UUID sellerId,
             String name,
             WhatsAppProvisioningStatus whatsappProvisioningStatus,
@@ -45,7 +46,7 @@ public interface AuthDTOs {
     }
 
     record RegisterResponse(
-            String token,
+            @JsonIgnore String token,
             UUID sellerId,
             String name,
             String qrCodeBase64,

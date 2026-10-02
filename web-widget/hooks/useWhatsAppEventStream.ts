@@ -31,6 +31,7 @@ export function useWhatsAppEventStream() {
     };
 
     const stop = subscribeToEventStream(url, {
+      scope: sellerId,
       events: {
         'state-change': invalidate,
         ready: invalidate,

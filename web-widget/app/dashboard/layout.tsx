@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import Link from 'next/link';
-import { authStorage, buildOnboardingRedirectUrl, type WhatsAppProvisioningStatus } from '@/lib/api';
+import { buildOnboardingRedirectUrl, type WhatsAppProvisioningStatus } from '@/lib/api';
 import {
   fetchSellerProfile,
   isWhatsAppReady,
@@ -123,11 +124,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     // immediately. This prevents the self-perpetuating dispatch loop.
     if (isProfileFetchingRef.current) return;
 
-    if (!authStorage.getToken()) {
-      router.replace('/auth/login');
-      return;
-    }
-
     isProfileFetchingRef.current = true;
     try {
       const profile = await fetchSellerProfile();
@@ -170,7 +166,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       }
 
       setOnboardingChecked(true);
-    } catch {
+    } catch (error) {
+      if (isAxiosError(error) && error.response?.status === 401) {
+        router.replace('/auth/login');
+        return;
+      }
       // Fail-open only on transient errors so merchants are not locked out offline.
       setOnboardingChecked(true);
     } finally {

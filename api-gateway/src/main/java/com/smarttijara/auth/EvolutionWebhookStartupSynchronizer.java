@@ -73,8 +73,8 @@ public class EvolutionWebhookStartupSynchronizer {
                             webhookConfigurer.configureForStableConnection(target.instanceName(), target.sellerId());
                             totalProcessed++;
                         } catch (Exception ex) {
-                            log.warn("Failed to synchronize stable webhook for sellerId={} instance={} error={}",
-                                    target.sellerId(), target.instanceName(), ex.getMessage());
+                            log.warn("Failed to synchronize stable webhook for sellerId={} instance={} errorType={}",
+                                    target.sellerId(), target.instanceName(), ex.getClass().getSimpleName());
                         }
                     }
                 }
@@ -88,7 +88,7 @@ public class EvolutionWebhookStartupSynchronizer {
             log.info("Finished WhatsApp webhook synchronization: configured {} active instances for stable connection.",
                     totalProcessed);
         } catch (Exception ex) {
-            log.error("Unexpected error during bulk WhatsApp webhook synchronization: {}", ex.getMessage(), ex);
+            log.error("Unexpected error during bulk WhatsApp webhook synchronization errorType={}", ex.getClass().getSimpleName());
         }
 
         return totalProcessed;

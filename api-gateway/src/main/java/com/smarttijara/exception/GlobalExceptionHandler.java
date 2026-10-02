@@ -93,7 +93,8 @@ public class GlobalExceptionHandler {
         String acceptHeader = request.getHeader("Accept");
         if ((uri != null && uri.contains("/actuator/prometheus"))
                 || (acceptHeader != null && (acceptHeader.contains("openmetrics-text") || acceptHeader.contains("text/plain")))) {
-            log.error("Unhandled gateway error for text/prometheus endpoint requestId={}", RequestLoggingFilter.getRequestId(request), exception);
+            log.error("Unhandled gateway error for text/prometheus endpoint requestId={} errorType={}",
+                    RequestLoggingFilter.getRequestId(request), exception.getClass().getSimpleName());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .contentType(org.springframework.http.MediaType.TEXT_PLAIN)
                     .body("Internal server error.");
@@ -108,7 +109,8 @@ public class GlobalExceptionHandler {
                         evolutionException.status(),
                         exception.getClass().getSimpleName());
             } else {
-                log.error("Unhandled gateway error requestId={}", RequestLoggingFilter.getRequestId(request), exception);
+                log.error("Unhandled gateway error requestId={} errorType={}",
+                        RequestLoggingFilter.getRequestId(request), exception.getClass().getSimpleName());
             }
         } else if (mapping.logLevel() == LogLevel.WARN) {
             log.warn("Client error requestId={}: {}", RequestLoggingFilter.getRequestId(request), LogSanitizer.sanitize(mapping.detail()));

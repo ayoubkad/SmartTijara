@@ -232,8 +232,8 @@ public class ConversationService {
 
         Conversation saved = persistConversation(conversation);
         publish(saved);
-        log.warn("Conversation escalated to REQUIRES_ATTENTION sellerId={} phone={} reason={}",
-                sellerId, phone, LogSanitizer.sanitize(reason));
+        log.warn("Conversation escalated to REQUIRES_ATTENTION sellerId={} phone={}",
+                sellerId, LogSanitizer.maskPhone(phone));
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
     }
 
@@ -491,8 +491,8 @@ public class ConversationService {
                 log.info("Auto-released conversation id={} sellerId={} restoredStatus={}",
                         conversation.getId(), conversation.getSellerId(), conversation.getStatus());
             } catch (Exception exception) {
-                log.warn("Failed to auto-release conversation id={} error={}",
-                        conversation.getId(), exception.getMessage());
+                log.warn("Failed to auto-release conversation id={} errorType={}",
+                        conversation.getId(), exception.getClass().getSimpleName());
             }
         }
     }
@@ -610,8 +610,8 @@ public class ConversationService {
             );
             appended = Long.valueOf(1L).equals(result);
         } catch (Exception exception) {
-            log.warn("Could not append conversation history sellerId={} phone={} error={}",
-                    sellerId, phone, exception.getMessage());
+            log.warn("Could not append conversation history sellerId={} phone={} errorType={}",
+                    sellerId, phone, exception.getClass().getSimpleName());
             return id;
         }
 
@@ -659,7 +659,7 @@ public class ConversationService {
                     .ifPresent(foundConversationId ->
                             doPublishMessageForConversation(sellerId, phone, foundConversationId, id, role, content, createdAt, clientSideCorrelationId));
         } catch (Exception e) {
-            log.warn("Failed to resolve conversation for publish message event sellerId={} phone={} error={}", sellerId, phone, e.getMessage());
+            log.warn("Failed to resolve conversation for publish message event sellerId={} phone={} errorType={}", sellerId, phone, e.getClass().getSimpleName());
         }
     }
 
@@ -689,12 +689,12 @@ public class ConversationService {
             try {
                 redisTemplate.opsForStream().trim(streamKey, 1_000L, true);
             } catch (Exception exception) {
-                log.warn("Could not trim inbox stream messageId={} streamKey={} error={}",
-                        id, streamKey, exception.getMessage());
+                log.warn("Could not trim inbox stream messageId={} streamKey={} errorType={}",
+                        id, streamKey, exception.getClass().getSimpleName());
             }
             redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + sellerId, objectMapper.writeValueAsString(event));
         } catch (Exception e) {
-            log.warn("Failed to publish message event for sellerId={} phone={}", sellerId, phone, e);
+            log.warn("Failed to publish message event for sellerId={} phone={} errorType={}", sellerId, phone, e.getClass().getSimpleName());
         }
     }
 
@@ -774,8 +774,8 @@ public class ConversationService {
             try {
                 redisTemplate.opsForStream().trim(streamKey, 1_000L, true);
             } catch (Exception exception) {
-                log.warn("Could not trim inbox stream conversationId={} streamKey={} error={}",
-                        conversation.getId(), streamKey, exception.getMessage());
+                log.warn("Could not trim inbox stream conversationId={} streamKey={} errorType={}",
+                        conversation.getId(), streamKey, exception.getClass().getSimpleName());
             }
             String id = recordId != null ? recordId.getValue() : "";
             if (recordId == null) {
@@ -792,12 +792,12 @@ public class ConversationService {
                 redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + conversation.getSellerId(),
                         objectMapper.writeValueAsString(pubSubEvent));
             } catch (Exception exception) {
-                log.warn("Could not publish inbox Pub/Sub event conversationId={} error={}",
-                        conversation.getId(), exception.getMessage());
+                log.warn("Could not publish inbox Pub/Sub event conversationId={} errorType={}",
+                        conversation.getId(), exception.getClass().getSimpleName());
             }
         } catch (Exception exception) {
-            log.error("Could not publish inbox stream event conversationId={} error={}",
-                    conversation.getId(), exception.getMessage(), exception);
+            log.error("Could not publish inbox stream event conversationId={} errorType={} errorType={}",
+                    conversation.getId(), exception.getClass().getSimpleName(), exception.getClass().getSimpleName());
         }
     }
 
@@ -805,8 +805,8 @@ public class ConversationService {
         try {
             redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
         } catch (Exception exception) {
-            log.warn("Could not invalidate dashboard overview cache sellerId={} error={}",
-                    sellerId, exception.getMessage());
+            log.warn("Could not invalidate dashboard overview cache sellerId={} errorType={}",
+                    sellerId, exception.getClass().getSimpleName());
         }
     }
 

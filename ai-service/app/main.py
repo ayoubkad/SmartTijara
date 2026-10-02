@@ -25,6 +25,7 @@ from app.worker import ingestion_worker
 from app.chat_worker import chat_worker
 from app.conversation_intent import guard_tool, apply_fragment_quantity, fragment_header, message_order_key
 from app.url_validator import is_safe_public_https_url
+from app.config import get_gateway_internal_headers, is_gateway_internal_url
 from app.langfuse_tracing import (
     enter_langfuse_observation,
     exit_langfuse_observation,
@@ -43,6 +44,9 @@ from google.genai.errors import ClientError, ServerError, APIError
 
 # Configure logging early
 logging.basicConfig(level=logging.INFO)
+# HTTP transport diagnostics include full URLs and may expose query credentials.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger(__name__)
 
 
@@ -151,25 +155,9 @@ def get_gateway_internal_base_url() -> str:
     return gateway_url
 
 
-def get_gateway_internal_headers() -> dict[str, str]:
-    header_name = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
-    secret = os.getenv(
-        "SMARTTIJARA_INTERNAL_API_SECRET",
-        os.getenv("INTERNAL_SERVICE_SECRET", "smarttijara-internal-service-secret-at-least-32-chars-2026!"),
-    )
-    if secret:
-        return {header_name: secret}
-    return {}
-
-
 def _inject_internal_auth_headers(url: str, kwargs: dict) -> dict:
     gateway_base = get_gateway_internal_base_url()
-    is_gateway_call = (
-            url.startswith(gateway_base)
-            or "/api/internal/" in url
-            or "/api/webhook/notify-seller" in url
-    )
-    if is_gateway_call:
+    if is_gateway_internal_url(url, gateway_base):
         internal_headers = get_gateway_internal_headers()
         if internal_headers:
             headers = kwargs.get("headers")
@@ -261,7 +249,7 @@ async def check_and_increment_daily_quota(provider: str = "gemini") -> int:
     except GeminiDailyQuotaExceededError:
         raise
     except Exception as err:
-        log.debug("Failed to check daily quota counter in Redis: %s", err)
+        log.debug("Failed to check daily quota counter in Redis: %s", type(err).__name__)
         return 0
 
 
@@ -310,7 +298,7 @@ async def ai_provider_slot(provider: str, deadline: Optional[float]):
                 log.debug(
                     "Redis provider limiter unavailable for provider=%s, falling back to local limiter: %s",
                     provider,
-                    sanitize_log_value(error),
+                    type(error).__name__,
                 )
 
         if distributed_slot is None:
@@ -338,7 +326,7 @@ async def ai_provider_slot(provider: str, deadline: Optional[float]):
                     "Failed to release Redis provider slot provider=%s token=%s: %s",
                     provider,
                     token,
-                    sanitize_log_value(error),
+                    type(error).__name__,
                 )
         if local_acquired or distributed_slot is not None:
             AI_INFERENCE_IN_FLIGHT.labels(provider=provider).dec()
@@ -347,6 +335,7 @@ async def ai_provider_slot(provider: str, deadline: Optional[float]):
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _shared_http_client
+    get_gateway_internal_headers()  # Validate before opening pools or starting either service role.
     log.info("Starting AI Service with Advanced RAG Orchestration...")
     log.info("AI service role=%s background_workers=%s", AI_SERVICE_ROLE, RUN_BACKGROUND_WORKERS)
     _shared_http_client = _build_http_client()
@@ -424,7 +413,8 @@ from fastapi import Request
 
 @app.exception_handler(InferenceEngineError)
 async def inference_engine_error_handler(request: Request, exc: InferenceEngineError):
-    log.error(f"InferenceEngineError [{exc.correlation_id}]: {exc}")
+    log.error("Inference failure [Correlation ID: %s] error_type=%s",
+              sanitize_log_value(exc.correlation_id), type(exc).__name__)
     return JSONResponse(
         status_code=500,
         content={"error_code": "INFERENCE_ERROR", "correlation_id": exc.correlation_id,
@@ -926,7 +916,7 @@ def load_dashboard_metrics_cache(cached_data: str, merchant_id: str) -> Optional
     try:
         payload = json.loads(cached_data)
     except Exception as e:
-        log.warning("Corrupted dashboard metrics cache for merchant %s: %s", sanitize_log_value(merchant_id), sanitize_log_value(e))
+        log.warning("Corrupted dashboard metrics cache for merchant %s: %s", sanitize_log_value(merchant_id), type(e).__name__)
         return None
 
     if not isinstance(payload, dict) or "performance_weekly" not in payload:
@@ -1003,7 +993,7 @@ async def resolve_live_agent_online(redis, merchant_id: str) -> bool:
         if agent_status == "offline":
             return False
     except Exception as e:
-        log.warning(f"Failed to fetch agent status from Redis: {e}")
+        log.warning(f"Failed to fetch agent status from Redis: {type(e).__name__}")
     return True
 
 
@@ -1115,7 +1105,7 @@ async def read_whatsapp_state_revision(redis, merchant_id: str) -> int:
         raw = await redis.get(f"{WHATSAPP_REVISION_KEY_PREFIX}{merchant_id}")
         return int(raw) if raw is not None else 0
     except Exception as e:
-        log.warning(f"Failed to fetch WhatsApp state revision: {e}")
+        log.warning(f"Failed to fetch WhatsApp state revision: {type(e).__name__}")
         return 0
 
 
@@ -1128,7 +1118,7 @@ async def read_qr_updated_at(redis, merchant_id: str) -> Optional[str]:
             return value.strip() or None
         return None
     except Exception as e:
-        log.warning(f"Failed to fetch WhatsApp QR updated timestamp: {e}")
+        log.warning(f"Failed to fetch WhatsApp QR updated timestamp: {type(e).__name__}")
         return None
 
 
@@ -1170,7 +1160,7 @@ async def read_redis_wa_status_raw(redis, merchant_id: str) -> Optional[str]:
         log.warning(
             "Failed to read WhatsApp status from Redis merchant=%s: %s",
             sanitize_log_value(merchant_id),
-            sanitize_log_value(e),
+            type(e).__name__,
         )
         return None
 
@@ -1306,8 +1296,7 @@ async def evolution_instance_restart(
 
         if evolution_restart_response_indicates_failure(payload):
             log.warning(
-                "Evolution restart HTTP 200 with anomalous body for %s — connect fallback",
-                sanitize_log_value(restart_url),
+                "Evolution restart HTTP 200 with anomalous body — connect fallback",
             )
             await evolution_instance_connect(client, connect_url, headers)
             return "connect_fallback_false_positive"
@@ -1315,8 +1304,7 @@ async def evolution_instance_restart(
     except httpx.HTTPStatusError as error:
         if error.response is not None and error.response.status_code == 400:
             log.warning(
-                "Evolution restart returned 400 for %s — falling back to connect",
-                sanitize_log_value(restart_url),
+                "Evolution restart returned 400 — falling back to connect",
             )
             await evolution_instance_connect(client, connect_url, headers)
             return "connect_fallback"
@@ -1338,7 +1326,7 @@ async def finalize_whatsapp_refresh_redis(redis, merchant_id: str) -> None:
         log.warning(
             "Failed to finalize Redis state after WhatsApp refresh merchant=%s: %s",
             sanitize_log_value(merchant_id),
-            sanitize_log_value(e),
+            type(e).__name__,
         )
 
 
@@ -1586,7 +1574,7 @@ async def fetch_dashboard_metrics_cache_payload(merchant_id: str, db) -> Dashboa
                 week_start,
             )
         except Exception as e:
-            log.warning("Could not fetch daily orders for merchant %s: %s", merchant_id, e)
+            log.warning("Could not fetch daily orders for merchant %s: %s", merchant_id, type(e).__name__)
             daily_rows = []
 
     return build_dashboard_metrics_cache_payload(row, daily_rows=daily_rows, today_start_casa=today_start_casa)
@@ -1610,7 +1598,7 @@ async def store_dashboard_metrics_cache(
         log.warning(
             "Redis write failure for dashboard metrics cache merchant=%s: %s",
             sanitize_log_value(merchant_id),
-            sanitize_log_value(redis_err),
+            type(redis_err).__name__,
         )
 
 
@@ -1633,7 +1621,7 @@ async def refresh_dashboard_metrics_cache(
                 log.warning(
                     "Redis read failure before dashboard background refresh merchant=%s: %s",
                     sanitize_log_value(merchant_id),
-                    sanitize_log_value(redis_err),
+                    type(redis_err).__name__,
                 )
 
         log.info("Refreshing dashboard overview metrics cache in background for merchant %s", merchant_id)
@@ -1670,7 +1658,7 @@ async def schedule_dashboard_metrics_refresh(
             log.warning(
                 "Dashboard overview background refresh failed merchant=%s: %s",
                 sanitize_log_value(merchant_id),
-                sanitize_log_value(refresh_err),
+                type(refresh_err).__name__,
             )
 
     task.add_done_callback(_cleanup_refresh_task)
@@ -1738,13 +1726,16 @@ async def alert_human_intervention(
         body = _parse_escalation_response(resp)
         outcome = body.get("outcome", "APPLIED")
         if outcome == "IGNORED":
+            ignored_reason = body.get("reason")
+            if ignored_reason not in {"SELLER_DELETED", "UNSUPPORTED_STATUS"}:
+                ignored_reason = "unknown"
             log.info(
                 "Human intervention escalation acknowledged but not applied "
                 "[Correlation ID: %s] seller=%s user=%s reason=%s",
                 sanitize_log_value(correlation_id),
                 sanitize_log_value(seller_id),
                 sanitize_log_value(user_id),
-                sanitize_log_value(body.get("reason", "unknown")),
+                ignored_reason,
             )
         else:
             log.info(
@@ -1755,18 +1746,16 @@ async def alert_human_intervention(
                 sanitize_log_value(body.get("conversationId", "")),
             )
     except httpx.HTTPStatusError as e:
-        response_body = sanitize_log_value(e.response.text)[:300] if e.response else ""
         log.error(
-            "Human intervention escalation rejected [Correlation ID: %s] status=%s body=%s",
+            "Human intervention escalation rejected [Correlation ID: %s] status=%s",
             sanitize_log_value(correlation_id),
             getattr(e.response, "status_code", "unknown"),
-            response_body,
         )
     except Exception as e:
         log.error(
             "Failed to send human intervention escalation [Correlation ID: %s]: %s",
             sanitize_log_value(correlation_id),
-            sanitize_log_value(e),
+            type(e).__name__,
         )
 
 
@@ -1842,7 +1831,7 @@ async def call_backup_llm(contents, config, deadline=None):
     api_key = os.getenv("BACKUP_LLM_API_KEY", "")
     model = os.getenv("BACKUP_LLM_MODEL", "llama3")
 
-    log.info(f"Using Backup LLM failover. Target URL: {url}, Model: {model}")
+    log.info("Using Backup LLM failover.")
 
     messages = []
 
@@ -2058,7 +2047,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                         log.warning("Time budget exhausted for Gemini. Falling back to backup LLM...")
                         return await call_backup_llm(contents, config, deadline)
                     except Exception as fallback_err:
-                        log.error(f"Backup LLM fallback failed after budget exhaust: {fallback_err}")
+                        log.error(f"Backup LLM fallback failed after budget exhaust: {type(fallback_err).__name__}")
                 raise GeminiMaxQuotaExhaustedError("Deadline reached before starting Gemini attempt.")
 
             time_left_overall = deadline - now
@@ -2109,7 +2098,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                             log.warning("Gemini timeout on final attempt. Falling back to backup LLM...")
                             return await call_backup_llm(contents, config, deadline)
                         except Exception as fallback_err:
-                            log.error(f"Backup LLM fallback failed after timeout: {fallback_err}")
+                            log.error(f"Backup LLM fallback failed after timeout: {type(fallback_err).__name__}")
                     raise HTTPException(status_code=504, detail="AI Service Timeout")
                 if (time.time() + 1.0) < deadline:
                     continue
@@ -2122,7 +2111,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                             log.warning("Rate limit 429 detected. Instantly failing over to backup LLM...")
                             return await call_backup_llm(contents, config, deadline)
                         except Exception as fallback_err:
-                            log.error(f"Backup LLM fallback failed after 429: {fallback_err}")
+                            log.error(f"Backup LLM fallback failed after 429: {type(fallback_err).__name__}")
 
                     wait_time = 35
                     current_time_left = deadline - time.time()
@@ -2146,7 +2135,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                                 )
                                 return await call_backup_llm(contents, config, deadline)
                             except Exception as fallback_err:
-                                log.error(f"Backup LLM fallback failed after ClientError: {fallback_err}")
+                                log.error(f"Backup LLM fallback failed after ClientError: {type(fallback_err).__name__}")
                     raise
 
             except ServerError as e:
@@ -2156,7 +2145,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                             log.warning("Service unavailable 503 detected. Instantly failing over to backup LLM...")
                             return await call_backup_llm(contents, config, deadline)
                         except Exception as fallback_err:
-                            log.error(f"Backup LLM fallback failed after 503: {fallback_err}")
+                            log.error(f"Backup LLM fallback failed after 503: {type(fallback_err).__name__}")
 
                     wait_time = 2 ** attempt * 5
                     current_time_left = deadline - time.time()
@@ -2178,7 +2167,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                                 f"Server error {getattr(e, 'code')} detected. Instantly failing over to backup LLM...")
                             return await call_backup_llm(contents, config, deadline)
                         except Exception as fallback_err:
-                            log.error(f"Backup LLM fallback failed after server error: {fallback_err}")
+                            log.error(f"Backup LLM fallback failed after server error: {type(fallback_err).__name__}")
 
                     wait_time = 2 ** attempt * 3
                     current_time_left = deadline - time.time()
@@ -2202,7 +2191,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                                 )
                                 return await call_backup_llm(contents, config, deadline)
                             except Exception as fallback_err:
-                                log.error(f"Backup LLM fallback failed after ServerError: {fallback_err}")
+                                log.error(f"Backup LLM fallback failed after ServerError: {type(fallback_err).__name__}")
                     raise
 
             except Exception as e:
@@ -2212,10 +2201,10 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 if is_google_api_err and backup_configured():
                     try:
                         log.warning(
-                            f"Google API Error detected ({err_msg[:30]}). Instantly failing over to backup LLM...")
+                            f"Google API Error detected ({type(e).__name__}). Instantly failing over to backup LLM...")
                         return await call_backup_llm(contents, config, deadline)
                     except Exception as fallback_err:
-                        log.error(f"Backup LLM fallback failed after APIError: {fallback_err}")
+                        log.error(f"Backup LLM fallback failed after APIError: {type(fallback_err).__name__}")
 
                 current_time_left = deadline - time.time()
                 wait_time = 0
@@ -2244,7 +2233,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                             )
 
                     log.warning(
-                        f"Retriable error ({err_msg[:30]}), waiting {wait_time}s... (Attempt {attempt + 1}/{max_retries}, Budget Left: {current_time_left:.2f}s)"
+                        f"Retriable error ({type(e).__name__}), waiting {wait_time}s... (Attempt {attempt + 1}/{max_retries}, Budget Left: {current_time_left:.2f}s)"
                     )
                     await asyncio.sleep(wait_time)
                 else:
@@ -2253,7 +2242,7 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                             log.warning("Exception on final attempt. Falling back to backup LLM...")
                             return await call_backup_llm(contents, config, deadline)
                         except Exception as fallback_err:
-                            log.error(f"Backup LLM fallback failed after exception: {fallback_err}")
+                            log.error(f"Backup LLM fallback failed after exception: {type(fallback_err).__name__}")
                     raise
 
             finally:
@@ -2283,7 +2272,7 @@ async def ingest_product(req: IngestRequest):
         )
         return {"status": "success", "message": f"Product {req.product_id} ingested."}
     except Exception as e:
-        log.exception("Ingestion Error: %s", sanitize_log_value(e))
+        log.error("Ingestion Error: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="An error occurred while ingesting the product.")
 
 
@@ -2303,7 +2292,7 @@ async def ingest_batch(req: BatchIngestRequest):
         await vector_db.upsert_products_batch(items)
         return BatchIngestResponse(ingested=len(items), skipped_unchanged=0)
     except Exception as e:
-        log.exception("Batch Ingestion Error: %s", sanitize_log_value(e))
+        log.error("Batch Ingestion Error: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="An error occurred during batch ingestion.")
 
 
@@ -2315,7 +2304,7 @@ async def delete_product(seller_id: str, product_id: str):
         await vector_db.delete_product(seller_id=seller_id, product_id=product_id)
         return {"status": "success", "message": f"Product {product_id} deleted."}
     except Exception as e:
-        log.exception("Deletion Error: %s", sanitize_log_value(e))
+        log.error("Deletion Error: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="An error occurred while deleting the product.")
 
 
@@ -2474,7 +2463,7 @@ async def cached_hybrid_search(
         log.warning(
             "Hybrid search cache read failed seller=%s: %s — live search",
             sanitize_log_value(seller_id),
-            sanitize_log_value(e),
+            type(e).__name__,
         )
 
     product_ids = await vector_db.hybrid_search(search_query, seller_id=seller_id, top_k=top_k)
@@ -2489,7 +2478,7 @@ async def cached_hybrid_search(
         log.warning(
             "Hybrid search cache write failed seller=%s: %s",
             sanitize_log_value(seller_id),
-            sanitize_log_value(e),
+            type(e).__name__,
         )
 
     return product_ids
@@ -2678,8 +2667,7 @@ def _finalize_parsed_reply(
     # Hard Fail-Safe Guard: If cleaned text is empty, single letter, or only punctuation/symbols
     clean_alphanumeric = re.sub(r'[^\w\s\u0600-\u06FF]', '', reply_text).strip()
     if not reply_text or len(clean_alphanumeric) < 3:
-        log.error("🚨 All reply parsing/recovery stages yielded empty/garbled text. Triggering hard Darija fallback. Raw snippet=%s",
-                  sanitize_log_value(raw_for_log[:200] if raw_for_log else "N/A"))
+        log.error("All reply parsing/recovery stages yielded empty/garbled text. Triggering hard Darija fallback.")
         reply_text = DEFAULT_HARD_FALLBACK_REPLY
         return (reply_text, None, None, None)
 
@@ -2703,7 +2691,7 @@ def _finalize_parsed_reply(
             m_type = "image"
 
     if m_url and not is_safe_public_https_url(m_url):
-        log.warning("SSRF Guard: Rejected unsafe media_url from LLM: %s", sanitize_log_value(m_url))
+        log.warning("SSRF Guard: Rejected unsafe media_url from LLM")
         m_url = None
         m_type = None
 
@@ -2737,12 +2725,12 @@ def validate_media_url_against_products(
 
     media_url = media_url.strip()
     if not is_safe_public_https_url(media_url):
-        log.warning("SSRF Guard: Rejected unsafe media_url from LLM: %s", sanitize_log_value(media_url))
+        log.warning("SSRF Guard: Rejected unsafe media_url from LLM")
         return None, None
 
     products_list = available_products or []
     if not products_list:
-        log.warning("Image Guard: No products available in turn; suppressing media_url: %s", sanitize_log_value(media_url))
+        log.warning("Image Guard: No products available in turn; suppressing media_url")
         return None, None
 
     # 1. Deterministic check via explicit product_id when provided
@@ -2762,8 +2750,7 @@ def validate_media_url_against_products(
             expected_img = (target_product.get("cover_image_url") or target_product.get("image_url") or "").strip()
             if expected_img and expected_img == media_url:
                 return media_url, "image"
-            log.warning("Image Guard: Product %s image mismatch (expected '%s', got '%s')",
-                        sanitize_log_value(product_id), sanitize_log_value(expected_img), sanitize_log_value(media_url))
+            log.warning("Image Guard: Product %s image mismatch", sanitize_log_value(product_id))
             return None, None
         else:
             log.warning("Image Guard: product_id %s not found in available products", sanitize_log_value(product_id))
@@ -2776,7 +2763,7 @@ def validate_media_url_against_products(
     ]
 
     if not matching_products:
-        log.warning("Image Leak Guard: media_url does not belong to any available product in this turn: %s", sanitize_log_value(media_url))
+        log.warning("Image Leak Guard: media_url does not belong to any available product in this turn")
         return None, None
 
     if reply_text:
@@ -2793,7 +2780,7 @@ def validate_media_url_against_products(
                 break
 
         if not is_mentioned and len(products_list) > 1:
-            log.warning("Image Leak Guard: media_url belongs to a product not mentioned in reply: %s", sanitize_log_value(media_url))
+            log.warning("Image Leak Guard: media_url belongs to a product not mentioned in reply")
             return None, None
 
     return media_url, "image"
@@ -2822,7 +2809,7 @@ async def get_active_orders_context(seller_id: str, conversation_id: Optional[st
                     lines.append(f"{ord_num} | CONFIRMED | {items_str}")
                 return "\n".join(lines)
     except Exception as e:
-        log.debug("Failed to fetch active orders for context: %s", e)
+        log.debug("Failed to fetch active orders for context: %s", type(e).__name__)
     return None
 
 
@@ -3145,11 +3132,11 @@ async def submit_order_to_gateway(
         elif e.response.status_code == 422:
             return "عذراً، هذا التخفيض غير متاح حالياً لهذا المنتج."
         else:
-            err_body = e.response.text if e.response is not None else ""
-            log.error("Failed to submit order: %s, response: %s", sanitize_log_value(e), sanitize_log_value(err_body))
+            log.error("Failed to submit order: status=%s error_type=%s",
+                      e.response.status_code, type(e).__name__)
             return "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
     except Exception as e:
-        log.error("Failed to submit order: %s", sanitize_log_value(e))
+        log.error("Failed to submit order: %s", type(e).__name__)
         return "عذراً، وقع مشكل في تسجيل الطلب. حاول مرة أخرى."
 
 
@@ -3503,7 +3490,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 await alert_human_intervention(req.seller_id, req.user_id, "TAKEOVER",
                                                "AI agent requested manual takeover textually.")
             except Exception as sync_err:
-                log.error(f"Failed to post-escalate via alert_human_intervention: {sync_err}")
+                log.error(f"Failed to post-escalate via alert_human_intervention: {type(sync_err).__name__}")
         # ──────────────────────────────────────────────────────────────────
         return {
             "agent_reply": reply_text,
@@ -3513,7 +3500,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
         }
 
     except GeminiDailyQuotaExceededError as e:
-        log.warning("Daily quota exceeded in chat_with_agent: %s", e)
+        log.warning("Daily quota exceeded in chat_with_agent: %s", type(e).__name__)
         debounce_key = f"smarttijara:alert:daily_quota:{req.seller_id}"
         try:
             is_new = await redis_store.client.set(debounce_key, "1", ex=7200, nx=True)
@@ -3531,7 +3518,7 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
             "session_key": session_key
         }
     except (GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError) as e:
-        log.warning("Quota or upstream capacity error in chat_with_agent: %s", e)
+        log.warning("Quota or upstream capacity error in chat_with_agent: %s", type(e).__name__)
         return {
             "agent_reply": DEFAULT_FALLBACK_REPLY,
             "media_url": None,
@@ -3541,8 +3528,8 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     except Exception as e:
         exc = e
         corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
-        error_message = str(e)
-        log.exception("Advanced RAG Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(error_message))
+        error_message = type(e).__name__
+        log.error("Advanced RAG Error [Correlation ID: %s]: %s", corr_id, error_message)
         await alert_human_intervention(req.seller_id, req.user_id, corr_id, error_message)
         raise InferenceEngineError(str(e), corr_id)
     finally:
@@ -3950,7 +3937,7 @@ async def chat_with_agent_batch(
                 await alert_human_intervention(seller_id, user_id, "TAKEOVER",
                                                "AI agent requested manual takeover textually inside batch.")
             except Exception as sync_err:
-                log.error(f"Failed to post-escalate batch via alert_human_intervention: {sync_err}")
+                log.error(f"Failed to post-escalate batch via alert_human_intervention: {type(sync_err).__name__}")
         # ──────────────────────────────────────────────────────────────────
         return {
             "agent_reply": reply_text,
@@ -3960,7 +3947,7 @@ async def chat_with_agent_batch(
         }
 
     except GeminiDailyQuotaExceededError as e:
-        log.warning("Daily quota exceeded in chat_with_agent_batch: %s", e)
+        log.warning("Daily quota exceeded in chat_with_agent_batch: %s", type(e).__name__)
         debounce_key = f"smarttijara:alert:daily_quota:{seller_id}"
         try:
             is_new = await redis_store.client.set(debounce_key, "1", ex=7200, nx=True)
@@ -3978,7 +3965,7 @@ async def chat_with_agent_batch(
             "session_key": session_key
         }
     except (GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError) as e:
-        log.warning("Quota or upstream capacity error in chat_with_agent_batch: %s", e)
+        log.warning("Quota or upstream capacity error in chat_with_agent_batch: %s", type(e).__name__)
         return {
             "agent_reply": DEFAULT_FALLBACK_REPLY,
             "media_url": None,
@@ -3988,8 +3975,8 @@ async def chat_with_agent_batch(
     except Exception as e:
         exc = e
         corr_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
-        error_message = str(e)
-        log.exception("Advanced RAG Batch Error [Correlation ID: %s]: %s", corr_id, sanitize_log_value(error_message))
+        error_message = type(e).__name__
+        log.error("Advanced RAG Batch Error [Correlation ID: %s]: %s", corr_id, error_message)
         await alert_human_intervention(seller_id, user_id, corr_id, error_message)
         raise InferenceEngineError(str(e), corr_id)
     finally:
@@ -4020,7 +4007,7 @@ async def get_dashboard_overview(
             if metrics_cache_payload is not None:
                 return await merge_dashboard_with_live_connectivity(redis, merchant_id, metrics_cache_payload)
         except Exception as redis_err:
-            log.warning(f"Redis read failure (Fast Path, graceful degradation fallback to DB): {redis_err}")
+            log.warning(f"Redis read failure (Fast Path, graceful degradation fallback to DB): {type(redis_err).__name__}")
 
     metrics_cache_payload = None
     merchant_lock = await get_dashboard_merchant_lock(merchant_id)
@@ -4040,14 +4027,14 @@ async def get_dashboard_overview(
                     cache_source="Double-Checked",
                 )
             except Exception as redis_err:
-                log.warning(f"Redis read failure (Double-Checked, fallback to DB): {redis_err}")
+                log.warning(f"Redis read failure (Double-Checked, fallback to DB): {type(redis_err).__name__}")
 
         if metrics_cache_payload is None:
             log.info(f"Dashboard overview cache miss/failure for merchant {merchant_id}. Querying Postgres.")
             try:
                 metrics_cache_payload = await fetch_dashboard_metrics_cache_payload(merchant_id, db)
             except Exception as db_err:
-                log.exception(f"Failed to query database for dashboard overview: {db_err}")
+                log.error(f"Failed to query database for dashboard overview: {type(db_err).__name__}")
                 raise HTTPException(status_code=500, detail="Database query failure")
 
             await store_dashboard_metrics_cache(redis, cache_key, merchant_id, metrics_cache_payload)
@@ -4065,12 +4052,12 @@ async def resolve_whatsapp_status(merchant_id: str, redis) -> WhatsAppStatusResp
         try:
             wa_status_raw = await redis.get(f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}")
         except Exception as e:
-            log.warning(f"Failed to fetch WhatsApp status from Redis: {e}")
+            log.warning(f"Failed to fetch WhatsApp status from Redis: {type(e).__name__}")
 
         try:
             whatsapp_qrcode = await read_whatsapp_qrcode(redis, merchant_id)
         except Exception as e:
-            log.warning(f"Failed to fetch WhatsApp QR code from Redis: {e}")
+            log.warning(f"Failed to fetch WhatsApp QR code from Redis: {type(e).__name__}")
 
         state_revision = await read_whatsapp_state_revision(redis, merchant_id)
         qr_updated_at = await read_qr_updated_at(redis, merchant_id)
@@ -4233,7 +4220,7 @@ async def refresh_whatsapp_instance(merchant_id: str):
             log.error(
                 "Evolution API timeout during WhatsApp refresh merchant=%s: %s",
                 sanitize_log_value(merchant_id),
-                sanitize_log_value(error),
+                type(error).__name__,
             )
             raise HTTPException(
                 status_code=504,
@@ -4241,12 +4228,10 @@ async def refresh_whatsapp_instance(merchant_id: str):
             ) from error
         except httpx.HTTPStatusError as error:
             status_code = error.response.status_code if error.response is not None else 502
-            body = error.response.text[:300] if error.response is not None else ""
             log.error(
-                "Evolution API HTTP error during WhatsApp refresh merchant=%s status=%s body=%s",
+                "Evolution API HTTP error during WhatsApp refresh merchant=%s status=%s",
                 sanitize_log_value(merchant_id),
                 status_code,
-                sanitize_log_value(body),
             )
             raise HTTPException(
                 status_code=status_code,
@@ -4256,7 +4241,7 @@ async def refresh_whatsapp_instance(merchant_id: str):
             log.error(
                 "Evolution API network error during WhatsApp refresh merchant=%s: %s",
                 sanitize_log_value(merchant_id),
-                sanitize_log_value(error),
+                type(error).__name__,
             )
             raise HTTPException(
                 status_code=503,
@@ -4265,10 +4250,10 @@ async def refresh_whatsapp_instance(merchant_id: str):
         except HTTPException:
             raise
         except Exception as error:
-            log.exception(
+            log.error(
                 "Unexpected error during WhatsApp refresh merchant=%s: %s",
                 sanitize_log_value(merchant_id),
-                sanitize_log_value(error),
+                type(error).__name__,
             )
             raise HTTPException(
                 status_code=500,
@@ -4295,7 +4280,7 @@ async def refresh_whatsapp_instance(merchant_id: str):
                 log.warning(
                     "Failed to release WhatsApp refresh lock merchant=%s: %s",
                     sanitize_log_value(merchant_id),
-                    sanitize_log_value(error),
+                    type(error).__name__,
                 )
 
 

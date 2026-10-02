@@ -17,7 +17,10 @@ const nextConfig: NextConfig = {
     remotePatterns: [
       {
         protocol: 'https',
-        hostname: '**',
+        // ProductController uploads through CloudinaryStorageServiceImpl.
+        hostname: 'res.cloudinary.com',
+        port: '',
+        pathname: '/*/image/upload/**',
       },
     ],
   },

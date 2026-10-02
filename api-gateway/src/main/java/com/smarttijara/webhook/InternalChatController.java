@@ -114,7 +114,7 @@ public class InternalChatController {
                 }
             } catch (Exception e) {
                 log.warn("⚠️ [Reply Deduplication Fail-Open] Redis error during reply deduplication check for sellerId={}, sourceMessageId={}: {}. Proceeding with dispatch.",
-                        request.sellerId(), sourceMsgId, e.getMessage());
+                        request.sellerId(), sourceMsgId, e.getClass().getSimpleName());
             }
         }
         
@@ -163,7 +163,7 @@ public class InternalChatController {
                             safeErrorMessage
                     );
                 } catch (Exception dlqEx) {
-                    log.error("🛑 [DLQ Failure] Could not write to Dead-Letter Queue: {}", dlqEx.getMessage(), dlqEx);
+                    log.error("🛑 [DLQ Failure] Could not write to Dead-Letter Queue errorType={}", dlqEx.getClass().getSimpleName());
                 }
             }
             }, aiCallExecutor);
@@ -215,7 +215,7 @@ public class InternalChatController {
         try {
             messageNode = objectMapper.readTree(request.messageJson());
         } catch (JsonProcessingException e) {
-            log.warn("Invalid messageJson for sellerId={}: {}", request.sellerId(), LogSanitizer.sanitize(e.getMessage()));
+            log.warn("Invalid messageJson for sellerId={} errorType={}", request.sellerId(), e.getClass().getSimpleName());
             return ResponseEntity.badRequest().build();
         }
         EvolutionApiService.GetMediaResponse evoResp = evolutionApiService.getBase64FromMediaMessage(

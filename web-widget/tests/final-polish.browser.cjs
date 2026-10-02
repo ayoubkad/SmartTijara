@@ -19,7 +19,7 @@ const QR_IMAGE = `data:image/svg+xml,${encodeURIComponent(`
 const EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau pour poursuivre la connexion.';
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_BROWSER_CHANNEL ? { channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL } : {}) });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const runtimeErrors = [];
   let onboardingState = 'QR_READY';
@@ -80,7 +80,6 @@ const EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau 
   }];
 
   await page.addInitScript(() => {
-    localStorage.setItem('token', 'ui-test-token');
     localStorage.setItem('sellerId', 'seller-test');
     localStorage.setItem('seller_name', 'Boutique Atlas');
     window.EventSource = class extends EventTarget {
@@ -144,7 +143,10 @@ const EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau 
 
       const filter = page.getByRole('combobox', { name: 'Filtrer les conversations' });
       await page.getByRole('button', { name: 'Nouveau client' }).focus();
-      await page.keyboard.press('Tab');
+      // Search and other named controls may precede the filter in the tab order.
+      for (let step = 0; step < 12 && !(await filter.evaluate(element => element === document.activeElement)); step++) {
+        await page.keyboard.press('Tab');
+      }
       assert.equal(await filter.evaluate((element) => element === document.activeElement), true, 'Filter is keyboard reachable');
       const focusStyle = await filter.evaluate((element) => getComputedStyle(element).outlineStyle);
       assert.notEqual(focusStyle, 'none', 'Filter has a visible focus indicator');
@@ -176,16 +178,20 @@ const EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau 
       await page.screenshot({ path: path.join(output, `glass-filter-${width}.png`), fullPage: true });
       await page.keyboard.press('Escape');
 
-      const rowMenuButton = page.getByRole('button', { name: 'Actions pour ce client', exact: true }).first();
+      const rowMenuButton = page.getByRole('button', { name: `Actions pour ${customer.customerName}`, exact: true }).first();
       await rowMenuButton.hover();
       await rowMenuButton.click();
       assert.equal(await rowMenuButton.getAttribute('aria-expanded'), 'true', 'Customer action trigger is expanded');
       const rowMenu = page.getByRole('menu');
-      assert.equal(await rowMenu.count(), 1, 'Customer action popover is mounted');
       await rowMenu.waitFor();
-      if (backdropSupported) {
-        assert.match(await rowMenu.evaluate((element) => getComputedStyle(element).backdropFilter), /blur/);
-      }
+      assert.equal(await rowMenu.count(), 1, 'Customer action popover is mounted');
+      // Current action menus use an opaque themed surface rather than a blur.
+      const menuSurface = await rowMenu.evaluate(element => {
+        const style = getComputedStyle(element);
+        return { background: style.backgroundColor, border: style.borderColor };
+      });
+      assert.notEqual(menuSurface.background, 'rgba(0, 0, 0, 0)', 'Customer action popover has a readable surface');
+      assert.notEqual(menuSurface.border, 'rgba(0, 0, 0, 0)', 'Customer action popover has a visible boundary');
       await page.screenshot({ path: path.join(output, `glass-popover-${width}.png`), fullPage: true });
       await page.keyboard.press('Escape');
       assert.equal(await rowMenu.count(), 0, 'Escape closes the customer action popover');
@@ -221,7 +227,7 @@ const EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau 
         element.removeAttribute('data-reduce-transparency');
       });
 
-      const context = page.getByRole('complementary', { name: 'Contexte client' });
+      const context = page.getByRole('dialog', { name: 'Contexte client' });
       if (!(await context.isVisible())) {
         await page.getByRole('button', { name: 'Afficher le contexte client' }).click();
       }
