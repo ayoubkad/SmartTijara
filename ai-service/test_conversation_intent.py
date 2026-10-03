@@ -75,7 +75,8 @@ async def test_intent_matrix(text, orders, tool, expected, batch):
         submit.assert_not_awaited(); amend.assert_not_awaited()
         assert llm.await_count == 1  # deterministic reply cannot be rewritten as success
         if expected == "block":
-            assert "CMD-000051" in result["agent_reply"] and "CMD-000052" in result["agent_reply"]
+            assert "CMD-" not in result["agent_reply"]
+            assert "HP Pavilion 15" in result["agent_reply"]
         else:
             assert intent(text) == "discussion"
 
@@ -127,5 +128,5 @@ async def test_authoritative_active_context_contains_only_confirmed_orders():
     ]
     with patch("app.main.http_get", new_callable=AsyncMock, return_value=response) as get:
         context = await get_active_orders_context(SELLER, CONV, "212661223344")
-        assert context.splitlines() == ["CMD-000051 | CONFIRMED | 1x HP Pavilion 15", "CMD-000052 | CONFIRMED | 1x HP Pavilion 15"]
+        assert context.splitlines() == ['CMD-000051 | CONFIRMED | 1x HP Pavilion 15 | PRODUCT_NAMES=["HP Pavilion 15"]', 'CMD-000052 | CONFIRMED | 1x HP Pavilion 15 | PRODUCT_NAMES=["HP Pavilion 15"]']
         assert get.call_args.kwargs["params"]["conversationId"] == CONV

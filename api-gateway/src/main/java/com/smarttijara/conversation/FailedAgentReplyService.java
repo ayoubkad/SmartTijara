@@ -1,6 +1,7 @@
 package com.smarttijara.conversation;
 
 import com.smarttijara.webhook.EvolutionApiService;
+import com.smarttijara.common.CustomerMessageSanitizer;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -15,6 +16,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Retryable;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
 @Service
@@ -26,6 +29,7 @@ public class FailedAgentReplyService {
 
     private final FailedAgentReplyRepository failedAgentReplyRepository;
     private final EvolutionApiService evolutionApiService;
+    private final ConversationService conversationService;
     private final StringRedisTemplate redisTemplate;
     
     // Injecting a lazy proxy of itself to fix the Spring AOP self-invocation bypass
@@ -88,6 +92,16 @@ public class FailedAgentReplyService {
             backoff = @Backoff(delay = 5000, maxDelay = 300000, multiplier = 3.0)
     )
     public void tryDeliverReply(FailedAgentReply reply) {
+        // Keep pending replies for a later connected retry; logout must pause automation too.
+        try {
+            conversationService.requireWhatsAppAvailable(reply.getSellerId());
+        } catch (ResponseStatusException exception) {
+            if (exception.getStatusCode() != HttpStatus.CONFLICT) {
+                throw exception;
+            }
+            log.debug("DLQ retry paused while WhatsApp is unavailable for reply id={}", reply.getId());
+            return;
+        }
         String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
         if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
             log.info("MOCK_DELIVERY_MODE is active/true. Skipping network dispatch for reply id={}", reply.getId());
@@ -96,7 +110,8 @@ public class FailedAgentReplyService {
         }
 
         String remoteJid = reply.getPhone().contains("@") ? reply.getPhone() : reply.getPhone() + "@s.whatsapp.net";
-        evolutionApiService.sendTextMessage(reply.getSellerId(), remoteJid, reply.getAgentReply());
+        evolutionApiService.sendTextMessage(reply.getSellerId(), remoteJid,
+                CustomerMessageSanitizer.forCustomer(reply.getAgentReply()));
         
         // Using the proxy reference to ensure the @Transactional advice is applied
         selfProvider.getObject().deleteReplyAtomically(reply.getId());

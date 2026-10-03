@@ -139,6 +139,28 @@ class AuthServiceLoginTest {
                 .isInstanceOf(BadCredentialsException.class);
     }
 
+    @Test
+    void manualAndUnexpectedDisconnectedLoginRemainInDashboard() {
+        for (var status : java.util.List.of(AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED,
+                AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL)) {
+            Seller seller = pendingSeller();
+            seller.setWhatsAppStatus(status);
+            when(sellerRepository.findByEmail("offline@example.com")).thenReturn(Optional.of(seller));
+            when(passwordEncoder.matches("password123", "hashed")).thenReturn(true);
+            assertThat(authService.login(new AuthDTOs.LoginRequest("offline@example.com", "password123"))
+                    .redirectTo()).isEqualTo("/dashboard");
+        }
+    }
+
+    @Test
+    void reconnectingPreviouslyConnectedSessionRemainsInDashboard() {
+        Seller seller = pendingSeller();
+        seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN);
+        seller.setWhatsAppSetupAt(java.time.Instant.now().minusSeconds(120));
+        when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
+        assertThat(authService.getSession(sellerId, "valid-session-token").redirectTo()).isEqualTo("/dashboard");
+    }
+
     private Seller pendingSeller() {
         Seller seller = new Seller();
         seller.setId(sellerId);

@@ -1,13 +1,15 @@
 'use client';
 
 import { useRef } from 'react';
-import { useQuery, keepPreviousData } from '@tanstack/react-query';
-import api, { authStorage } from '@/lib/api';
+import { useQuery } from '@tanstack/react-query';
+import api from '@/lib/api';
+import { fetchSellerProfile } from '@/lib/sellerProfile';
 import {
   type WhatsAppConnectivityFields,
   type WhatsAppConnectivityState,
+  connectivityFromProvisioning,
 } from '@/lib/whatsappConnectivity';
-import { useWhatsAppEventStream } from '@/hooks/useWhatsAppEventStream';
+import { useAuthSession } from '@/hooks/useAuthSession';
 
 export type WhatsAppStatus = WhatsAppConnectivityFields;
 
@@ -18,6 +20,7 @@ export interface WhatsAppStatusApiResponse {
   state_revision?: number;
   qr_updated_at?: string | null;
   qr_stale?: boolean;
+  last_connected_at?: string | null;
 }
 
 const DEFAULT_WHATSAPP_STATUS: WhatsAppStatus = {
@@ -30,51 +33,63 @@ const DEFAULT_WHATSAPP_STATUS: WhatsAppStatus = {
 };
 
 const CONNECTED_POLL_INTERVAL_MS = 60_000;
-const DISCONNECTED_POLL_INTERVAL_MS = 5_000;
+const DISCONNECTED_POLL_INTERVAL_MS = 30_000;
+const CONNECTING_POLL_INTERVAL_MS = 5_000;
 
-async function fetchWhatsAppStatus(merchantId: string): Promise<WhatsAppStatus> {
-  const response = await api.get<WhatsAppStatusApiResponse>(
+async function fetchWhatsAppStatus(merchantId: string, signal: AbortSignal): Promise<WhatsAppStatus> {
+  const [profile, response] = await Promise.all([fetchSellerProfile(false, { signal }), api.get<WhatsAppStatusApiResponse>(
     '/api/v1/settings/whatsapp-status',
     {
       baseURL: process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001',
       params: { merchant_id: merchantId },
+      signal,
     },
-  );
+  )]);
+  if (!profile) throw new Error('Session indisponible');
 
   const data = response.data;
+  const connectivityState = connectivityFromProvisioning(profile.whatsappStatus);
+  const connected = connectivityState === 'CONNECTED';
 
   return {
-    whatsappConnected: data.whatsapp_connected,
-    whatsappQrcode: data.whatsapp_qrcode ?? null,
-    connectivityState: data.connectivity_state ?? (data.whatsapp_connected ? 'CONNECTED' : 'DISCONNECTED'),
+    whatsappConnected: connected,
+    whatsappQrcode: connected || connectivityState === 'DISCONNECTED_MANUAL' ? null : data.whatsapp_qrcode ?? null,
+    connectivityState,
     stateRevision: data.state_revision ?? 0,
     qrUpdatedAt: data.qr_updated_at ?? null,
     qrStale: data.qr_stale ?? false,
+    lastConnectedAt: profile.lastConnectedAt ?? null,
   };
 }
 
 export function useWhatsAppStatus() {
-  const sellerId = authStorage.getSellerId();
+  const { sellerId, generation } = useAuthSession();
   const lastQrRef = useRef<string | null>(null);
-
-  useWhatsAppEventStream();
+  const qrGenerationRef = useRef(generation);
+  if (qrGenerationRef.current !== generation) {
+    qrGenerationRef.current = generation;
+    lastQrRef.current = null;
+  }
 
   const { data, isLoading, isError, error, isFetching } = useQuery<WhatsAppStatus, Error>({
-    queryKey: ['settings', 'whatsapp-status', sellerId],
-    queryFn: () => fetchWhatsAppStatus(sellerId!),
+    queryKey: ['settings', 'whatsapp-status', sellerId, generation],
+    queryFn: ({ signal }) => fetchWhatsAppStatus(sellerId!, signal),
     enabled: !!sellerId,
-    placeholderData: keepPreviousData,
+    staleTime: 1_000,
     refetchInterval: (query) => {
-      const connected = query.state.data?.whatsappConnected ?? false;
-      return connected ? CONNECTED_POLL_INTERVAL_MS : DISCONNECTED_POLL_INTERVAL_MS;
+      const state = query.state.data?.connectivityState;
+      if (state === 'AWAITING_SCAN' || state === 'CONNECTING') return CONNECTING_POLL_INTERVAL_MS;
+      if (state === 'CONNECTED' || state === 'DISCONNECTED_MANUAL') return CONNECTED_POLL_INTERVAL_MS;
+      return DISCONNECTED_POLL_INTERVAL_MS;
     },
     refetchOnWindowFocus: true,
-    retry: 1,
   });
 
   const base = data ?? DEFAULT_WHATSAPP_STATUS;
 
-  if (base.whatsappQrcode) {
+  if (base.connectivityState === 'DISCONNECTED_MANUAL' || base.whatsappConnected) {
+    lastQrRef.current = null;
+  } else if (base.whatsappQrcode) {
     lastQrRef.current = base.whatsappQrcode;
   }
 

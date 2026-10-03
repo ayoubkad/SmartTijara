@@ -24,6 +24,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -99,6 +101,97 @@ class InternalChatControllerTest {
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
         verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Votre commande CMD-000069 a été créée.",
+            "تم تعديل الطلب ديالك CMD-000069 بنجاح.",
+            "Votre commande #CMD-000069 contient un produit de plus.",
+            "Un produit a été retiré de votre commande CMD-000069.",
+            "La quantité de votre commande CMD-000069 a été mise à jour : 2x SSD, 700 MAD.",
+            "Votre commande CMD-000069 est annulée.",
+            "Votre commande CMD-000069 est confirmée.",
+            "La livraison de votre commande CMD-000069 est confirmée."
+    })
+    void everyOrderFlowSendsAndRecordsOnlyTheCustomerWording(String reply) {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                sellerId, phone, reply, null, null));
+
+        ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+        verify(evolutionApiService).sendTextMessage(eq(sellerId), eq(phone + "@s.whatsapp.net"), sent.capture());
+        assertThat(sent.getValue()).doesNotContain("CMD-").doesNotContain("  ");
+        verify(conversationService).recordAiReply(sellerId, phone, sent.getValue());
+    }
+
+    @Test
+    void mediaCaptionAndHistoryUseTheSameSanitizedReply() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String mediaUrl = "https://example.com/product.jpg";
+        internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                sellerId, phone, "Votre commande CMD-000069 est confirmée.", mediaUrl, "image"));
+
+        verify(evolutionApiService).sendMediaMessage(sellerId, phone + "@s.whatsapp.net",
+                mediaUrl, "image", "Votre commande est confirmée.");
+        verify(conversationService).recordAiReply(sellerId, phone, "Votre commande est confirmée.");
+    }
+
+    @Test
+    void deadLetterReplyUsesExactlyTheCustomerTextAfterDispatchFailure() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        String cleanReply = "Votre commande a été modifiée.";
+        org.mockito.Mockito.doThrow(new RuntimeException("Network timeout"))
+                .when(evolutionApiService).sendTextMessage(sellerId, phone + "@s.whatsapp.net", cleanReply);
+
+        internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                sellerId, phone, "Votre commande CMD-000069 a été modifiée.", null, null));
+
+        verify(conversationService).recordAiReply(sellerId, phone, cleanReply);
+        verify(failedAgentReplyService).saveFailedReply(sellerId, phone, cleanReply, "Network timeout");
+    }
+
+    @Test
+    void logMessageSanitizesOutgoingAiTextButKeepsCustomerReferences() {
+        UUID sellerId = UUID.randomUUID();
+        internalChatController.logMessage(new InternalChatController.LogMessageRequest(
+                sellerId, "212600000000", "AI", "Votre commande CMD-000069 est confirmée.",
+                "ai-1", null, null, "LIVE_CHAT"));
+        internalChatController.logMessage(new InternalChatController.LogMessageRequest(
+                sellerId, "212600000000", "CUSTOMER", "Modifiez CMD-000069", "customer-1", null, null, "whatsapp"));
+
+        verify(conversationHistoryService).recordMessage(
+                sellerId, "212600000000", "AI", "Votre commande est confirmée.", "ai-1", null, null);
+        verify(conversationHistoryService).recordMessage(
+                sellerId, "212600000000", "CUSTOMER", "Modifiez CMD-000069", "customer-1", null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" AI ", " HUMAN ", " CUSTOMER "})
+    void logMessageClassifiesAndPersistsTheSameNormalizedRole(String role) {
+        UUID sellerId = UUID.randomUUID();
+        String content = "Votre commande CMD-000069 est confirmée.";
+        internalChatController.logMessage(new InternalChatController.LogMessageRequest(
+                sellerId, "212600000000", role, content, "role-trim-1", null, null, "whatsapp"));
+
+        String expectedContent = "CUSTOMER".equals(role.trim()) ? content : "Votre commande est confirmée.";
+        verify(conversationHistoryService).recordMessage(
+                sellerId, "212600000000", role.trim(), expectedContent, "role-trim-1", null, null);
+    }
+
+    @Test
+    void rejectsBufferedAutomationAfterWhatsAppWasDisconnected() {
+        UUID sellerId = UUID.randomUUID();
+        org.mockito.Mockito.doThrow(new ResponseStatusException(HttpStatus.CONFLICT, "WHATSAPP_UNAVAILABLE"))
+                .when(conversationService).requireWhatsAppAvailable(sellerId);
+        assertThatThrownBy(() -> internalChatController.sendReply(
+                new InternalChatController.SendReplyRequest(sellerId, "212600000000", "Buffered reply", null, null)))
+                .isInstanceOf(ResponseStatusException.class);
+        org.mockito.Mockito.verifyNoInteractions(evolutionApiService, redisTemplate, failedAgentReplyService);
+        verify(conversationService, org.mockito.Mockito.never()).recordAiReply(any(), anyString(), anyString());
     }
 
     @Test

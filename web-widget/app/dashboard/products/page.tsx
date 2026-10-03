@@ -3,12 +3,15 @@
 import { PageHeader, Button, Table, Badge, GlassSurface, Select } from '@/components/ui/commerce';
 import { DashboardGlyph } from '@/components/ui/dashboard-glyph';
 import { ProductMobileCards } from './components/ProductMobileCards';
+import { ProductCsvImportDialog } from './components/ProductCsvImportDialog';
 import type { Product } from './types';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { useAuthSession } from '@/hooks/useAuthSession';
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { AxiosError } from 'axios';
-import api, { longRunningApi } from '@/lib/api';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AxiosError, CanceledError } from 'axios';
+import api, { authStorage, type SessionSnapshot } from '@/lib/api';
+import { buildProductsExportCsv, downloadCsvBlob } from '@/lib/productImport';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
   Package,
@@ -48,20 +51,22 @@ function getAxiosErrorMessage(error: unknown, fallback: string): string {
   return axiosError.response?.data?.detail || axiosError.response?.data?.message || fallback;
 }
 
-async function fetchProductsPage(page: number, signal?: AbortSignal): Promise<PageResponse<Product>> {
+async function fetchProductsPage(page: number, signal?: AbortSignal, identity?: SessionSnapshot): Promise<PageResponse<Product>> {
+  if (identity && !authStorage.isCurrentSession(identity)) throw new CanceledError('Session changed');
   const response = await api.get<PageResponse<Product>>('/api/products', {
     params: { page, size: PRODUCTS_PAGE_SIZE },
     signal,
   });
+  if (identity && !authStorage.isCurrentSession(identity)) throw new CanceledError('Session changed');
   return response.data;
 }
 
 export default function ProductsPage() {
+  const session = useAuthSession();
   const queryClient = useQueryClient();
   const [productPage, setProductPage] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [importError, setImportError] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
@@ -78,16 +83,15 @@ export default function ProductsPage() {
   const [stockFilter, setStockFilter] = useState<StockFilter>('ALL');
   const [sortBy, setSortBy] = useState<ProductSort>('NAME');
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
-  const [selectedCsvFile, setSelectedCsvFile] = useState<File | null>(null);
-  const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
 
   useDialogFocus('product-modal-title', isModalOpen);
-  useDialogFocus('import-modal-title', isImportModalOpen);
 
   const productsQuery = useQuery({
-    queryKey: [...PRODUCT_QUERY_KEY, productPage],
-    queryFn: ({ signal }) => fetchProductsPage(productPage, signal),
-    placeholderData: keepPreviousData,
+    queryKey: [...PRODUCT_QUERY_KEY, session.sellerId, session.generation, productPage],
+    queryFn: ({ signal }) => fetchProductsPage(productPage, signal, session),
+    enabled: Boolean(session.sellerId),
+    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === session.sellerId
+      && previousQuery.queryKey[2] === session.generation ? previous : undefined,
     staleTime: PRODUCT_STALE_TIME_MS,
   });
 
@@ -101,8 +105,24 @@ export default function ProductsPage() {
     : null);
 
   const invalidateProducts = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY_KEY });
-  }, [queryClient]);
+    await queryClient.invalidateQueries({ queryKey: [...PRODUCT_QUERY_KEY, session.sellerId, session.generation] });
+  }, [queryClient, session.sellerId, session.generation]);
+
+  useEffect(() => {
+    setProductPage(0);
+    setSearchQuery('');
+    setStockFilter('ALL');
+    setSortBy('NAME');
+    setIsImportModalOpen(false);
+    setIsModalOpen(false);
+    setEditingProductId(null);
+    setFormData({ name: '', description: '', price: '', category: 'General', stockQuantity: '' });
+    setSelectedImage(null);
+    setImagePreview(null);
+    setError(null);
+    setModalError(null);
+    setIsSubmitting(false);
+  }, [session.generation]);
 
   const stats = useMemo(() => {
     const total = totalElements;
@@ -136,74 +156,47 @@ export default function ProductsPage() {
   }, [deferredSearchQuery, products, sortBy, stockFilter]);
 
   const exportToCSV = useCallback(() => {
+    if (!authStorage.isCurrentSession(session)) return;
     if (filteredProducts.length === 0) return;
-    const headers = ['ID', 'Name', 'Price', 'Stock Quantity', 'Category'];
-    const csvRows = filteredProducts.map(p =>
-      [p.id, `"${p.name.replace(/"/g, '""')}"`, p.price, p.stockQuantity, p.category || 'General'].join(',')
-    );
-    const csvContent = [headers.join(','), ...csvRows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', 'products_export.csv');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  }, [filteredProducts]);
+    downloadCsvBlob(new Blob([buildProductsExportCsv(filteredProducts)], { type: 'text/csv;charset=utf-8;' }), 'products_export.csv');
+  }, [filteredProducts, session]);
 
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
   }, []);
 
-  const downloadCsvTemplate = useCallback(() => {
-    const headers = 'name,description,price,category,stock';
-    const sampleRow = 'Sample Product,A great product,19.99,General,100';
-    const csvContent = `${headers}\n${sampleRow}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', 'products_template.csv');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  }, []);
-
   const handleImageChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!authStorage.isCurrentSession(session)) return;
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setSelectedImage(file);
       const reader = new FileReader();
       reader.onloadend = () => {
-        setImagePreview(reader.result as string);
+        if (authStorage.isCurrentSession(session)) setImagePreview(reader.result as string);
       };
       reader.readAsDataURL(file);
     }
-  }, []);
-
-  const handleCsvChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      setSelectedCsvFile(e.target.files[0]);
-    }
-  }, []);
+  }, [session]);
 
   const handleDelete = async (productId: string) => {
+    if (!authStorage.isCurrentSession(session)) return;
     if (!confirm('Are you sure you want to delete this product? It will be removed from your inventory and AI search.')) {
       return;
     }
+    if (!authStorage.isCurrentSession(session)) return;
     try {
       await api.delete(`/api/products/${productId}`);
+      if (!authStorage.isCurrentSession(session)) return;
       await invalidateProducts();
     } catch (err) {
+      if (!authStorage.isCurrentSession(session)) return;
       setError(getAxiosErrorMessage(err, 'Failed to delete product.'));
     }
   };
 
   const handleSubmit = async () => {
+    if (!authStorage.isCurrentSession(session)) return;
     const price = Number(formData.price);
     const stockQuantity = Number(formData.stockQuantity);
 
@@ -228,14 +221,18 @@ export default function ProductsPage() {
         await api.put(`/api/products/${editingProductId}`, data, { headers: { 'Content-Type': 'multipart/form-data' } });
       } else {
         await api.post('/api/products', data, { headers: { 'Content-Type': 'multipart/form-data' } });
+        if (!authStorage.isCurrentSession(session)) return;
         setProductPage(0);
       }
+      if (!authStorage.isCurrentSession(session)) return;
       await invalidateProducts();
+      if (!authStorage.isCurrentSession(session)) return;
       closeModal();
     } catch (err) {
+      if (!authStorage.isCurrentSession(session)) return;
       setModalError(getAxiosErrorMessage(err, 'Enregistrement impossible. Vérifiez les champs et réessayez.'));
     } finally {
-      setIsSubmitting(false);
+      if (authStorage.isCurrentSession(session)) setIsSubmitting(false);
     }
   };
 
@@ -256,19 +253,19 @@ export default function ProductsPage() {
   }, [openAddModal]);
 
   useEffect(() => {
-    if (!isModalOpen && !isImportModalOpen) return;
+    if (!isModalOpen) return;
 
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || isSubmitting) return;
       setIsModalOpen(false);
-      setIsImportModalOpen(false);
     };
 
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [isImportModalOpen, isModalOpen, isSubmitting]);
+  }, [isModalOpen, isSubmitting]);
 
   const openEditModal = (product: Product) => {
+    if (!authStorage.isCurrentSession(session)) return;
     setEditingProductId(product.id);
     setFormData({
       name: product.name,
@@ -288,25 +285,6 @@ export default function ProductsPage() {
     setEditingProductId(null);
     setImagePreview(null);
   }, []);
-
-  const handleImportSubmit = async () => {
-    if (!selectedCsvFile) return;
-    try {
-      setIsSubmitting(true);
-      setImportError(null);
-      const data = new FormData();
-      data.append('file', selectedCsvFile);
-      const response = await longRunningApi.post('/api/products/bulk-import', data, { headers: { 'Content-Type': 'multipart/form-data' } });
-      setImportSuccessMsg(`Successfully imported ${response.data.importedCount} produits!`);
-      setProductPage(0);
-      await invalidateProducts();
-      setTimeout(() => setIsImportModalOpen(false), 2000);
-    } catch (err) {
-      setImportError(getAxiosErrorMessage(err, 'Failed to import products. Please check your CSV format and try again.'));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   if (isInitialLoading) {
     return (
@@ -354,7 +332,7 @@ export default function ProductsPage() {
             <Download className="h-4 w-4" /> Exporter
           </Button>
           <Button
-            onClick={() => { setImportError(null); setImportSuccessMsg(null); setSelectedCsvFile(null); setIsImportModalOpen(true); }}
+            onClick={() => setIsImportModalOpen(true)}
             variant="secondary"
           >
             <UploadCloud className="h-4 w-4" /> Import groupé
@@ -589,7 +567,7 @@ export default function ProductsPage() {
 
       {/* Product Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
+        <div className="product-edit-dialog fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
           <button type="button" className="ui-dialog-backdrop absolute inset-0" onClick={closeModal} aria-label="Fermer la fenêtre produit" />
           <GlassSurface variant="dialog" className="animate-scale-in relative w-full max-w-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-border p-5">
@@ -600,13 +578,13 @@ export default function ProductsPage() {
             <div className="custom-scrollbar max-h-[70vh] space-y-6 overflow-y-auto p-6 sm:p-8">
               {/* Modal Error Message */}
               {modalError && (
-                <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
+                <div role="alert" className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
                   <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold text-destructive">Enregistrement impossible</p>
                     <p className="mt-1 text-xs text-destructive">{modalError}</p>
                   </div>
-                  <button onClick={() => setModalError(null)} className="shrink-0 text-destructive transition-colors hover:text-destructive">
+                  <button type="button" onClick={() => setModalError(null)} aria-label="Fermer l’erreur du produit" className="shrink-0 text-destructive transition-colors hover:text-destructive">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
@@ -681,7 +659,7 @@ export default function ProductsPage() {
                           name="price"
                           value={formData.price}
                           onChange={handleInputChange}
-                          className="input-premium pl-9 tabular-nums"
+                          className="input-premium pl-10 tabular-nums"
                           placeholder="0.00"
                           min="0"
                           step="0.01"
@@ -738,77 +716,10 @@ export default function ProductsPage() {
         </div>
       )}
 
-      {/* Bulk Import Modal */}
-      {isImportModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
-          <button type="button" className="ui-dialog-backdrop absolute inset-0" onClick={() => setIsImportModalOpen(false)} aria-label="Fermer l’importation" />
-          <GlassSurface variant="dialog" className="animate-scale-in relative w-full max-w-lg overflow-hidden">
-            <div className="flex items-center justify-between border-b border-border p-5">
-              <h2 id="import-modal-title" className="text-xl font-semibold tracking-tight text-foreground">Importation groupée</h2>
-              <button type="button" onClick={() => setIsImportModalOpen(false)} className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Fermer"><X className="h-6 w-6" /></button>
-            </div>
-
-            <div className="space-y-6 p-6 sm:p-8">
-              {/* Import Error Message */}
-              {importError && (
-                <div className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
-                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-bold text-destructive">Importation impossible</p>
-                    <p className="mt-1 text-xs text-destructive">{importError}</p>
-                  </div>
-                  <button onClick={() => setImportError(null)} className="shrink-0 text-destructive transition-colors hover:text-destructive">
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              )}
-
-              {importSuccessMsg && (
-                <div className="rounded-lg border border-success/20 bg-success/10 p-4 text-center text-sm font-bold text-success">
-                  {importSuccessMsg}
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <p className="text-sm text-muted-foreground">Importez votre catalogue au format CSV pour mettre à jour votre inventaire.</p>
-                <button
-                  onClick={downloadCsvTemplate}
-                  className="text-xs font-bold uppercase text-primary underline underline-offset-4 transition-colors hover:text-primary"
-                >
-                  Télécharger le modèle CSV
-                </button>
-              </div>
-
-              <label htmlFor="products-csv" className="block group">
-                <input id="products-csv" type="file" className="hidden" accept=".csv,text/csv" onChange={handleCsvChange} />
-                <div className="flex aspect-video cursor-pointer flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-input bg-muted transition-[background-color,border-color,color,box-shadow,opacity] group-hover:border-primary/30 group-hover:bg-muted/40">
-                   <UploadCloud className="h-10 w-10 text-muted-foreground transition-colors group-hover:text-primary" />
-                   {selectedCsvFile ? (
-                     <div className="text-center">
-                       <p className="text-sm font-bold text-foreground">{selectedCsvFile.name}</p>
-                       <p className="text-xs text-muted-foreground mt-1">Prêt pour l’importation</p>
-                     </div>
-                   ) : (
-                     <p className="text-sm font-semibold text-foreground">Sélectionner un fichier CSV</p>
-                   )}
-                </div>
-              </label>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 border-t border-border bg-muted p-5">
-              <button type="button" onClick={() => setIsImportModalOpen(false)} className="btn-ghost">Annuler</button>
-              <button
-                type="button"
-                onClick={handleImportSubmit}
-                disabled={isSubmitting || !selectedCsvFile}
-                className="btn-brand min-w-[140px]"
-              >
-                {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : 'Importer'}
-              </button>
-            </div>
-          </GlassSurface>
-        </div>
-      )}
+      {isImportModalOpen && <ProductCsvImportDialog
+        onClose={() => setIsImportModalOpen(false)}
+        onImported={async () => { setProductPage(0); await invalidateProducts(); }}
+      />}
     </div>
   );
 }

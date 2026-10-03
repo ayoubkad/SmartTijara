@@ -120,7 +120,14 @@ public class AuthController {
         return authService.getWhatsAppOnboarding(requireSellerId(authenticatedSeller));
     }
 
-    @PostMapping("/whatsapp/onboarding/retry")
+    @PostMapping("/whatsapp/disconnect")
+    public AuthDTOs.WhatsAppConnectionResponse disconnectWhatsApp(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+    ) {
+        return authService.disconnectWhatsApp(requireSellerId(authenticatedSeller));
+    }
+
+    @PostMapping({"/whatsapp/onboarding/retry", "/whatsapp/reconnect"})
     public AuthDTOs.WhatsAppOnboardingResponse retryWhatsAppOnboarding(
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
     ) {

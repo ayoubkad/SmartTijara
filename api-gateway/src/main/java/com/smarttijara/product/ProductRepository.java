@@ -9,6 +9,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.repository.query.Param;
 
 public interface ProductRepository extends JpaRepository<Product, UUID> {
@@ -18,6 +20,10 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
     Optional<Product> findBySellerIdAndId(UUID sellerId, UUID id);
 
     Optional<Product> findFirstBySellerIdAndNameIgnoreCase(UUID sellerId, String name);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Product p where p.id = :id")
+    Optional<Product> findByIdForUpdate(@Param("id") UUID id);
 
     @Modifying
     @Query("""
@@ -51,22 +57,24 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
             @Param("updatedAt") Instant updatedAt
     );
 
-    /**
-     * Find products whose AI ingestion is not yet SUCCESS, ordered by oldest update first.
-     * The exclusion of recent rows (`updatedBefore`) prevents picking rows that the listener
-     * is still actively retrying.
-     */
-    @Query("""
-           SELECT p FROM Product p
-           WHERE p.aiIngestionStatus <> :status
-             AND (p.aiIngestionUpdatedAt IS NULL OR p.aiIngestionUpdatedAt < :updatedBefore)
-             AND p.aiIngestionAttempts < :maxAttempts
-           ORDER BY p.aiIngestionUpdatedAt ASC NULLS FIRST
-           """)
-    List<Product> findStaleIngestions(
-            @Param("status") Product.AiIngestionStatus status,
+    /** Recheck actual embedding coverage, and slow capped failures instead of abandoning them. */
+    @Query(value = """
+           SELECT p.* FROM products p
+           WHERE (p.ai_ingestion_status <> 'SUCCESS' OR NOT EXISTS (
+               SELECT 1 FROM product_embeddings e WHERE
+           """ + ProductIndexConsistencySql.CURRENT_EMBEDDING + """
+           ))
+             AND ((p.ai_ingestion_attempts < :maxAttempts
+                   AND (p.ai_ingestion_updated_at IS NULL OR p.ai_ingestion_updated_at < :updatedBefore))
+               OR (p.ai_ingestion_attempts >= :maxAttempts
+                   AND (p.ai_ingestion_updated_at IS NULL OR p.ai_ingestion_updated_at < :slowRetryBefore)))
+           ORDER BY p.ai_ingestion_updated_at ASC NULLS FIRST, p.id
+           """, nativeQuery = true)
+    List<Product> findRecoverableIngestions(
             @Param("updatedBefore") Instant updatedBefore,
+            @Param("slowRetryBefore") Instant slowRetryBefore,
             @Param("maxAttempts") int maxAttempts,
+            @Param("embeddingModelVersion") String embeddingModelVersion,
             Pageable pageable
     );
 }

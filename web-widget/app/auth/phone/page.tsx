@@ -12,6 +12,7 @@ import api, {
   type ProfileResponse,
 } from '@/lib/api';
 import { isValidPersonalPhone, normalizePersonalPhone } from '@/lib/phone';
+import { invalidateSellerProfileCache } from '@/lib/sellerProfile';
 import AuthShell from '../_components/auth-shell';
 import { AuthButton, AuthField } from '../_components/auth-form';
 
@@ -58,6 +59,7 @@ export default function PhoneCompletionPage() {
       await api.post<ProfileResponse>('/api/auth/profile/phone', {
         personalPhone: normalizePersonalPhone(personalPhone),
       });
+      invalidateSellerProfileCache();
       const session = await restoreAuthenticatedSession();
       router.replace(normalizePostLoginRedirect(session.redirectTo));
     } catch (requestError) {

@@ -10,6 +10,9 @@ import static org.mockito.Mockito.when;
 
 import com.smarttijara.config.GatewaySecurityProperties;
 import com.smarttijara.exception.ApiErrorCode;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
@@ -22,6 +25,9 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -166,5 +172,35 @@ class JwtAuthFilterTest {
         when(publicRouteMatcher.matches(request)).thenReturn(false);
 
         assertThat(filter.shouldNotFilter(request)).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing_credentials", "unsupported_scheme", "blank_bearer", "invalid_or_expired_token"})
+    void unauthorizedDiagnosticsIdentifyReasonWithoutLoggingCredentials(String reason) throws Exception {
+        String privateValue = "private-credential-test-marker";
+        MockHttpServletRequest rejected = new MockHttpServletRequest("GET", "/api/conversations/counts");
+        if ("unsupported_scheme".equals(reason)) rejected.addHeader("Authorization", "Basic " + privateValue);
+        if ("blank_bearer".equals(reason)) rejected.addHeader("Authorization", "Bearer ");
+        if ("invalid_or_expired_token".equals(reason)) {
+            rejected.addHeader("Authorization", "Bearer " + privateValue);
+            when(jwtUtils.decode(privateValue)).thenThrow(new JwtException(privateValue));
+        }
+        FilterChain chain = mock(FilterChain.class);
+        Logger logger = (Logger) LoggerFactory.getLogger(JwtAuthFilter.class);
+        ListAppender<ILoggingEvent> captured = new ListAppender<>();
+        captured.start();
+        logger.addAppender(captured);
+        try {
+            filter.doFilterInternal(rejected, new MockHttpServletResponse(), chain);
+            verify(chain, never()).doFilter(any(), any());
+            assertThat(captured.list).hasSize(1);
+            assertThat(captured.list.getFirst().getFormattedMessage())
+                    .contains("status=401", "reason=" + reason, "path=/api/conversations/counts")
+                    .doesNotContain(privateValue);
+            assertThat(captured.list.getFirst().getThrowableProxy()).isNull();
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
+        }
     }
 }

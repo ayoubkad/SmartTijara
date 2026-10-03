@@ -12,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -80,13 +81,41 @@ public class ProductController {
     }
 
     @PostMapping(value = "/bulk-import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<ProductDTOs.BulkImportResponse> bulkImportProducts(
+    public ResponseEntity<ProductCsvImportDTOs.ImportResponse> bulkImportProducts(
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
-            @RequestPart("file") MultipartFile file
+            @RequestPart("file") MultipartFile file,
+            @RequestPart(value = "options", required = false) ProductCsvImportDTOs.ImportOptions options
     ) {
         UUID sellerId = requireSellerId(authenticatedSeller);
-        ProductDTOs.BulkImportResponse response = productService.bulkImportProducts(sellerId, file);
+        ProductCsvImportDTOs.ImportResponse response = productService.bulkImportProducts(sellerId, file, options);
         return ResponseEntity.ok(response);
+    }
+
+    @GetMapping(value = "/import/template", produces = "text/csv;charset=UTF-8")
+    public ResponseEntity<byte[]> importTemplate(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+    ) {
+        requireSellerId(authenticatedSeller);
+        return ResponseEntity.ok()
+                .header("Content-Disposition", "attachment; filename=smarttijara-produits.csv")
+                .header("Cache-Control", "no-store")
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(ProductCsvImportAnalyzer.officialTemplateContent());
+    }
+
+    @PostMapping(value = "/import/analyze", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<ProductCsvImportDTOs.AnalysisResponse> analyzeProductImport(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @RequestPart("file") MultipartFile file,
+            @RequestPart(value = "options", required = false) ProductCsvImportDTOs.ImportOptions options
+    ) {
+        UUID sellerId = requireSellerId(authenticatedSeller);
+        return ResponseEntity.ok(productService.analyzeProductImport(sellerId, file, options));
+    }
+
+    @ExceptionHandler(ProductCsvImportException.class)
+    public ResponseEntity<ProductCsvImportDTOs.ImportResponse> handleImportException(ProductCsvImportException exception) {
+        return ResponseEntity.status(exception.status()).body(exception.response());
     }
 
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {

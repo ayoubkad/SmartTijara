@@ -3,6 +3,7 @@ package com.smarttijara.webhook;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.conversation.RealtimeDiagnostics;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -63,6 +64,10 @@ public class EvolutionWebhookController {
         }
 
         log.info("📩 Webhook received for seller [{}]. Event: {}", sellerId, LogSanitizer.sanitize(payload != null ? payload.event() : null));
+
+        Object receivedAt = request.getAttribute(RealtimeDiagnostics.RECEIVED_AT_ATTRIBUTE);
+        MessageProcessingService.markMessageTiming("webhook_received_at", sellerId, payload,
+                receivedAt instanceof Long value ? value : System.currentTimeMillis());
 
         // Pass the full raw webhook payload so downstream code can match each message by key.id.
         try {

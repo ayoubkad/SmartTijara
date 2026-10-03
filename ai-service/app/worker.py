@@ -148,6 +148,9 @@ class IngestionWorker:
         Fast-Path: Process batch for performance.
         Fallback-Path: Process individual items if the batch fails to isolate poison messages.
         """
+        if not messages:
+            return
+
         items_to_upsert = []
         msg_ids = []
         msg_data_map = {}

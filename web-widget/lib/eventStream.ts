@@ -14,12 +14,14 @@ interface SharedStreamEntry {
   graceTimer?: ReturnType<typeof setTimeout>;
   failures: number;
   registeredEvents: Set<string>;
+  lastEventId?: string;
 }
 
 const sharedStreams = new Map<string, SharedStreamEntry>();
 let nextSubId = 0;
 
 function dispatchEvent(entry: SharedStreamEntry, name: string, event: MessageEvent) {
+  if (event?.lastEventId) entry.lastEventId = event.lastEventId;
   for (const sub of Array.from(entry.subscribers.values())) {
     try {
       sub.events[name]?.(event);
@@ -107,7 +109,11 @@ function connect(entry: SharedStreamEntry) {
   }
 
   try {
-    const current = new EventSource(entry.url);
+    // Recreated EventSource instances do not preserve native Last-Event-ID.
+    const reconnectUrl = entry.lastEventId
+      ? `${entry.url}${entry.url.includes('?') ? '&' : '?'}lastEventId=${encodeURIComponent(entry.lastEventId)}`
+      : entry.url;
+    const current = new EventSource(reconnectUrl);
     entry.source = current;
 
     current.onopen = () => {
@@ -173,8 +179,9 @@ export function subscribeToEventStream(url: string, options: StreamOptions): () 
     if (!entry.registeredEvents.has(name)) {
       entry.registeredEvents.add(name);
       if (entry.source) {
-        entry.source.addEventListener(name, (event) => {
-          if (entry?.source && entry.refCount > 0) {
+        const current = entry.source;
+        current.addEventListener(name, (event) => {
+          if (entry?.source === current && entry.refCount > 0) {
             dispatchEvent(entry, name, event as MessageEvent);
           }
         });

@@ -70,6 +70,8 @@ class MessageProcessingServiceTest {
     private final String senderPhone = "212600000000";
     private final String messageId = "msg-id-123";
     private final String messageText = "Bonjour, je cherche un produit";
+    private final com.smarttijara.conversation.ConversationHistoryService historyService =
+            org.mockito.Mockito.mock(com.smarttijara.conversation.ConversationHistoryService.class);
 
     @BeforeEach
     void setUp() {
@@ -77,6 +79,7 @@ class MessageProcessingServiceTest {
                 redisTemplate,
                 evolutionApiService,
                 conversationService,
+                historyService,
                 sellerRepository,
                 sellerPersistenceService,
                 smsNotificationService,
@@ -91,6 +94,7 @@ class MessageProcessingServiceTest {
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         lenient().when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
         lenient().when(sellerRepository.existsById(any(UUID.class))).thenReturn(true);
+        lenient().when(sellerPersistenceService.markSellerDisconnected(any(UUID.class))).thenReturn(true);
     }
 
     @Test
@@ -109,6 +113,44 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload, rawWebhook);
 
         verify(redisTemplate, never()).opsForValue();
+    }
+
+    @Test
+    void manualDisconnectIgnoresDelayedOpenWithoutActivationOrRetries() throws Exception {
+        when(sellerPersistenceService.isManuallyDisconnected(sellerId)).thenReturn(true);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("connection.update", instanceName, "apikey", null);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"state\":\"open\"}}");
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, raw);
+
+        verify(sellerPersistenceService, never()).activateSellerOnboarding(any(), any());
+        verify(whatsAppRedisStatePublisher, never()).markConnected(any());
+        verify(evolutionInstanceWebhookConfigurer, never()).synchronizeInstanceWebhookAsync(any(), any(), Mockito.anyBoolean());
+    }
+
+    @Test
+    void manualDisconnectIgnoresDelayedQrAndKeepsIntent() throws Exception {
+        when(sellerPersistenceService.isManuallyDisconnected(sellerId)).thenReturn(true);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("qrcode.updated", instanceName, "apikey", null);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"code\":\"fixture-qr\"}}");
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, raw);
+
+        verify(sellerPersistenceService, never()).markOnboardingQrReady(any(), any(), any());
+        verify(whatsAppRedisStatePublisher, never()).storeQrCodeUnlessReady(any(), any(), any());
+        verify(evolutionInstanceWebhookConfigurer, never()).synchronizeInstanceWebhookAsync(any(), any(), Mockito.anyBoolean());
+    }
+
+    @Test
+    void manualDisconnectIgnoresDelayedCloseWithoutUnexpectedClassification() throws Exception {
+        when(sellerPersistenceService.isManuallyDisconnected(sellerId)).thenReturn(true);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("connection.update", instanceName, "apikey", null);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"state\":\"close\"}}");
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, raw);
+
+        verify(sellerPersistenceService, never()).markSellerDisconnected(any());
+        verify(evolutionInstanceWebhookConfigurer, never()).synchronizeInstanceWebhookAsync(any(), any(), Mockito.anyBoolean());
     }
 
     private EvolutionWebhookPayload createPayload(String status, String conversationText) {
@@ -186,6 +228,10 @@ class MessageProcessingServiceTest {
         // Check stream publication
         ArgumentCaptor<Map<String, String>> streamDataCaptor = ArgumentCaptor.forClass((Class<Map<String, String>>) (Class<?>) Map.class);
         verify(streamOperations).add(eq("chat:events"), streamDataCaptor.capture());
+        var ordered = org.mockito.Mockito.inOrder(historyService, streamOperations);
+        ordered.verify(historyService).recordIncomingMessage(eq(sellerId), eq(senderPhone), anyString(),
+                eq(messageText), eq("HOT_LEAD"), eq(messageId));
+        ordered.verify(streamOperations).add(eq("chat:events"), any(Map.class));
         assertThat(streamDataCaptor.getValue()).containsEntry("remoteJid", remoteJid);
         assertThat(streamDataCaptor.getValue()).containsEntry("messageType", "text");
         

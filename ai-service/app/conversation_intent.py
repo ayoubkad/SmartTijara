@@ -2,6 +2,7 @@
 import json
 import re
 import unicodedata
+from app.customer_messages import sanitize_customer_message
 
 
 def normalize(text):
@@ -38,20 +39,65 @@ def explicit_target(text):
     return refs[0] if len(refs) == 1 else None
 
 
+def authoritative_order_choices(context):
+    """Read only gateway-derived confirmed order lines and full product names."""
+    choices = []
+    for line in (context or "").splitlines():
+        match = re.match(r"^\s*(CMD-\d+)\s*\|\s*CONFIRMED\s*\|\s*(.*)$", line)
+        if not match:
+            continue
+        summary, separator, raw_names = match.group(2).rpartition(" | PRODUCT_NAMES=")
+        if not separator:
+            summary, names = match.group(2), []
+        else:
+            try:
+                names = json.loads(raw_names)
+            except (ValueError, TypeError):
+                names = []
+            if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+                names = []
+        choices.append({"order_number": match.group(1), "summary": summary, "product_names": names})
+    return choices
+
+
+def product_target(text, context):
+    """Never use a model guess or fuzzy match to select a customer's order."""
+    customer_text = normalize(text)
+    matches = set()
+    for choice in authoritative_order_choices(context):
+        for name in choice["product_names"]:
+            full_name = normalize(name).strip()
+            if len(full_name) < 3 or not any(char.isalpha() for char in full_name):
+                continue
+            if re.search(r"(?<!\w)" + re.escape(full_name) + r"(?!\w)", customer_text):
+                matches.add(choice["order_number"])
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def clarification(context):
-    return "شنو هي الطلبية اللي بغيتي تعدل؟ حدد رقم الطلبية من هاد اللائحة:\n" + (context or "عطيني رقم الطلبية من فضلك.")
+    choices = authoritative_order_choices(context)
+    summaries = [sanitize_customer_message(choice["summary"]) for choice in choices]
+    message = "شنو هي الطلبية اللي بغيتي تعدل؟ وضح ليا المنتجات اللي فيها من فضلك."
+    if summaries:
+        message += "\n" + "\n".join("• " + summary for summary in summaries)
+        if len(set(summaries)) < len(summaries):
+            message += "\nكاينة أكثر من طلبية بنفس المنتجات. خاصنا تفاصيل إضافية أو مساعدة البائع باش نحدد الطلبية الصحيحة."
+    return message
 
 
 def guard_tool(name, args, text, context):
     """Return a direct clarification to block mutation, or None to permit dispatch.
 
-    Explicit customer order numbers override model guesses. The gateway remains
-    responsible for tenant checks, target resolution, and all mutations.
+    Explicit customer order numbers and uniquely selected full product names
+    override model guesses. The gateway remains responsible for tenant checks,
+    target resolution, and all mutations.
     """
     if name not in {"submit_order", "SubmitOrderItems", "submit_order_items", "amend_order"}:
         return None
     state = intent(text)
     target = explicit_target(text)
+    if not target and not ORDER_REF.search(text or ""):
+        target = product_target(text, context)
     candidates = order_numbers(context)
     if state == "discussion":
         return "شنو هي التفاصيل اللي بغيتي نشرح ليك على المنتج؟"

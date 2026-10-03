@@ -6,6 +6,7 @@ import com.smarttijara.ai.AiModels;
 import com.smarttijara.ai.AiServiceClient;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.conversation.ConversationService;
 import java.time.Duration;
 import java.util.List;
@@ -325,7 +326,8 @@ public class LiveChatDebouncer {
             
             if (aiResponse != null && StringUtils.hasText(aiResponse.agentReply())) {
                 log.info("🤖 AI response received for debounced messages, recording reply...");
-                conversationService.recordAiReply(sellerId, phone, aiResponse.agentReply());
+                conversationService.recordAiReply(sellerId, phone,
+                        CustomerMessageSanitizer.forCustomer(aiResponse.agentReply()));
             }
         } catch (Exception e) {
             log.error("Failed to trigger AI inference for debounced messages", e);

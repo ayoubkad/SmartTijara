@@ -1,94 +1,161 @@
+import axios from 'axios';
 import api, {
   ProfileResponse,
   WhatsAppProvisioningStatus,
+  type SessionSnapshot,
   authStorage,
+  AUTH_SESSION_CHANGE_EVENT,
 } from '@/lib/api';
 
-/** Dispatched after a successful profile fetch so layout guards can re-evaluate live state. */
+/** Carries the fetched profile so consumers do not fetch it again. */
 export const PROFILE_REFRESH_EVENT = 'smarttijara:profile-refresh';
+export interface ProfileRefreshDetail {
+  profile: ProfileResponse;
+  sellerId: string;
+  generation: number;
+}
 
 const WHATSAPP_STATUS_CACHE_KEY = 'seller_whatsapp_status';
+const PROFILE_CACHE_MS = 1_000;
 
-// ── Module-level request deduplication ────────────────────────────────────────
-// Guards against concurrent hammering: if 8 parallel dashboard components all
-// call fetchSellerProfile() on mount (via layout + hooks + event listeners),
-// only one HTTP request is fired. All callers receive the same in-flight Promise.
-let inFlightProfilePromise: Promise<ProfileResponse | null> | null = null;
+interface ProfileEntry {
+  session: SessionSnapshot;
+  profile: ProfileResponse | null;
+  fetchedAt: number;
+  promise: Promise<ProfileResponse | null> | null;
+  controller: AbortController | null;
+  refreshPending: boolean;
+  notify: boolean;
+}
+
+const entries = new Map<string, ProfileEntry>();
 
 function isBrowser(): boolean {
   return typeof window !== 'undefined';
 }
 
-export function isWhatsAppReady(
-    status: WhatsAppProvisioningStatus | null | undefined
-): boolean {
+function sessionKey(session: SessionSnapshot): string {
+  return `${session.generation}:${session.sellerId}`;
+}
+
+if (isBrowser()) {
+  window.addEventListener(AUTH_SESSION_CHANGE_EVENT, () => {
+    for (const entry of entries.values()) entry.controller?.abort();
+    entries.clear();
+    sessionStorage.removeItem(WHATSAPP_STATUS_CACHE_KEY);
+  });
+}
+
+export function isWhatsAppReady(status: WhatsAppProvisioningStatus | null | undefined): boolean {
   return status === 'READY';
 }
 
 export function cacheWhatsAppStatus(status: WhatsAppProvisioningStatus | null): void {
   if (!isBrowser() || !status) return;
-  sessionStorage.setItem(WHATSAPP_STATUS_CACHE_KEY, status);
+  const session = authStorage.getSessionSnapshot();
+  sessionStorage.setItem(WHATSAPP_STATUS_CACHE_KEY, JSON.stringify({
+    status, sellerId: session.sellerId, generation: session.generation,
+  }));
 }
 
 export function getCachedWhatsAppStatus(): WhatsAppProvisioningStatus | null {
   if (!isBrowser()) return null;
-  const value = sessionStorage.getItem(WHATSAPP_STATUS_CACHE_KEY);
-  return value as WhatsAppProvisioningStatus | null;
-}
-
-/**
- * Fetches authoritative seller profile from PostgreSQL (via API gateway).
- * Never relies on JWT claims or login-time snapshots.
- *
- * Module-level deduplication: concurrent callers share a single in-flight
- * HTTP request. The Promise is cleared in a finally block so subsequent
- * calls (e.g. polling ticks) always get fresh data.
- */
-export async function fetchSellerProfile(): Promise<ProfileResponse | null> {
-  if (!authStorage.getToken()) {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(WHATSAPP_STATUS_CACHE_KEY) ?? 'null');
+    const session = authStorage.getSessionSnapshot();
+    return cached?.sellerId === session.sellerId && cached?.generation === session.generation
+      ? cached.status : null;
+  } catch {
     return null;
   }
+}
 
-  // Deduplication: if a request is already in flight, return the existing Promise.
-  // This prevents layout + hooks + event listeners from stacking concurrent calls.
-  if (inFlightProfilePromise !== null) {
-    return inFlightProfilePromise;
+/** A state change during a read requires one subsequent authoritative read. */
+export function invalidateSellerProfileCache(): void {
+  const entry = entries.get(sessionKey(authStorage.getSessionSnapshot()));
+  if (!entry) return;
+  entry.fetchedAt = 0;
+  entry.profile = null;
+  if (entry.promise) entry.refreshPending = true;
+}
+
+function notifyProfile(entry: ProfileEntry, profile: ProfileResponse): void {
+  if (isBrowser() && entry.notify && authStorage.isCurrentSession(entry.session)) {
+    const detail: ProfileRefreshDetail = {
+      profile, sellerId: profile.id, generation: entry.session.generation,
+    };
+    window.dispatchEvent(new CustomEvent<ProfileRefreshDetail>(PROFILE_REFRESH_EVENT, { detail }));
+  }
+}
+
+function waitForProfile(promise: Promise<ProfileResponse | null>, signal?: AbortSignal): Promise<ProfileResponse | null> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new axios.CanceledError());
+  // Cancelling one consumer must not cancel the shared request needed by other consumers.
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      signal.removeEventListener('abort', cancel);
+      reject(new axios.CanceledError());
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+  });
+}
+
+/** Shared, session-scoped authoritative profile read with a one-second cache. */
+export function fetchSellerProfile(
+  notify = true,
+  options: { force?: boolean; signal?: AbortSignal } = {},
+): Promise<ProfileResponse | null> {
+  const session = authStorage.getSessionSnapshot();
+  if (!session.token || !session.sellerId) return Promise.resolve(null);
+  if (options.signal?.aborted) return Promise.reject(new axios.CanceledError());
+
+  const key = sessionKey(session);
+  let entry = entries.get(key);
+  if (!entry) {
+    entry = { session, profile: null, fetchedAt: 0, promise: null, controller: null, refreshPending: false, notify: false };
+    entries.set(key, entry);
+  }
+  if (entry.promise) {
+    entry.notify ||= notify;
+    if (options.force) entry.refreshPending = true;
+    return waitForProfile(entry.promise, options.signal);
+  }
+  if (!options.force && entry.profile && Date.now() - entry.fetchedAt < PROFILE_CACHE_MS) {
+    return waitForProfile(Promise.resolve(entry.profile), options.signal);
   }
 
-  inFlightProfilePromise = (async () => {
-    const response = await api.get<ProfileResponse>('/api/auth/profile', {
-      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-    });
+  entry.notify = notify;
+  entry.controller = new AbortController();
+  const currentEntry = entry;
+  entry.promise = (async () => {
+    let profile: ProfileResponse | null;
+    do {
+      currentEntry.refreshPending = false;
+      const response = await api.get<ProfileResponse>('/api/auth/profile', {
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+        signal: currentEntry.controller!.signal,
+      });
+      profile = response.data ?? null;
+      if (!authStorage.isCurrentSession(session) || profile?.id !== session.sellerId) return null;
+    } while (currentEntry.refreshPending);
 
-    const profile = response.data ?? null;
-    if (profile?.name) {
-      authStorage.setSession(
-          authStorage.getToken()!,
-          profile.id,
-          profile.name
-      );
-    }
-    if (profile?.whatsappStatus) {
-      cacheWhatsAppStatus(profile.whatsappStatus);
-    }
-
-    if (isBrowser()) {
-      window.dispatchEvent(new Event(PROFILE_REFRESH_EVENT));
-    }
-
+    if (profile?.name) authStorage.setSession(session.token!, session.sellerId!, profile.name);
+    if (profile?.whatsappStatus) cacheWhatsAppStatus(profile.whatsappStatus);
+    currentEntry.profile = profile;
+    currentEntry.fetchedAt = Date.now();
+    if (profile) notifyProfile(currentEntry, profile);
     return profile;
-  })();
-
-  try {
-    return await inFlightProfilePromise;
-  } finally {
-    // Clear the lock so the next deliberate call (polling tick, user action)
-    // triggers a fresh fetch rather than returning a stale cached Promise.
-    inFlightProfilePromise = null;
-  }
+  })().finally(() => {
+    currentEntry.promise = null;
+    currentEntry.controller = null;
+    currentEntry.notify = false;
+  });
+  return waitForProfile(entry.promise, options.signal);
 }
 
 /** Alias for onboarding completion — forces a live profile re-fetch. */
 export async function refreshUserProfile(): Promise<ProfileResponse | null> {
-  return fetchSellerProfile();
+  return fetchSellerProfile(true, { force: true });
 }

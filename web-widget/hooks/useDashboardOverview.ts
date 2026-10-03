@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api, { authStorage, conversationStreamUrl } from '@/lib/api';
 import type { WhatsAppConnectivityState } from '@/lib/whatsappConnectivity';
 import { subscribeToEventStream } from '@/lib/eventStream';
+import { useAuthSession } from '@/hooks/useAuthSession';
+import { createRefreshQueue, refreshQueriesAfterCurrentFetch } from '@/lib/refreshQueue';
 
 export interface MetricSummary {
   requires_attention_count: number;
@@ -101,10 +103,11 @@ interface DashboardOverviewApiResponse {
 
 const AI_API_BASE = process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001';
 
-async function fetchDashboardOverview(merchantId: string): Promise<DashboardOverview> {
+async function fetchDashboardOverview(merchantId: string, signal: AbortSignal): Promise<DashboardOverview> {
   const response = await api.get<DashboardOverviewApiResponse>('/api/v1/dashboard/overview', {
     baseURL: AI_API_BASE,
     params: { merchant_id: merchantId },
+    signal,
   });
 
   const data = response.data;
@@ -176,7 +179,7 @@ async function fetchDashboardOverview(merchantId: string): Promise<DashboardOver
 /**
  * O1 / O2 : Zéro bouton Actualiser, réactivité par événements SSE debouncés (500 ms)
  */
-export function useDashboardRealtime(sellerId: string | null) {
+export function useDashboardRealtime(sellerId: string | null, generation?: number) {
   const qc = useQueryClient();
 
   // Keep subscriptions tied to the seller, not to a callback recreated on each
@@ -184,18 +187,20 @@ export function useDashboardRealtime(sellerId: string | null) {
   useEffect(() => {
     if (!sellerId || typeof window === 'undefined') return;
 
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const session = authStorage.getSessionSnapshot();
+    const refreshes = createRefreshQueue(async () => {
+      if (!authStorage.isCurrentSession(session)) return;
+      await Promise.all([
+        refreshQueriesAfterCurrentFetch(qc, ['dashboard', 'overview', sellerId, generation]),
+        refreshQueriesAfterCurrentFetch(qc, ['conversations', 'recent-overview', sellerId, generation]),
+      ]);
+    }, 500);
     const invalidate = () => {
-      if (disposed) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        void qc.invalidateQueries({ queryKey: ['dashboard', 'overview', sellerId] });
-        void qc.invalidateQueries({ queryKey: ['conversations', 'recent-overview'] });
-      }, 500);
+      if (authStorage.isCurrentSession(session)) void refreshes.request().catch(() => {});
     };
 
     const stopConversations = subscribeToEventStream(conversationStreamUrl(), {
+      gracePeriodMs: 0,
       events: {
         'order.created': invalidate,
         'order.updated': invalidate,
@@ -204,30 +209,22 @@ export function useDashboardRealtime(sellerId: string | null) {
       },
     });
 
-    // WhatsApp / agent status shares the same debounce and lifecycle.
-    const stopWhatsApp = subscribeToEventStream(
-      `${AI_API_BASE}/api/v1/settings/whatsapp-events?merchant_id=${encodeURIComponent(sellerId)}`,
-      { events: { 'state-change': invalidate, ready: invalidate } },
-    );
-
     return () => {
-      disposed = true;
-      clearTimeout(timer);
+      refreshes.dispose();
       stopConversations();
-      stopWhatsApp();
     };
-  }, [sellerId, qc]);
+  }, [sellerId, generation, qc]);
 }
 
 export function useDashboardOverview() {
-  const sellerId = authStorage.getSellerId();
+  const { sellerId, generation } = useAuthSession();
 
   // Active le stream temps réel debouncé
-  useDashboardRealtime(sellerId);
+  useDashboardRealtime(sellerId, generation);
 
   const { data, isLoading, isError, error, refetch } = useQuery<DashboardOverview, Error>({
-    queryKey: ['dashboard', 'overview', sellerId],
-    queryFn: () => fetchDashboardOverview(sellerId!),
+    queryKey: ['dashboard', 'overview', sellerId, generation],
+    queryFn: ({ signal }) => fetchDashboardOverview(sellerId!, signal),
     enabled: !!sellerId,
     staleTime: 30_000,
     refetchOnWindowFocus: true,

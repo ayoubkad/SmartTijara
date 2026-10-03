@@ -190,11 +190,16 @@ smarttijara:
     plan-cache-max-size: 10000
     bucket-ttl: 2h
     # ── Token-Bucket Rate Limiter ─────────────────────────────────────────
-    # Authenticated merchants (seller-keyed): generous burst capacity for
-    # multi-tab dashboard initialization bursts (8+ parallel requests).
+    # Operational dashboard budget, identical for every commercial plan.
     authenticated:
       capacity: 25      # burst ceiling
       refill-rate: 10   # tokens/second
+    sse:
+      capacity: 10
+      refill-rate: 1
+    whatsapp-control:
+      capacity: 5
+      refill-rate: 1
     # Anonymous clients (IP-keyed): defensive limits to prevent DDoS/brute-force.
     anonymous:
       capacity: 10
@@ -205,8 +210,9 @@ smarttijara:
       - /health
       - /api/internal/**
       - /api/webhook/notify-seller
-      - /api/whatsapp/onboarding/**
-      - /api/auth/whatsapp/onboarding/**
+      # Status reads stay exempt; retry actions use whatsapp-control.
+      - /api/whatsapp/onboarding/*
+      - /api/auth/whatsapp/onboarding
   ai-service:
     base-url: ${AI_SERVICE_URL:http://localhost:8000}
     connect-timeout: 2s

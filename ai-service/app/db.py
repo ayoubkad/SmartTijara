@@ -17,6 +17,10 @@ import asyncpg
 from pgvector.asyncpg import register_vector
 from sentence_transformers import SentenceTransformer
 from google.genai import types
+from app.catalog_retrieval import (
+    CatalogSearchUnavailable, catalog_keyword_query,
+    is_catalog_browse_query, is_catalog_lowest_price_query, resolve_catalog_categories,
+)
 
 log = logging.getLogger(__name__)
 
@@ -315,11 +319,38 @@ postgres_db = PostgresDB()
 # ─────────────────────────────────────────────
 # 4. PGVECTOR STORE (vector search in Postgres)
 # ─────────────────────────────────────────────
+class CatalogIdentityError(ValueError):
+    """A request has no valid, unique product identity in its seller catalogue."""
+
+
 class PgVectorStore:
     """Vector store backed by Postgres + pgvector. Same interface as the old ChromaDB."""
 
     def __init__(self, postgres: PostgresDB):
         self._postgres = postgres
+
+    async def _validated_existing(self, items):
+        """Check canonical ownership before considering an unchanged vector a success."""
+        ids = [product_id for _, product_id, _, _ in items]
+        if len(ids) != len(set(ids)):
+            raise CatalogIdentityError("Duplicate product identity in ingestion batch")
+        await self._postgres.ensure_pool()
+        if self._postgres.pool is None:
+            raise RuntimeError("Postgres pool unavailable for pgvector ingestion")
+        async with self._postgres.pool.acquire() as conn:
+            rows = await conn.fetch("""
+                SELECT p.id::text AS pid, p.seller_id::text AS owner,
+                       e.content_hash, e.model_version
+                FROM products p
+                LEFT JOIN product_embeddings e
+                  ON e.product_id = p.id AND e.seller_id = p.seller_id
+                WHERE p.id = ANY($1::uuid[])
+            """, ids)
+        existing = {row["pid"]: row for row in rows}
+        for seller_id, product_id, _, _ in items:
+            if product_id not in existing or existing[product_id]["owner"] != seller_id:
+                raise CatalogIdentityError("No product matching requested catalogue identity")
+        return existing
 
     async def upsert_product(self, seller_id: str, product_id: str, content: str, metadata: Dict[str, Any], embedding: Optional[list] = None):
         if metadata:
@@ -330,27 +361,20 @@ class PgVectorStore:
             )
         # Validate UUIDs defensively
         try:
-            uuid.UUID(str(seller_id))
-            uuid.UUID(str(product_id))
+            seller_id = str(uuid.UUID(str(seller_id)))
+            product_id = str(uuid.UUID(str(product_id)))
         except (ValueError, TypeError, AttributeError) as e:
-            raise ValueError(f"Invalid UUID for product upsert: seller_id={seller_id} product_id={product_id}") from e
+            raise CatalogIdentityError("Invalid catalogue UUID") from e
 
-        await self._postgres.ensure_pool()
-        if self._postgres.pool is None:
-            raise RuntimeError("Postgres pool unavailable for pgvector upsert")
+        existing_rows = await self._validated_existing([(seller_id, product_id, content, metadata)])
 
         content_hash = compute_content_hash(content)
 
-        # Read current hash and model_version first, then release connection before embedding work
-        async with self._postgres.pool.acquire() as conn:
-            existing = await conn.fetchrow(
-                "SELECT content_hash, model_version FROM product_embeddings WHERE product_id = $1::uuid",
-                product_id,
-            )
+        existing = existing_rows[product_id]
 
         if existing and existing["content_hash"] == content_hash and existing.get("model_version") == EMBEDDING_MODEL_VERSION:
             log.debug("pgvector upsert skipped (unchanged) product_id=%s", sanitize_log_value(product_id))
-            return
+            return {"ingested": 0, "skipped_unchanged": 1}
 
         if embedding is None:
             embedding = await encode_passage(content)
@@ -370,43 +394,31 @@ class PgVectorStore:
                 """,
                 product_id, seller_id, embedding, content_hash, content, EMBEDDING_MODEL_VERSION,
             )
+        return {"ingested": 1, "skipped_unchanged": 0}
 
     async def upsert_products_batch(self, items: List[Tuple[str, str, str, Dict[str, Any]]],
                                    embeddings: Optional[list] = None):
         if not items:
-            return
+            return {"ingested": 0, "skipped_unchanged": 0, "failed_product_ids": []}
 
         # Defensive UUID validation on all items
         valid_items = []
         for s_id, p_id, c, m in items:
             try:
-                uuid.UUID(str(s_id))
-                uuid.UUID(str(p_id))
-                valid_items.append((str(s_id), str(p_id), str(c), m))
-            except (ValueError, TypeError, AttributeError):
-                log.warning("Skipping invalid UUID in batch upsert: seller_id=%s product_id=%s",
-                            sanitize_log_value(s_id), sanitize_log_value(p_id))
+                valid_items.append((str(uuid.UUID(str(s_id))), str(uuid.UUID(str(p_id))), str(c), m))
+            except (ValueError, TypeError, AttributeError) as error:
+                raise CatalogIdentityError("Invalid catalogue UUID in batch") from error
         items = valid_items
-        if not items:
-            return
 
         if embeddings is not None and len(embeddings) != len(items):
             raise ValueError(f"embeddings length ({len(embeddings)}) does not match items length ({len(items)})")
 
-        await self._postgres.ensure_pool()
-        if self._postgres.pool is None:
-            raise RuntimeError("Postgres pool unavailable for pgvector batch upsert")
+        existing_rows = await self._validated_existing(items)
 
         contents = [c for _, _, c, _ in items]
         hashes = [compute_content_hash(c) for c in contents]
 
-        # Fetch existing hashes and model_versions first, then release connection before embedding generation
-        async with self._postgres.pool.acquire() as conn:
-            existing_rows = await conn.fetch(
-                "SELECT product_id::text AS pid, content_hash, model_version FROM product_embeddings WHERE product_id = ANY($1::uuid[])",
-                [pid for _, pid, _, _ in items],
-            )
-        existing = {r["pid"]: (r["content_hash"], r.get("model_version")) for r in existing_rows}
+        existing = {pid: (row["content_hash"], row["model_version"]) for pid, row in existing_rows.items()}
 
         to_embed_idx = [
             i for i, (_, pid, _, _) in enumerate(items)
@@ -414,13 +426,15 @@ class PgVectorStore:
         ]
         if not to_embed_idx:
             log.info("pgvector batch upsert: all %d items unchanged", len(items))
-            return
+            return {"ingested": 0, "skipped_unchanged": len(items), "failed_product_ids": []}
 
         if embeddings is None:
             texts = [contents[i] for i in to_embed_idx]
             computed = await encode_passages_batch(texts)
         else:
             computed = [embeddings[i] for i in to_embed_idx]
+        if len(computed) != len(to_embed_idx):
+            raise RuntimeError("Embedding batch did not return one vector per requested product")
 
         rows = []
         for k, i in enumerate(to_embed_idx):
@@ -446,6 +460,8 @@ class PgVectorStore:
 
         log.info("pgvector batch upsert ok: total=%d embedded=%d skipped=%d",
                  len(items), len(to_embed_idx), len(items) - len(to_embed_idx))
+        return {"ingested": len(to_embed_idx), "skipped_unchanged": len(items) - len(to_embed_idx),
+                "failed_product_ids": []}
 
     async def delete_product(self, seller_id: str, product_id: str):
         await self._postgres.ensure_pool()
@@ -539,19 +555,23 @@ class PgVectorStore:
         category: Optional[str] = None,
         exclude_product_id: Optional[str] = None,
         max_price: Optional[float] = None,
-        limit: int = 6
+        limit: int = 6,
+        browse: bool = False,
+        lowest_price: bool = False,
     ) -> List[Dict[str, Any]]:
+        """Current relational facts, with exact, semantic, lexical and category search.
+
+        Category aliases resolve only to this seller's actual categories. An
+        unavailable database is a technical error, never an empty inventory.
         """
-        Structured store product search combining Vector Search with Cosine Distance cutoff (VECTOR_SEARCH_MAX_DISTANCE)
-        and metadata filters (category, exclude_product_id [UUID or name], max_price), with fallback to FTS/ILIKE.
-        """
+        try:
+            seller_id = str(uuid.UUID(str(seller_id).strip()))
+        except (ValueError, TypeError, AttributeError):
+            return []
         await self._postgres.ensure_pool()
         if self._postgres.pool is None:
-            return []
+            raise CatalogSearchUnavailable("Catalog database unavailable")
 
-        embedding = await encode_query(query)
-
-        # Defensive parsing: handles UUID or product name string without throwing exceptions
         exclude_uuid = None
         exclude_name_pattern = None
         if exclude_product_id:
@@ -560,101 +580,113 @@ class PgVectorStore:
                 try:
                     exclude_uuid = uuid.UUID(raw_exclude)
                 except (ValueError, TypeError, AttributeError):
-                    exclude_uuid = None
-                    if len(raw_exclude) >= 4:
-                        escaped = raw_exclude.replace("%", "\\%").replace("_", "\\_")
-                        exclude_name_pattern = f"%{escaped}%"
-                    else:
-                        exclude_name_pattern = raw_exclude
+                    escaped = raw_exclude.replace("%", "\\%").replace("_", "\\_")
+                    exclude_name_pattern = f"%{escaped}%" if len(raw_exclude) >= 4 else escaped
 
-        category_filter = f"%{category.strip()}%" if category and category.strip() else None
+        query = str(query or "").strip()
+        price_sorted = lowest_price or is_catalog_lowest_price_query(query)
+        keywords = catalog_keyword_query(query, strip_price_intent=price_sorted)
+        available_categories = await self._postgres.get_seller_categories(seller_id)
+        matched_categories = resolve_catalog_categories(available_categories, query, category)
+        effective_categories = matched_categories or ([category.strip()] if category and category.strip() else [])
+        browsing = browse or not query or is_catalog_browse_query(query) or (price_sorted and not keywords)
+        if browsing and not matched_categories:
+            effective_categories = []
+        category_filters = [value.replace("%", "\\%").replace("_", "\\_")
+                            for value in effective_categories] or None
+        filters = """
+            WHERE p.seller_id = $1::uuid
+              AND ($2::text[] IS NULL OR p.category ILIKE ANY($2::text[]))
+              AND ($3::uuid IS NULL OR p.id != $3::uuid)
+              AND ($4::text IS NULL OR p.name NOT ILIKE $4)
+              AND ($5::numeric IS NULL OR p.price <= $5)
+        """
+        projection = """
+            p.id::text AS id, p.name AS title, p.name,
+            COALESCE(p.description, '') AS description, p.price, p.category,
+            COALESCE(p.cover_image_url, '') AS image_url,
+            COALESCE(p.cover_image_url, '') AS cover_image_url,
+            p.stock_quantity AS stock
+        """
+        args = (seller_id, category_filters, exclude_uuid, exclude_name_pattern, max_price)
+        order = "ORDER BY (COALESCE(p.stock_quantity, 0) > 0) DESC, p.price ASC, p.name ASC, p.id ASC"
+
+        def results(rows, matched_by):
+            return [dict(row, matched_by=matched_by) for row in rows]
 
         try:
             async with self._postgres.pool.acquire() as conn:
-                # 1. Vector Search with INNER JOIN and strict Cosine Distance cutoff
-                query_sql = """
-                    SELECT 
-                        p.id::text AS id,
-                        p.name AS title,
-                        p.name,
-                        COALESCE(p.description, '') AS description,
-                        p.price,
-                        p.category,
-                        COALESCE(p.cover_image_url, '') AS image_url,
-                        COALESCE(p.cover_image_url, '') AS cover_image_url,
-                        p.stock_quantity AS stock,
-                        (pe.embedding <=> $2) AS distance
-                    FROM products p
-                    INNER JOIN product_embeddings pe ON p.id = pe.product_id
-                    WHERE p.seller_id = $1::uuid
-                      AND ($3::text IS NULL OR p.category ILIKE $3)
-                      AND ($4::uuid IS NULL OR p.id != $4::uuid)
-                      AND ($5::text IS NULL OR p.name NOT ILIKE $5)
-                      AND ($6::numeric IS NULL OR p.price <= $6)
-                      AND (pe.embedding <=> $2) <= $7
-                    ORDER BY distance ASC
-                    LIMIT $8;
-                """
+                if not browsing:
+                    # A category inferred from words in the product name must
+                    # not hide an exact identity (for example Google Home Hub).
+                    exact_args = args if category and category.strip() else (
+                        seller_id, None, exclude_uuid, exclude_name_pattern, max_price,
+                    )
+                    rows = await conn.fetch(
+                        f"SELECT {projection} FROM products p {filters} "
+                        f"AND lower(btrim(p.name)) = lower(btrim($6::text)) {order} LIMIT $7",
+                        *exact_args, query, limit,
+                    )
+                    if rows:
+                        return results(rows, "exact_name")
+                if browsing:
+                    rows = await conn.fetch(
+                        f"SELECT {projection} FROM products p {filters} {order} LIMIT $6",
+                        *args, limit,
+                    )
+                    return results(rows, "browse")
+
+            embedding_failed = False
+            if not price_sorted:
+                try:
+                    embedding = await encode_query(query)
+                except Exception as error:
+                    embedding_failed = True
+                    log.warning("catalog_search_embedding_unavailable error_class=%s", type(error).__name__)
+                else:
+                    async with self._postgres.pool.acquire() as conn:
+                        rows = await conn.fetch(
+                            f"SELECT {projection}, (pe.embedding <=> $6) AS distance FROM products p "
+                            "INNER JOIN product_embeddings pe ON p.id = pe.product_id AND p.seller_id = pe.seller_id "
+                            f"{filters} AND (pe.embedding <=> $6) <= $7 ORDER BY distance ASC LIMIT $8",
+                            *args, embedding, VECTOR_SEARCH_MAX_DISTANCE, limit,
+                        )
+                        if rows:
+                            return results(rows, "semantic")
+
+            keywords = keywords or query
+            literal_pattern = "%" + keywords.replace("%", "\\%").replace("_", "\\_") + "%"
+            async with self._postgres.pool.acquire() as conn:
                 rows = await conn.fetch(
-                    query_sql,
-                    seller_id,
-                    embedding,
-                    category_filter,
-                    exclude_uuid,
-                    exclude_name_pattern,
-                    max_price,
-                    VECTOR_SEARCH_MAX_DISTANCE,
-                    limit
+                    f"SELECT {projection} FROM products p {filters} AND ("
+                    "(p.fts IS NOT NULL AND p.fts @@ websearch_to_tsquery('simple', $6)) "
+                    "OR p.name ILIKE $8 OR p.description ILIKE $8 OR p.category ILIKE $8) "
+                    + (order if price_sorted else
+                       "ORDER BY CASE WHEN p.fts IS NOT NULL AND p.fts @@ websearch_to_tsquery('simple', $6) "
+                       "THEN ts_rank_cd(p.fts, websearch_to_tsquery('simple', $6)) ELSE 0.0 END DESC, "
+                       "(COALESCE(p.stock_quantity, 0) > 0) DESC, p.price ASC, p.name ASC")
+                    + " LIMIT $7",
+                    *args, keywords, limit, literal_pattern,
                 )
                 if rows:
-                    return [dict(r) for r in rows]
-
-                # 2. Fallback to direct ILIKE / Full-Text search if vector distance returns 0 matches
-                fallback_sql = """
-                    SELECT 
-                        p.id::text AS id,
-                        p.name AS title,
-                        p.name,
-                        COALESCE(p.description, '') AS description,
-                        p.price,
-                        p.category,
-                        COALESCE(p.cover_image_url, '') AS image_url,
-                        COALESCE(p.cover_image_url, '') AS cover_image_url,
-                        p.stock_quantity AS stock,
-                        0.0 AS distance
-                    FROM products p
-                    WHERE p.seller_id = $1::uuid
-                      AND ($2::text IS NULL OR p.category ILIKE $2)
-                      AND ($3::uuid IS NULL OR p.id != $3::uuid)
-                      AND ($4::text IS NULL OR p.name NOT ILIKE $4)
-                      AND ($5::numeric IS NULL OR p.price <= $5)
-                      AND (
-                          (p.fts IS NOT NULL AND p.fts @@ websearch_to_tsquery('simple', $6))
-                          OR p.name ILIKE ('%' || $6 || '%')
-                          OR p.description ILIKE ('%' || $6 || '%')
-                          OR p.category ILIKE ('%' || $6 || '%')
-                      )
-                    ORDER BY 
-                        CASE WHEN p.fts IS NOT NULL AND p.fts @@ websearch_to_tsquery('simple', $6)
-                             THEN ts_rank_cd(p.fts, websearch_to_tsquery('simple', $6))
-                             ELSE 0.0 END DESC,
-                        p.price ASC
-                    LIMIT $7;
-                """
-                fallback_rows = await conn.fetch(
-                    fallback_sql,
-                    seller_id,
-                    category_filter,
-                    exclude_uuid,
-                    exclude_name_pattern,
-                    max_price,
-                    query,
-                    limit
-                )
-                return [dict(r) for r in fallback_rows]
-        except Exception as e:
-            log.error("Error executing search_store_products: %s", sanitize_log_value(e))
+                    return results(rows, "keyword")
+                # Context/category fallback is intentionally broader than the
+                # original query. Tool metadata prevents claiming absent specs.
+                if effective_categories:
+                    rows = await conn.fetch(
+                        f"SELECT {projection} FROM products p {filters} {order} LIMIT $6",
+                        *args, limit,
+                    )
+                    if rows:
+                        return results(rows, "category")
+            if embedding_failed:
+                raise CatalogSearchUnavailable("Semantic search unavailable and no relational match")
             return []
+        except CatalogSearchUnavailable:
+            raise
+        except Exception as error:
+            log.error("catalog_search_database_failed error_class=%s", type(error).__name__)
+            raise CatalogSearchUnavailable("Catalog lookup unavailable") from error
 
 
 # ─────────────────────────────────────────────
@@ -700,5 +732,3 @@ async def get_seller_catalog_context(
             return catalog_json, categories_str, products
 
     return None, categories_str, products
-
-

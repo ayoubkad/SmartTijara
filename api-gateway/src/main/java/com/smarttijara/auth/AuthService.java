@@ -140,8 +140,12 @@ public class AuthService {
             if (status != null) {
                 redisTemplate.opsForValue().set(WHATSAPP_STATUS_KEY_PREFIX + seller.getId(), status.name());
             }
-            log.info("Login resume: seller={} status={} redirected to onboarding", seller.getId(), status);
-            return AuthDTOs.AuthResponse.afterLogin(token, seller, ONBOARDING_REDIRECT);
+            boolean integrationUnavailable = status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL
+                    || seller.getWhatsAppSetupAt() != null
+                    || seller.getOnboardingDismissedAt() != null;
+            return AuthDTOs.AuthResponse.afterLogin(token, seller,
+                    integrationUnavailable ? DASHBOARD_REDIRECT : ONBOARDING_REDIRECT);
         }
 
         return AuthDTOs.AuthResponse.afterLogin(token, seller, DASHBOARD_REDIRECT);
@@ -226,6 +230,21 @@ public class AuthService {
         return AuthDTOs.ProfileResponse.fromEntity(saved);
     }
 
+    public AuthDTOs.WhatsAppConnectionResponse disconnectWhatsApp(UUID sellerId) {
+        // This separate service transaction commits intention before provider I/O/webhooks.
+        Seller seller = sellerPersistenceService.markSellerManuallyDisconnected(sellerId);
+        String instanceName = StringUtils.hasText(seller.getWhatsAppInstanceName())
+                ? seller.getWhatsAppInstanceName() : INSTANCE_PREFIX + sellerId;
+        boolean providerDisconnected = evolutionOnboardingClient.logoutInstance(instanceName);
+        return new AuthDTOs.WhatsAppConnectionResponse(
+                AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL,
+                seller.getWhatsAppSetupAt(),
+                providerDisconnected,
+                providerDisconnected ? null
+                        : "Votre choix a été enregistré, mais WhatsApp n’a pas confirmé la déconnexion. Réessayez."
+        );
+    }
+
     public AuthDTOs.WhatsAppOnboardingResponse getWhatsAppOnboarding(UUID sellerId) {
         String statusValue = redisTemplate.opsForValue().get(WHATSAPP_STATUS_KEY_PREFIX + sellerId);
         AuthDTOs.WhatsAppProvisioningStatus status;
@@ -290,6 +309,9 @@ public class AuthService {
             );
         }
 
+        // An explicit retry is the only operation allowed to clear persisted manual intention.
+        sellerPersistenceService.reconnectDisconnectedSeller(sellerId);
+
         // ── 2. Fallback: Query Evolution API directly ──
         String instanceName = INSTANCE_PREFIX + sellerId;
         if (evolutionOnboardingClient.isInstanceConnected(instanceName)) {
@@ -304,14 +326,9 @@ public class AuthService {
             );
         }
 
-        // ── 3. Handle explicit reconnection from DISCONNECTED ──
-        // When a previously-connected seller drops their WhatsApp session,
-        // the DB still holds DISCONNECTED. Transition to AWAITING_SCAN so the
-        // onboarding page can display a fresh QR code and the OnboardingStatusFilter
-        // doesn't 403-block the retry request on a stale cache miss.
-        boolean reconnected = sellerPersistenceService.reconnectDisconnectedSeller(sellerId);
-        if (reconnected) {
-            log.info("Seller was DISCONNECTED — reconnected for QR regeneration sellerId={}", sellerId);
+        // A newer logout during provider I/O must win over this already-started retry.
+        if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+            return getWhatsAppOnboarding(sellerId);
         }
 
         if (!whatsAppRedisStatePublisher.resetForRetryUnlessReady(sellerId)) {
@@ -358,7 +375,13 @@ public class AuthService {
 
     private static boolean isOnboardingIncomplete(Seller seller) {
         AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
-        return status != null && status != AuthDTOs.WhatsAppProvisioningStatus.READY;
+        return seller.getWhatsAppSetupAt() == null
+                && (status == AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.PENDING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.PROVISIONING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.EXPIRED
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.FAILED);
     }
 
     private static boolean isAbandoned(Seller seller) {
@@ -413,7 +436,7 @@ public class AuthService {
         return switch (status) {
             case READY -> AuthDTOs.WhatsAppOnboardingStatus.CONNECTED;
             case AWAITING_SCAN -> AuthDTOs.WhatsAppOnboardingStatus.QR_READY;
-            case EXPIRED, DISCONNECTED -> AuthDTOs.WhatsAppOnboardingStatus.EXPIRED;
+            case EXPIRED, DISCONNECTED, DISCONNECTED_MANUAL -> AuthDTOs.WhatsAppOnboardingStatus.EXPIRED;
             case FAILED -> AuthDTOs.WhatsAppOnboardingStatus.FAILED;
             case PENDING_ONBOARDING, PENDING, PROVISIONING -> AuthDTOs.WhatsAppOnboardingStatus.INITIALIZING;
         };

@@ -13,7 +13,9 @@ import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.MessageClassifier;
+import com.smarttijara.conversation.RealtimeDiagnostics;
 import com.smarttijara.notification.SmsNotificationService;
 import jakarta.annotation.PreDestroy;
 import java.awt.image.BufferedImage;
@@ -89,6 +91,7 @@ public class MessageProcessingService {
     private final StringRedisTemplate redisTemplate;
     private final EvolutionApiService evolutionApiService;
     private final ConversationService conversationService;
+    private final ConversationHistoryService conversationHistoryService;
     private final SellerRepository sellerRepository;
     private final SellerPersistenceService sellerPersistenceService;
     private final SmsNotificationService smsNotificationService;
@@ -111,6 +114,7 @@ public class MessageProcessingService {
             StringRedisTemplate redisTemplate,
             EvolutionApiService evolutionApiService,
             ConversationService conversationService,
+            ConversationHistoryService conversationHistoryService,
             SellerRepository sellerRepository,
             SellerPersistenceService sellerPersistenceService,
             SmsNotificationService smsNotificationService,
@@ -118,7 +122,7 @@ public class MessageProcessingService {
             EvolutionInstanceWebhookConfigurer evolutionInstanceWebhookConfigurer,
             ObjectMapper objectMapper
     ) {
-        this(redisTemplate, evolutionApiService, conversationService, sellerRepository,
+        this(redisTemplate, evolutionApiService, conversationService, conversationHistoryService, sellerRepository,
                 sellerPersistenceService, smsNotificationService, whatsAppRedisStatePublisher,
                 evolutionInstanceWebhookConfigurer, objectMapper, null);
     }
@@ -128,6 +132,7 @@ public class MessageProcessingService {
             StringRedisTemplate redisTemplate,
             EvolutionApiService evolutionApiService,
             ConversationService conversationService,
+            ConversationHistoryService conversationHistoryService,
             SellerRepository sellerRepository,
             SellerPersistenceService sellerPersistenceService,
             SmsNotificationService smsNotificationService,
@@ -139,6 +144,7 @@ public class MessageProcessingService {
         this.redisTemplate = redisTemplate;
         this.evolutionApiService = evolutionApiService;
         this.conversationService = conversationService;
+        this.conversationHistoryService = conversationHistoryService;
         this.sellerRepository = sellerRepository;
         this.sellerPersistenceService = sellerPersistenceService;
         this.smsNotificationService = smsNotificationService;
@@ -160,6 +166,7 @@ public class MessageProcessingService {
 
     @Async("webhookExecutor")
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload, JsonNode rawWebhookNode) {
+        markMessageTiming("handler_started_at", sellerId, payload, System.currentTimeMillis());
         MDC.put("sellerId", sellerId != null ? sellerId.toString() : "unknown");
         try {
             if (sellerId == null) {
@@ -324,21 +331,13 @@ public class MessageProcessingService {
                             if ("audio".equals(media.messageType())) {
                                 streamData.put("seconds", media.seconds() != null ? media.seconds().toString() : "0");
                             }
-                            log.info("🔍 DEBUG WEBHOOK: Publishing {} message to chat:events messageId={} mediaKey={} mimetype={}",
-                                    logSafe(media.messageType()), logSafe(effectiveMessageId), logSafe(media.mediaKey()),
-                                    logSafe(media.mimetype()));
+                            log.debug("Publishing media message to chat:events type={} messageId={}",
+                                    logSafe(media.messageType()), logSafe(effectiveMessageId));
                         } else {
                             String messageText = extractMessageText(msgContent);
                             if (!StringUtils.hasText(messageText)) {
-                                log.warn("🔍 DEBUG WEBHOOK: Empty message — msgContent is {} (conversation='{}', extendedText='{}', unknownKeys={}) rawMessage={} for messageId={}",
-                                        msgContent != null ? "present" : "null",
-                                        logSafe(msgContent != null ? msgContent.conversation() : "N/A"),
-                                        logSafe(msgContent != null && msgContent.extendedTextMessage() != null
-                                                ? msgContent.extendedTextMessage().text()
-                                                : "null"),
-                                        logSafe(msgContent != null ? msgContent.unknownKeys() : "N/A"),
-                                        logSafe(rawWebhookMessage != null ? rawWebhookMessage.toString() : "null"),
-                                        logSafe(effectiveMessageId));
+                                log.debug("Skipping empty or unsupported message sellerId={} messageId={}",
+                                        sellerId, logSafe(effectiveMessageId));
                                 continue;
                             }
                             streamData.put("messageType", "text");
@@ -353,6 +352,11 @@ public class MessageProcessingService {
                         streamData.put("conversationStatus", conversationStatus);
                         streamData.put("priorityDelta", String.valueOf(MessageClassifier.priorityDelta(conversationStatus)));
 
+                        // Historical UI delivery must not wait for the AI worker's quiet window.
+                        // Priority scoring remains in the existing worker batch (exactly once).
+                        conversationHistoryService.recordIncomingMessage(sellerId, senderPhone,
+                                streamData.get("customerName"), messageTextForClassification,
+                                conversationStatus, effectiveMessageId);
                         redisTemplate.opsForStream().add("chat:events", streamData);
                         invalidateDashboardOverviewCache(sellerId);
 
@@ -380,6 +384,22 @@ public class MessageProcessingService {
             }
         } finally {
             MDC.remove("sellerId");
+        }
+    }
+
+    static void markMessageTiming(String stage, UUID sellerId, EvolutionWebhookPayload payload, long epochMillis) {
+        if (!RealtimeDiagnostics.enabled() || payload == null || payload.data() == null
+                || !"messages.upsert".equalsIgnoreCase(payload.event())) {
+            return;
+        }
+        if (payload.data().messages() != null) {
+            for (EvolutionWebhookPayload.WebhookMessage message : payload.data().messages()) {
+                if (message != null && message.key() != null) {
+                    RealtimeDiagnostics.mark(stage, sellerId, message.key().id(), epochMillis);
+                }
+            }
+        } else if (payload.data().key() != null) {
+            RealtimeDiagnostics.mark(stage, sellerId, payload.data().key().id(), epochMillis);
         }
     }
 
@@ -417,6 +437,10 @@ public class MessageProcessingService {
 
     private void markWhatsappConnected(UUID sellerId, String instanceName) {
         try {
+            if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+                log.debug("Ignoring delayed connection event after manual disconnect sellerId={}", sellerId);
+                return;
+            }
             boolean activated = sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
 
             if (activated) {
@@ -462,6 +486,9 @@ public class MessageProcessingService {
 
         activationRetryExecutor.schedule(() -> {
             try {
+                if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+                    return;
+                }
                 boolean activated = sellerPersistenceService.activateSellerOnboarding(sellerId, instanceName);
                 if (activated) {
                     whatsAppRedisStatePublisher.markConnected(sellerId);
@@ -564,8 +591,13 @@ public class MessageProcessingService {
 
     private void markWhatsappDisconnected(UUID sellerId, String instanceName) {
         try {
-            sellerPersistenceService.markSellerDisconnected(sellerId);
-            log.info("WhatsApp disconnected (manual or forced logout) sellerId={}", sellerId);
+            if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+                return;
+            }
+            if (!sellerPersistenceService.markSellerDisconnected(sellerId)) {
+                return;
+            }
+            log.info("WhatsApp connection lost unexpectedly sellerId={}", sellerId);
             String resolvedInstance = resolveInstanceNameSafe(sellerId, instanceName);
             evolutionInstanceWebhookConfigurer.synchronizeInstanceWebhookAsync(resolvedInstance, sellerId, true);
         } catch (Exception exception) {
@@ -639,6 +671,10 @@ public class MessageProcessingService {
     }
 
     private void handleQrCodeUpdated(UUID sellerId, JsonNode rawWebhookNode, String instanceName) {
+        if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+            log.debug("Ignoring delayed QR event after manual disconnect sellerId={}", sellerId);
+            return;
+        }
         if (whatsAppRedisStatePublisher.isReady(sellerId)) {
             log.info("Ignoring qrcode.updated because WhatsApp is already connected sellerId={}", sellerId);
             String resolvedInstance = resolveInstanceNameSafe(sellerId, instanceName);

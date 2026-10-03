@@ -167,6 +167,24 @@ public class EvolutionOnboardingClient {
         return fetchQrCode(instanceName);
     }
 
+    /** Logs out the live provider session without deleting SmartTijara or Evolution history. */
+    public boolean logoutInstance(String instanceName) {
+        Assert.hasText(instanceName, "Instance name must not be blank");
+        try {
+            restClient.delete()
+                    .uri("/instance/logout/{instanceName}", instanceName)
+                    .retrieve()
+                    // A missing instance already satisfies the requested disconnected state.
+                    .onStatus(status -> status.value() == 404, (request, response) -> {})
+                    .toBodilessEntity();
+            return true;
+        } catch (Exception exception) {
+            log.warn("Evolution logout not confirmed instance={} errorType={}",
+                    instanceName, exception.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     public void deleteInstance(String instanceName) {
         Assert.hasText(instanceName, "Instance name must not be blank");
 

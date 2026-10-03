@@ -6,8 +6,12 @@ const loadTypescript = require('./load-typescript.cjs');
 function setup(statuses, headers = {}) {
   const delays = [];
   let calls = 0;
+  let now = 10_000;
   const { installReadRateLimitRetry } = loadTypescript('lib/rateLimitRetry.ts', {}, {
-    setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(fn); return 1; },
+    Date: class extends Date { static now() { return now; } },
+    Math: Object.assign(Object.create(Math), { random: () => 0.5 }),
+    URL,
+    setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(() => { now += ms; fn(); }); return 1; },
     clearTimeout: () => {},
   });
   const instance = axios.create({ adapter: async config => {
@@ -35,7 +39,8 @@ test('throttled product GET recovers and returns its actual data', async () => {
   const env = setup([429, 200], { 'retry-after': '3' });
   const response = await env.instance.get('/api/products');
   assert.equal(response.data.content[0].id, 'product-1');
-  assert.deepEqual(env.delays, [3000]);
+  assert.equal(env.delays.length, 1);
+  assert.ok(env.delays[0] >= 2990 && env.delays[0] <= 3250);
   assert.equal(env.calls(), 2);
 });
 
@@ -43,7 +48,9 @@ test('repeated throttling stops after two retries with exponential fallback', as
   const env = setup([429]);
   await assert.rejects(env.instance.get('/api/conversations/counts'), e => e.response.status === 429);
   assert.equal(env.calls(), 3);
-  assert.deepEqual(env.delays, [1000, 2000]);
+  assert.equal(env.delays.length, 2);
+  assert.ok(env.delays[0] >= 990 && env.delays[0] <= 1250);
+  assert.ok(env.delays[1] >= 1990 && env.delays[1] <= 2250);
 });
 
 test('mutations and non-429 failures are never replayed by this interceptor', async () => {
@@ -76,4 +83,69 @@ test('cancelling a read during backoff cancels its timer and prevents replay', a
   await assert.rejects(instance.get('/api/products', { signal: controller.signal }), axios.isCancel);
   assert.equal(calls, 1);
   assert.equal(cancelledTimer, true);
+});
+
+test('ordinary and long-running clients share cooldown; another origin or session stays independent', async () => {
+  let now = 10_000;
+  const timers = [];
+  const { installReadRateLimitRetry } = loadTypescript('lib/rateLimitRetry.ts', {}, {
+    URL,
+    Date: class extends Date { static now() { return now; } },
+    Math: Object.assign(Object.create(Math), { random: () => 0.5 }),
+    setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
+    clearTimeout() {},
+  });
+  const requests = [];
+  const makeClient = (origin, failFirst = false) => {
+    let calls = 0;
+    const instance = axios.create({ baseURL: origin, adapter: async config => {
+      requests.push({ origin, session: config.session, now });
+      const response = { status: failFirst && calls++ === 0 ? 429 : 200, headers: { 'retry-after': '5' }, data: {}, config };
+      if (response.status === 429) throw new axios.AxiosError('Throttled', 'ERR_BAD_RESPONSE', config, {}, response);
+      return response;
+    } });
+    installReadRateLimitRetry(instance, { getSessionKey: config => String(config.session) });
+    return instance;
+  };
+  const ordinary = makeClient('https://gateway.test', true);
+  const longRunning = makeClient('https://gateway.test');
+  const otherOrigin = makeClient('https://ai.test');
+  const first = ordinary.get('/api/products', { session: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  const second = longRunning.get('/api/auth/profile', { session: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+  assert.equal(timers.length, 2);
+  assert.ok(timers.every(timer => timer.delay >= 5_000 && timer.delay <= 5_250));
+  await otherOrigin.get('/api/v1/settings/whatsapp-status', { session: 1 });
+  await longRunning.get('/api/products', { session: 2 });
+  assert.equal(requests.length, 3);
+  now += Math.max(...timers.map(timer => timer.delay));
+  timers.forEach(timer => timer.fn());
+  await Promise.all([first, second]);
+  assert.equal(requests.length, 5);
+  assert.ok(requests.slice(3).every(request => request.now >= 15_000));
+});
+
+test('changing session during cooldown cancels the old GET immediately without replay', async () => {
+  let active = 1;
+  let calls = 0;
+  const sessionListeners = new Set();
+  const { installReadRateLimitRetry } = loadTypescript('lib/rateLimitRetry.ts', {}, { URL });
+  const instance = axios.create({ adapter: async config => {
+    calls++;
+    throw new axios.AxiosError('Throttled', 'ERR_BAD_RESPONSE', config, {}, { status: 429, headers: { 'retry-after': '5' } });
+  } });
+  installReadRateLimitRetry(instance, {
+    getSessionKey: config => String(config.session),
+    isCurrentRequest: config => config.session === active,
+    subscribeSessionChange: listener => { sessionListeners.add(listener); return () => sessionListeners.delete(listener); },
+  });
+  const request = instance.get('/api/products', { session: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  active = 2;
+  sessionListeners.forEach(listener => listener());
+  await assert.rejects(request, axios.isCancel);
+  assert.equal(calls, 1);
+  assert.equal(sessionListeners.size, 0);
 });

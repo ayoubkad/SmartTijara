@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ChatMessage, ConversationSummary, conversationStreamUrl } from '@/lib/api';
+import { ChatMessage, ConversationSummary, conversationStreamUrl, authStorage } from '@/lib/api';
 import { isConversationSummary, normalizeConversationSummary } from '../utils/isConversationSummary';
 import { subscribeToEventStream } from '@/lib/eventStream';
+import { markRealtime } from '@/lib/realtimeDiagnostics';
+import { useAuthSession } from '@/hooks/useAuthSession';
 
 export type StreamState = 'connecting' | 'live' | 'offline';
 
@@ -15,6 +17,7 @@ export interface StreamHandlers {
 export function useConversationStream(handlers: StreamHandlers): StreamState {
   const [state, setState] = useState<StreamState>('connecting');
   const handlersRef = useRef(handlers);
+  const session = useAuthSession();
 
   useEffect(() => {
     handlersRef.current = handlers;
@@ -22,13 +25,20 @@ export function useConversationStream(handlers: StreamHandlers): StreamState {
 
   useEffect(() => {
     setState('connecting');
+    if (!session.sellerId || !session.token) {
+      setState('offline');
+      return;
+    }
+    const current = () => authStorage.isCurrentSession(session);
     return subscribeToEventStream(conversationStreamUrl(), {
-      onOpen: () => setState('live'),
-      onError: () => setState('offline'),
+      gracePeriodMs: 0,
+      onOpen: () => { if (current()) setState('live'); },
+      onError: () => { if (current()) setState('offline'); },
       events: {
-        connected: () => setState('live'),
-        heartbeat: () => setState('live'),
+        connected: () => { if (current()) setState('live'); },
+        heartbeat: () => { if (current()) setState('live'); },
         conversation: (event) => {
+          if (!current()) return;
           setState('live');
           try {
             const parsed: unknown = JSON.parse(event.data);
@@ -41,10 +51,12 @@ export function useConversationStream(handlers: StreamHandlers): StreamState {
         },
 
         message: (event) => {
+          if (!current()) return;
           setState('live');
           try {
             const parsed = JSON.parse(event.data);
             if (parsed.conversationId && parsed.message && handlersRef.current.onMessage) {
+              markRealtime('event_received_at', parsed.message.id);
               handlersRef.current.onMessage(parsed.conversationId, parsed.message);
             }
           } catch (error) {
@@ -53,7 +65,7 @@ export function useConversationStream(handlers: StreamHandlers): StreamState {
         },
       },
     });
-  }, []);
+  }, [session]);
 
   return state;
 }

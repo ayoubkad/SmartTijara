@@ -19,6 +19,13 @@ from app.main import (
 MERCHANT_ID = "a75fb482-5acc-4c21-9086-e093666814d1"
 
 
+@pytest.fixture(autouse=True)
+def canonical_status_boundary():
+    with patch("app.main.read_canonical_whatsapp_status_for_refresh", new_callable=AsyncMock) as status:
+        status.return_value = WA_STATUS_DISCONNECTED
+        yield status
+
+
 @pytest.mark.parametrize(
     "wa_status,expected",
     [

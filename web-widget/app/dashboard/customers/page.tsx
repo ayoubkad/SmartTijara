@@ -1,5 +1,11 @@
 'use client';
 
+import { markRealtime } from '@/lib/realtimeDiagnostics';
+import { useWhatsAppStatus } from '@/hooks/useWhatsAppStatus';
+import { requestWhatsAppReconnect } from '@/lib/whatsappConnectivity';
+import { useAuthSession } from '@/hooks/useAuthSession';
+import { createRefreshQueue } from '@/lib/refreshQueue';
+
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Virtuoso } from 'react-virtuoso';
@@ -34,6 +40,7 @@ import {
   resolveConversation,
   sendConversationMessage,
   takeoverConversation,
+  authStorage,
 } from '@/lib/api';
 
 import { TABS } from './types';
@@ -182,7 +189,8 @@ type MessagesAction =
 function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction): Map<string, ChatMessage> {
   switch (action.type) {
     case 'INITIALIZE': {
-      const newMap = new Map<string, ChatMessage>();
+      // CLEAR runs when selection changes; keep SSE received during the detail request.
+      const newMap = new Map(state);
       action.messages.forEach((msg, idx) => {
         const id = msg.id || `msg-init-${idx}-${msg.createdAt || Date.now()}`;
         newMap.set(id, { ...msg, id });
@@ -201,6 +209,7 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
       const { message } = action;
       if (!message.id) return state;
       if (state.has(message.id)) return state;
+      markRealtime('state_updated_at', message.id);
 
       const newMap = new Map(state);
 
@@ -249,6 +258,7 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
 
 export default function CustomersPage() {
   const queryClient = useQueryClient();
+  const session = useAuthSession();
 
   const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('ALL');
   const activeStatusRef = useRef(activeStatus);
@@ -266,6 +276,10 @@ export default function CustomersPage() {
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const { whatsappStatus, isLoading: isWhatsAppLoading, isError: isWhatsAppError } = useWhatsAppStatus();
+  const canSendWhatsApp = whatsappStatus.whatsappConnected && !isWhatsAppLoading && !isWhatsAppError;
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [messagesMap, dispatchMessages] = useReducer(messagesReducer, new Map<string, ChatMessage>());
 
@@ -311,6 +325,21 @@ export default function CustomersPage() {
   const olderViewportRef = useRef<{ height: number; top: number } | null>(null);
   const deletedConversationIds = useRef<Set<string>>(new Set());
   const seenStreamMessageKeys = useRef<Map<string, Set<string>>>(new Map());
+  const countsRefreshRef = useRef<ReturnType<typeof createRefreshQueue> | null>(null);
+  const listRequestRef = useRef<AbortController | null>(null);
+  const olderRequestRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setIsSending(false);
+    setIsConversationActionPending(false);
+    setIsNewCustomerOpen(false);
+    setIsEditCustomerOpen(false);
+    setIsDeleteConfirmOpen(false);
+    setActiveCustomerContext(null);
+    setDraft('');
+    deletedConversationIds.current.clear();
+    seenStreamMessageKeys.current.clear();
+  }, [session]);
 
   const selectedConversation = useMemo(() => {
     if (!selectedId) return null;
@@ -393,20 +422,42 @@ export default function CustomersPage() {
     });
   }, [conversations, deferredSearchQuery]);
 
+  useEffect(() => {
+    let active = true;
+    let controller: AbortController | undefined;
+    setCounts(null);
+    const refreshes = createRefreshQueue(async () => {
+      if (!active || !authStorage.isCurrentSession(session) || !session.sellerId) return;
+      controller = new AbortController();
+      try {
+        const response = await listConversationCounts(controller.signal);
+        if (active && authStorage.isCurrentSession(session)) setCounts(response);
+      } catch {
+        // Counts are reconciled by the next action or summary event.
+      }
+    }, 100);
+    countsRefreshRef.current = refreshes;
+    return () => {
+      active = false;
+      controller?.abort();
+      refreshes.dispose();
+      if (countsRefreshRef.current === refreshes) countsRefreshRef.current = null;
+    };
+  }, [session]);
+
   const loadCounts = useCallback(async () => {
-    try {
-      const response = await listConversationCounts();
-      setCounts(response);
-    } catch {
-      // Silent failure
-    }
+    await countsRefreshRef.current?.request();
   }, []);
 
   const loadConversations = useCallback(async (pageToLoad = 0) => {
+    listRequestRef.current?.abort();
+    const controller = new AbortController();
+    listRequestRef.current = controller;
     try {
       setIsLoadingList(true);
       setError(null);
-      const response = await listConversations(activeStatus, pageToLoad, PAGE_SIZE);
+      const response = await listConversations(activeStatus, pageToLoad, PAGE_SIZE, controller.signal);
+      if (controller.signal.aborted || !authStorage.isCurrentSession(session) || activeStatusRef.current !== activeStatus) return;
       setConversations((current) => {
         if (pageToLoad === 0) {
           return mergeConversationLists(response.content, current, activeStatus);
@@ -429,11 +480,14 @@ export default function CustomersPage() {
       setPage(pageToLoad);
       setHasMore(!response.last);
     } catch {
-      setError('Impossible de charger les conversations. Actualisez la liste pour réessayer.');
+      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setError('Impossible de charger les conversations. Actualisez la liste pour réessayer.');
     } finally {
-      setIsLoadingList(false);
+      if (listRequestRef.current === controller) {
+        listRequestRef.current = null;
+        if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setIsLoadingList(false);
+      }
     }
-  }, [activeStatus]);
+  }, [activeStatus, session]);
 
   useEffect(() => {
     setConversations([]);
@@ -445,11 +499,12 @@ export default function CustomersPage() {
     setHasMore(false);
     setSearchQuery('');
     void loadConversations(0);
+    return () => listRequestRef.current?.abort();
   }, [activeStatus, loadConversations]);
 
   useEffect(() => {
     void loadCounts();
-  }, [loadCounts, activeStatus]);
+  }, [loadCounts, activeStatus, session]);
 
   useEffect(() => {
     if (!selectedId && conversations.length > 0) {
@@ -488,27 +543,32 @@ export default function CustomersPage() {
 
   useEffect(() => {
     dispatchMessages({ type: 'CLEAR' }); // FIX[9]: vider l'état avant tout changement de conversation
+    olderRequestRef.current?.abort();
+    olderRequestRef.current = null;
+    setIsLoadingOlder(false);
     if (!selectedId) {
       setDetail(null);
+      setIsLoadingDetail(false);
       return;
     }
 
     const conversationId = selectedId;
+    const controller = new AbortController();
     let cancelled = false;
     async function loadDetail() {
       try {
         setIsLoadingDetail(true);
-        const response = await getConversationDetail(conversationId, null, 20, Date.now());
-        if (!cancelled) {
+        const response = await getConversationDetail(conversationId, null, 20, Date.now(), controller.signal);
+        if (!cancelled && authStorage.isCurrentSession(session)) {
           setDetail(response);
           dispatchMessages({ type: 'INITIALIZE', messages: response.messages });
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && authStorage.isCurrentSession(session)) {
           setError('Impossible de charger l’historique. Réessayez.');
         }
       } finally {
-        if (!cancelled) {
+        if (!cancelled && authStorage.isCurrentSession(session)) {
           setIsLoadingDetail(false);
         }
       }
@@ -517,8 +577,10 @@ export default function CustomersPage() {
     void loadDetail();
     return () => {
       cancelled = true;
+      controller.abort();
+      olderRequestRef.current?.abort();
     };
-  }, [selectedId]);
+  }, [selectedId, session]);
 
   const streamState = useConversationStream({
     onConversation: useCallback((incomingSummary: ConversationSummary) => {
@@ -538,16 +600,9 @@ export default function CustomersPage() {
     onMessage: useCallback((conversationId: string, message: ChatMessage) => {
       const convKey = conversationIdKey(conversationId);
 
-      setDetail((prev) => {
-        if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
-
-        const role = message.role;
-        const content = message.content?.trim() ?? '';
-        if (!role || !content) return prev;
-
+      if (conversationIdKey(selectedIdRef.current) === convKey && message.role && message.content?.trim()) {
         dispatchMessages({ type: 'UPSERT', message, conversationId });
-        return prev;
-      });
+      }
       void queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
     }, [queryClient])
   });
@@ -564,9 +619,13 @@ export default function CustomersPage() {
       return;
     }
 
+    const controller = new AbortController();
+    olderRequestRef.current = controller;
     try {
       setIsLoadingOlder(true);
-      const response = await getConversationDetail(selectedId, detail.nextCursor);
+      const response = await getConversationDetail(selectedId, detail.nextCursor, 20, undefined, controller.signal);
+      if (controller.signal.aborted || !authStorage.isCurrentSession(session)
+        || selectedIdRef.current !== selectedId) return;
       setDetail((current) => {
         if (!current || current.summary.id !== selectedId) {
           return current;
@@ -583,11 +642,14 @@ export default function CustomersPage() {
       }
       dispatchMessages({ type: 'SET_MESSAGES', messages: response.messages });
     } catch {
-      setError('Impossible de charger les messages précédents.');
+      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setError('Impossible de charger les messages précédents.');
     } finally {
-      setIsLoadingOlder(false);
+      if (olderRequestRef.current === controller) {
+        olderRequestRef.current = null;
+        if (authStorage.isCurrentSession(session)) setIsLoadingOlder(false);
+      }
     }
-  }, [detail?.nextCursor, isLoadingOlder, selectedId]);
+  }, [detail?.nextCursor, isLoadingOlder, selectedId, session]);
 
   const handleMessagesScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     const container = event.currentTarget;
@@ -607,9 +669,11 @@ export default function CustomersPage() {
   }, [handleMessagesScroll]);
 
   const updateSummary = useCallback((summary: ConversationSummary) => {
+    if (!authStorage.isCurrentSession(session)) return;
     setConversations((current) => mergeConversation(current, summary, activeStatus));
-    setDetail((current) => current ? { ...current, summary } : current);
-  }, [activeStatus]);
+    setDetail((current) => current && conversationIdKey(current.summary.id) === conversationIdKey(summary.id)
+      ? { ...current, summary } : current);
+  }, [activeStatus, session]);
 
   const handleTakeover = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
@@ -618,13 +682,15 @@ export default function CustomersPage() {
     try {
       setIsConversationActionPending(true);
       const summary = await takeoverConversation(selectedConversation.id);
+      if (!authStorage.isCurrentSession(session)) return;
       updateSummary(summary);
+      await loadCounts();
     } catch {
-      setError('Impossible de prendre en charge cette conversation.');
+      if (authStorage.isCurrentSession(session)) setError('Impossible de prendre en charge cette conversation.');
     } finally {
-      setIsConversationActionPending(false);
+      if (authStorage.isCurrentSession(session)) setIsConversationActionPending(false);
     }
-  }, [selectedConversation, isConversationActionPending, updateSummary]);
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session]);
 
   const handleRelease = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
@@ -633,14 +699,15 @@ export default function CustomersPage() {
     try {
       setIsConversationActionPending(true);
       const summary = await releaseConversation(selectedConversation.id);
+      if (!authStorage.isCurrentSession(session)) return;
       updateSummary(summary);
       await loadCounts();
     } catch {
-      setError('Impossible de rendre cette conversation à l’agent IA.');
+      if (authStorage.isCurrentSession(session)) setError('Impossible de rendre cette conversation à l’agent IA.');
     } finally {
-      setIsConversationActionPending(false);
+      if (authStorage.isCurrentSession(session)) setIsConversationActionPending(false);
     }
-  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts]);
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session]);
 
   const handleResolve = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
@@ -649,17 +716,19 @@ export default function CustomersPage() {
     try {
       setIsConversationActionPending(true);
       const summary = await resolveConversation(selectedConversation.id);
+      if (!authStorage.isCurrentSession(session)) return;
       updateSummary(summary);
       await loadCounts();
     } catch {
-      setError('Impossible de résoudre cette conversation.');
+      if (authStorage.isCurrentSession(session)) setError('Impossible de résoudre cette conversation.');
     } finally {
-      setIsConversationActionPending(false);
+      if (authStorage.isCurrentSession(session)) setIsConversationActionPending(false);
     }
-  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts]);
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session]);
 
   const handleCreateCustomer = async (payload: { name?: string | null; phone: string }) => {
     const summary = await createCustomer({ name: payload.name || null, phone: payload.phone });
+    if (!authStorage.isCurrentSession(session)) return;
     setConversations((current) => mergeConversation(current, summary, activeStatus));
     setSelectedId(summary.id);
     setIsNewCustomerOpen(false);
@@ -670,6 +739,7 @@ export default function CustomersPage() {
     if (!activeCustomerContext) return;
     try {
       const summary = await updateCustomer(activeCustomerContext.id, { name: payload.name || null, phone: payload.phone });
+      if (!authStorage.isCurrentSession(session)) return;
       setConversations((current) => mergeConversation(current, summary, activeStatus));
       if (conversationIdKey(selectedId) === conversationIdKey(summary.id)) {
         setDetail((current) => current ? { ...current, summary } : null);
@@ -685,6 +755,7 @@ export default function CustomersPage() {
     if (!activeCustomerContext) return;
     try {
       await deleteCustomer(activeCustomerContext.id);
+      if (!authStorage.isCurrentSession(session)) return;
       const convKey = conversationIdKey(activeCustomerContext.id);
       deletedConversationIds.current.add(convKey);
       seenStreamMessageKeys.current.delete(convKey);
@@ -704,7 +775,7 @@ export default function CustomersPage() {
 
   const handleSend = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedConversation || !draft.trim()) {
+    if (!selectedConversation || !draft.trim() || !canSendWhatsApp || isSending) {
       return;
     }
 
@@ -725,7 +796,9 @@ export default function CustomersPage() {
 
     try {
       const summary = await sendConversationMessage(selectedConversation.id, message, optimisticId);
+      if (!authStorage.isCurrentSession(session)) return;
       updateSummary(summary);
+      if (selectedIdRef.current !== selectedConversation.id) return;
 
       if (summary.lastMessageId) {
         dispatchMessages({
@@ -743,11 +816,12 @@ export default function CustomersPage() {
       // Remove optimistic message if official one was added or returned
       dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
     } catch {
+      if (!authStorage.isCurrentSession(session) || selectedIdRef.current !== selectedConversation.id) return;
       dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
       setError('Envoi impossible. Votre message a été conservé.');
       setDraft(message);
     } finally {
-      setIsSending(false);
+      if (authStorage.isCurrentSession(session)) setIsSending(false);
     }
   };
 
@@ -1005,18 +1079,24 @@ export default function CustomersPage() {
                               onKeyDown={handleDraftKeyDown}
                               rows={1}
                               aria-label="Votre message"
+                              disabled={!canSendWhatsApp}
+                              aria-describedby={!canSendWhatsApp ? 'whatsapp-composer-status' : undefined}
                               className={styles.composerInput}
                               placeholder="Écrire un message…"
                           />
                           <button
                               type="submit"
-                              disabled={isSending || !draft.trim()}
+                              disabled={isSending || !draft.trim() || !canSendWhatsApp}
                               className={styles.sendButton}
                               aria-label="Envoyer le message"
                           >
                             {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                           </button>
                         </ComposerGlass>
+                        {!canSendWhatsApp && <div id="whatsapp-composer-status" className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground" role="status">
+                          <span>{isWhatsAppLoading ? 'Vérification de WhatsApp…' : isWhatsAppError ? 'Connexion indisponible. Votre brouillon est conservé.' : 'Reconnectez WhatsApp pour envoyer de nouveaux messages.'}</span>
+                          <Button type="button" variant="ghost" className="min-h-11 shrink-0" onClick={requestWhatsAppReconnect}>Reconnecter</Button>
+                        </div>}
                       </form>
                   ) : selectedConversation.status === 'RESOLVED' ? (
                       <div className={styles.bottomBar}>

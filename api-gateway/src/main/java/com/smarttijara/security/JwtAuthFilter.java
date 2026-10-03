@@ -2,6 +2,7 @@ package com.smarttijara.security;
 
 import com.smarttijara.config.GatewaySecurityProperties;
 import com.smarttijara.auth.AuthCookies;
+import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.exception.ApiErrorCode;
 import jakarta.servlet.DispatcherType;
 import io.micrometer.core.instrument.Counter;
@@ -25,7 +26,9 @@ import org.springframework.security.web.authentication.WebAuthenticationDetailsS
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
 
@@ -103,6 +106,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
         if (!StringUtils.hasText(authorizationHeader)) {
             SecurityContextHolder.clearContext();
+            logUnauthorized(request, "missing_credentials");
             apiProblemResponseWriter.write(
                     request,
                     response,
@@ -114,13 +118,13 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
 
         if (!authorizationHeader.regionMatches(true, 0, BEARER_PREFIX, 0, BEARER_PREFIX.length())) {
-            clearContextAndWriteUnauthorized(request, response, "Authorization header must use the Bearer scheme.");
+            clearContextAndWriteUnauthorized(request, response, "unsupported_scheme", "Authorization header must use the Bearer scheme.");
             return;
         }
 
         String token = authorizationHeader.substring(BEARER_PREFIX.length()).trim();
         if (!StringUtils.hasText(token)) {
-            clearContextAndWriteUnauthorized(request, response, "Bearer token must not be blank.");
+            clearContextAndWriteUnauthorized(request, response, "blank_bearer", "Bearer token must not be blank.");
             return;
         }
 
@@ -155,7 +159,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
         } catch (JwtException | IllegalArgumentException exception) {
             invalidTokenCounter.increment();
-            clearContextAndWriteUnauthorized(request, response, "The supplied access token is invalid or expired.");
+            clearContextAndWriteUnauthorized(request, response, "invalid_or_expired_token", "The supplied access token is invalid or expired.");
         }
     }
 
@@ -183,8 +187,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     private void clearContextAndWriteUnauthorized(HttpServletRequest request,
                                                   HttpServletResponse response,
+                                                  String reason,
                                                   String detail) throws IOException {
         SecurityContextHolder.clearContext();
+        logUnauthorized(request, reason);
         apiProblemResponseWriter.write(
                 request,
                 response,
@@ -192,5 +198,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 ApiErrorCode.AUTH_INVALID_TOKEN,
                 detail
         );
+    }
+
+    private static void logUnauthorized(HttpServletRequest request, String reason) {
+        log.info("Authentication rejected status=401 reason={} method={} path={}", reason,
+                LogSanitizer.sanitize(request.getMethod()), LogSanitizer.sanitize(request.getRequestURI()));
     }
 }

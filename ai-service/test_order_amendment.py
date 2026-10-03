@@ -46,7 +46,7 @@ async def test_submit_order_duplicate_same_quantity():
         )
         
         assert "مسجل ومأكد بالفعل مسبقاً" in reply
-        assert "CMD-000004" in reply
+        assert "CMD-000004" not in reply
         assert "لم يتم تكرار الطلب" in reply
 
 
@@ -151,7 +151,8 @@ async def test_submit_order_multi_item_cart():
             message_id="msg-pc-1"
         )
         
-        assert "تم تسجيل طلبك بنجاح (#CMD-000008)" in reply
+        assert "تم تسجيل طلبك بنجاح." in reply
+        assert "CMD-000008" not in reply
         # Verify payload passed to gateway
         called_args, called_kwargs = mock_post.call_args
         sent_payload = called_kwargs["json"]
@@ -484,7 +485,7 @@ async def test_amendment_ambiguity_returns_order_choices():
     active.json.return_value = [{"orderNumber": "CMD-000001", "items": [{"productName": "A", "quantity": 1}]}]
     with patch("app.main.http_post", new_callable=AsyncMock, return_value=response) as post, patch("app.main.http_get", new_callable=AsyncMock, return_value=active):
         reply = await amend_order_to_gateway("s", "c", "M2", {"desired_items": [{"product_id": "a", "quantity": 2}]})
-        assert "CMD-000001" in reply and "never guess" in reply
+        assert "CMD-000001" in reply and "never guess" in reply.lower()
         assert post.call_count == 1
         assert post.call_args.kwargs["json"]["desiredItems"] == [{"productId": "a", "quantity": 2}]
 

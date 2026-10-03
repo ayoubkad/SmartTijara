@@ -15,7 +15,8 @@ public record ProductCreatedEvent(
         String name,
         String description,
         BigDecimal price,
-        String category
+        String category,
+        int stockQuantity
 ) {
     static ProductCreatedEvent fromEntity(Product product) {
         return new ProductCreatedEvent(
@@ -24,7 +25,8 @@ public record ProductCreatedEvent(
                 product.getName(),
                 product.getDescription(),
                 product.getPrice(),
-                product.getCategory()
+                product.getCategory(),
+                product.getStockQuantity()
         );
     }
 }

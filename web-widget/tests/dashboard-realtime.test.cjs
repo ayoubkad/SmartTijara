@@ -15,7 +15,14 @@ function setup() {
     close() { this.closed = true; }
     emit(name) { (this.events[name] ?? this[`on${name}`])?.(); }
   }
-  const client = { invalidateQueries: ({ queryKey }) => invalidations.push(Array.from(queryKey)) };
+  const client = {
+    isFetching: () => 0,
+    invalidateQueries: ({ queryKey }, options) => {
+      assert.equal(options.cancelRefetch, false);
+      invalidations.push(Array.from(queryKey));
+      return Promise.resolve();
+    },
+  };
   const globals = {
     window: {}, EventSource,
     setTimeout: (fn) => { const id = ++nextTimer; timers.set(id, fn); return id; },
@@ -26,84 +33,107 @@ function setup() {
     eventStream._resetSharedStreamsForTesting();
   }
   let currentSeller = null;
+  let generation = 1;
+  const authStorage = {
+    getSessionSnapshot: () => ({ sellerId: currentSeller, token: `token-${currentSeller}`, generation }),
+    isCurrentSession: snapshot => snapshot.sellerId === currentSeller && snapshot.generation === generation,
+  };
+  const refreshQueue = loadTypescript('lib/refreshQueue.ts', {}, globals);
   const { useDashboardRealtime } = loadTypescript('hooks/useDashboardOverview.ts', {
     '@tanstack/react-query': { useQueryClient: () => client },
-    '@/lib/api': { conversationStreamUrl: () => `/api/conversations/stream?seller=${currentSeller || ''}` },
+    '@/lib/api': { authStorage, conversationStreamUrl: () => `/api/conversations/stream?seller=${currentSeller || ''}&generation=${generation}` },
     '@/lib/eventStream': eventStream,
+    '@/lib/refreshQueue': refreshQueue,
+    '@/hooks/useAuthSession': { useAuthSession: () => authStorage.getSessionSnapshot() },
   }, globals);
-  function Component({ sellerId }) { useDashboardRealtime(sellerId); return null; }
+  function Component({ sellerId, generation }) { useDashboardRealtime(sellerId, generation); return null; }
   let renderer;
-  const render = (sellerId) => act(() => {
+  const render = (sellerId, nextGeneration = generation) => act(() => {
     currentSeller = sellerId;
-    const element = React.createElement(Component, { sellerId });
+    generation = nextGeneration;
+    const element = React.createElement(Component, { sellerId, generation });
     if (renderer) renderer.update(element);
     else renderer = create(element);
   });
   return {
     sources, invalidations, timers, render,
-    flush: () => act(() => { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); }),
+    flush: () => act(async () => { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); }),
     unmount: () => act(() => renderer?.unmount()),
   };
 }
 
-test('rerenders and open/query refresh cycles keep exactly one subscription per endpoint', () => {
+test('rerenders and query refresh cycles keep one conversation subscription without a second WhatsApp subscriber', async () => {
   const env = setup();
   try {
     env.render('seller-a');
     env.sources[0].emit('open');
-    env.sources[1].emit('ready');
-    env.flush();
+    env.sources[0].emit('conversation');
+    await env.flush();
     for (let i = 0; i < 50; i++) env.render('seller-a');
-    assert.equal(env.sources.length, 2);
-    assert.equal(env.sources.filter(s => !s.closed).length, 2);
+    assert.equal(env.sources.length, 1);
+    assert.equal(env.sources.filter(s => !s.closed).length, 1);
     assert.equal(env.invalidations.length, 2);
     assert.equal(env.timers.size, 0);
   } finally { env.unmount(); }
 });
 
-test('conversation, message and WhatsApp bursts share one debounce', () => {
+test('conversation and message bursts share one debounce', async () => {
   const env = setup();
   try {
     env.render('seller-a');
     for (let i = 0; i < 20; i++) {
       env.sources[0].emit('conversation');
       env.sources[0].emit('message');
-      env.sources[1].emit('state-change');
     }
     assert.equal(env.timers.size, 1);
-    env.flush();
+    await env.flush();
     assert.deepEqual(env.invalidations, [
-      ['dashboard', 'overview', 'seller-a'], ['conversations', 'recent-overview'],
+      ['dashboard', 'overview', 'seller-a', 1], ['conversations', 'recent-overview', 'seller-a', 1],
     ]);
   } finally { env.unmount(); }
 });
 
-test('seller changes close old streams and cancel pending refreshes', () => {
+test('seller changes close old streams and cancel pending refreshes', async () => {
   const env = setup();
   try {
     env.render('seller-a');
     env.sources[0].emit('message');
     env.render('seller-b');
-    env.flush();
-    assert.ok(env.sources.slice(0, 2).every(s => s.closed));
+    await env.flush();
+    assert.ok(env.sources[0].closed);
     env.sources[0].emit('message'); // An already queued browser callback is harmless.
-    env.flush();
+    await env.flush();
     assert.equal(env.invalidations.length, 0);
-    env.sources[2].emit('message');
-    env.flush();
+    env.sources[1].emit('message');
+    await env.flush();
     assert.equal(env.invalidations[0][2], 'seller-b');
   } finally { env.unmount(); }
 });
 
-test('unmount cancels timers and closes both streams; no seller opens nothing', () => {
+test('unmount cancels timers and closes streams; no seller opens nothing', async () => {
   const env = setup();
   env.render(null);
   assert.equal(env.sources.length, 0);
   env.render('seller-a');
-  env.sources[0].emit('open');
+  env.sources[0].emit('conversation');
   env.unmount();
-  env.sources[1].emit('ready');
-  env.flush();
+  env.sources[0].emit('conversation');
+  await env.flush();
   assert.ok(env.sources.every(s => s.closed));
   assert.equal(env.invalidations.length, 0);
+});
+
+test('new credentials for the same seller close the previous stream and isolate refresh keys', async () => {
+  const env = setup();
+  try {
+    env.render('seller-a', 1);
+    env.sources[0].emit('conversation');
+    env.render('seller-a', 2);
+    assert.equal(env.sources[0].closed, true);
+    await env.flush();
+    assert.equal(env.invalidations.length, 0);
+    env.sources[1].emit('message');
+    await env.flush();
+    assert.equal(env.invalidations[0][3], 2);
+  } finally { env.unmount(); }
 });

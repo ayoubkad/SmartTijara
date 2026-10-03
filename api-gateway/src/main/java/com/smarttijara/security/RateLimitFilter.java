@@ -5,7 +5,6 @@ import com.smarttijara.config.RateLimitProperties;
 import com.smarttijara.config.RateLimitProperties.TokenBucketProperties;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.exception.ApiErrorCode;
-import com.smarttijara.security.SellerPlanResolver.SellerPlan;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
@@ -17,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.util.List;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -81,11 +82,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final ApiProblemResponseWriter apiProblemResponseWriter;
     private final RateLimitProperties rateLimitProperties;
     private final EvolutionApiProperties evolutionApiProperties;
-    private final SellerPlanResolver sellerPlanResolver;
     private final JwtUtils jwtUtils;
     private final Clock clock;
-    private final Counter rateLimitExceededCounter;
-    private final Counter rateLimitBackendUnavailableCounter;
+    private final Map<Policy, Counter> rateLimitExceededCounters = new EnumMap<>(Policy.class);
+    private final Map<Policy, Counter> rateLimitBackendUnavailableCounters = new EnumMap<>(Policy.class);
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
     private final Cache<String, Boolean> provisionedSellerCache;
  
@@ -93,7 +93,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
                            ApiProblemResponseWriter apiProblemResponseWriter,
                            RateLimitProperties rateLimitProperties,
                            EvolutionApiProperties evolutionApiProperties,
-                           SellerPlanResolver sellerPlanResolver,
                            JwtUtils jwtUtils,
                            Clock clock,
                            MeterRegistry meterRegistry) {
@@ -101,19 +100,22 @@ public class RateLimitFilter extends OncePerRequestFilter {
         this.apiProblemResponseWriter = apiProblemResponseWriter;
         this.rateLimitProperties = rateLimitProperties;
         this.evolutionApiProperties = evolutionApiProperties;
-        this.sellerPlanResolver = sellerPlanResolver;
         this.jwtUtils = jwtUtils;
         this.clock = clock;
         this.provisionedSellerCache = Caffeine.newBuilder()
                 .maximumSize(10000)
                 .expireAfterWrite(Duration.ofSeconds(15))
                 .build();
-        this.rateLimitExceededCounter = Counter.builder("gateway.ratelimit.exceeded")
-                .description("Number of requests rejected due to rate limit")
-                .register(meterRegistry);
-        this.rateLimitBackendUnavailableCounter = Counter.builder("gateway.ratelimit.backend_unavailable")
-                .description("Number of requests rejected due to rate limit backend unavailability")
-                .register(meterRegistry);
+        for (Policy policy : Policy.values()) {
+            rateLimitExceededCounters.put(policy, Counter.builder("gateway.ratelimit.exceeded")
+                    .description("Number of requests rejected due to rate limit")
+                    .tag("policy", policy.label)
+                    .register(meterRegistry));
+            rateLimitBackendUnavailableCounters.put(policy, Counter.builder("gateway.ratelimit.backend_unavailable")
+                    .description("Number of requests rejected due to rate limit backend unavailability")
+                    .tag("policy", policy.label)
+                    .register(meterRegistry));
+        }
     }
  
     @Override
@@ -129,7 +131,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 || request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC) {
             return true;
         }
-        return isExcludedPath(request.getRequestURI());
+        // A broad custom onboarding exclusion must never exempt an action alias.
+        return !isWhatsAppControl(request) && isExcludedPath(request.getRequestURI());
     }
  
     @Override
@@ -195,7 +198,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 // If secret is valid, use dedicated webhook token bucket (capacity: 1000, refill: 500)
                 TokenBucketProperties webhookBucket = new TokenBucketProperties(1000, 500);
                 String clientKey = rateLimitProperties.redis().bucketKeyPrefix() + ":webhook:" + sellerId;
-                BucketResult result = evaluateBucket(request, response, clientKey, webhookBucket);
+                BucketResult result = evaluateBucket(request, response, clientKey, webhookBucket, Policy.WEBHOOK);
                 if (result == null) {
                     return; // Fail closed / service unavailable already handled
                 }
@@ -203,7 +206,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 addHeaders(response, webhookBucket.capacity(), result.remaining(), result.retryAfterSeconds());
  
                 if (!result.allowed()) {
-                    rateLimitExceededCounter.increment();
+                    recordRejection(request, Policy.WEBHOOK, result);
                     apiProblemResponseWriter.write(
                             request, response,
                             HttpStatus.TOO_MANY_REQUESTS,
@@ -221,7 +224,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         // 2. Non-Webhook Paths
         AuthenticatedSeller seller = null;
         org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof AuthenticatedSeller principalSeller) {
+        if (auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof AuthenticatedSeller principalSeller) {
             seller = principalSeller;
         } else {
             String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
@@ -241,13 +244,17 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
 
         if (seller != null && seller.sellerId() != null) {
-            // Valid authenticated seller, resolve dynamic plan limits
             UUID sellerId = seller.sellerId();
-            SellerPlan plan = sellerPlanResolver.resolve(sellerId);
-            TokenBucketProperties tenantBucket = resolveBucketProperties(plan);
-            String clientKey = rateLimitProperties.redis().bucketKeyPrefix() + ":tenant:" + sellerId;
+            Policy policy = authenticatedPolicy(request);
+            TokenBucketProperties tenantBucket = switch (policy) {
+                case SSE -> rateLimitProperties.sse();
+                case WHATSAPP_CONTROL -> rateLimitProperties.whatsappControl();
+                default -> rateLimitProperties.authenticated();
+            };
+            // Always key by the verified identity, never by client headers or a path sellerId.
+            String clientKey = rateLimitProperties.redis().bucketKeyPrefix() + ":" + policy.label + ":" + sellerId;
 
-            BucketResult result = evaluateBucket(request, response, clientKey, tenantBucket);
+            BucketResult result = evaluateBucket(request, response, clientKey, tenantBucket, policy);
             if (result == null) {
                 return;
             }
@@ -255,7 +262,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             addHeaders(response, tenantBucket.capacity(), result.remaining(), result.retryAfterSeconds());
 
             if (!result.allowed()) {
-                rateLimitExceededCounter.increment();
+                recordRejection(request, policy, result);
                 apiProblemResponseWriter.write(
                         request, response,
                         HttpStatus.TOO_MANY_REQUESTS,
@@ -274,7 +281,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         String clientIp = resolveClientIp(request);
         String clientKey = rateLimitProperties.redis().bucketKeyPrefix() + ":anonymous:" + clientIp;
  
-        BucketResult result = evaluateBucket(request, response, clientKey, anonymousBucket);
+        BucketResult result = evaluateBucket(request, response, clientKey, anonymousBucket, Policy.ANONYMOUS);
         if (result == null) {
             return;
         }
@@ -282,7 +289,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         addHeaders(response, anonymousBucket.capacity(), result.remaining(), result.retryAfterSeconds());
  
         if (!result.allowed()) {
-            rateLimitExceededCounter.increment();
+            recordRejection(request, Policy.ANONYMOUS, result);
             apiProblemResponseWriter.write(
                     request, response,
                     HttpStatus.TOO_MANY_REQUESTS,
@@ -298,7 +305,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private BucketResult evaluateBucket(HttpServletRequest request,
                                         HttpServletResponse response,
                                         String clientKey,
-                                        TokenBucketProperties bucket) {
+                                        TokenBucketProperties bucket,
+                                        Policy policy) {
         long nowEpochSecond = clock.instant().getEpochSecond();
         // The key in Redis is clientKey directly
         String tokensKey = clientKey;
@@ -319,22 +327,21 @@ public class RateLimitFilter extends OncePerRequestFilter {
             );
             scriptResult = raw;
         } catch (RuntimeException exception) {
-            log.error("Rate-limit backend unavailable clientKey={}", LogSanitizer.sanitize(clientKey), exception);
-            rateLimitBackendUnavailableCounter.increment();
+            log.error("Rate-limit backend unavailable policy={} errorType={}", policy.label, exception.getClass().getSimpleName());
+            rateLimitBackendUnavailableCounters.get(policy).increment();
             writeServiceUnavailable(request, response);
             return null;
         }
  
         if (scriptResult == null || scriptResult.size() < 3) {
-            log.error("Redis token-bucket script returned null/empty clientKey={}", LogSanitizer.sanitize(clientKey));
-            rateLimitBackendUnavailableCounter.increment();
+            log.error("Redis token-bucket script returned null/empty policy={}", policy.label);
+            rateLimitBackendUnavailableCounters.get(policy).increment();
             writeServiceUnavailable(request, response);
             return null;
         }
  
         boolean allowed = scriptResult.get(0) == 1L;
         long remaining = scriptResult.get(1);
-        long capacity = scriptResult.get(2);
         long retryAfterSeconds = allowed
                 ? 0
                 : Math.max(1, (long) Math.ceil(1.0d / Math.max(bucket.refillRate(), 1)));
@@ -342,27 +349,42 @@ public class RateLimitFilter extends OncePerRequestFilter {
         return new BucketResult(allowed, remaining, retryAfterSeconds);
     }
  
-    private TokenBucketProperties resolveBucketProperties(SellerPlan plan) {
-        if (plan == null) {
-            return rateLimitProperties.authenticated();
+    private static Policy authenticatedPolicy(HttpServletRequest request) {
+        if ("GET".equals(request.getMethod()) && "/api/conversations/stream".equals(request.getRequestURI())) {
+            return Policy.SSE;
         }
-        return switch (plan) {
-            case FREE -> {
-                long requestsPerHour = rateLimitProperties.free().requestsPerHour();
-                long refillRate = Math.max(1, requestsPerHour / 3600);
-                long capacity = Math.max(10, requestsPerHour / 100);
-                yield new TokenBucketProperties(capacity, refillRate);
-            }
-            case STARTER -> {
-                long requestsPerHour = rateLimitProperties.starter().requestsPerHour();
-                long refillRate = Math.max(1, requestsPerHour / 3600);
-                long capacity = Math.max(50, requestsPerHour / 100);
-                yield new TokenBucketProperties(capacity, refillRate);
-            }
-            case PRO -> new TokenBucketProperties(1000, 100);
-        };
+        return isWhatsAppControl(request) ? Policy.WHATSAPP_CONTROL : Policy.DASHBOARD;
     }
- 
+
+    private static boolean isWhatsAppControl(HttpServletRequest request) {
+        if (!"POST".equals(request.getMethod())) {
+            return false;
+        }
+        String path = request.getRequestURI();
+        return "/api/auth/whatsapp/reconnect".equals(path)
+                || "/api/auth/whatsapp/disconnect".equals(path)
+                || "/api/auth/whatsapp/onboarding/retry".equals(path)
+                || path.matches("/api/whatsapp/onboarding/[^/]+/retry");
+    }
+
+    private void recordRejection(HttpServletRequest request, Policy policy, BucketResult result) {
+        rateLimitExceededCounters.get(policy).increment();
+        log.info("Rate limit rejected policy={} method={} path={} remaining={} retryAfterSeconds={}",
+                policy.label, LogSanitizer.sanitize(request.getMethod()), LogSanitizer.sanitize(request.getRequestURI()),
+                result.remaining(), result.retryAfterSeconds());
+    }
+
+    private enum Policy {
+        DASHBOARD("dashboard"), SSE("sse"), WHATSAPP_CONTROL("whatsapp_control"),
+        ANONYMOUS("anonymous"), WEBHOOK("webhook");
+
+        private final String label;
+
+        Policy(String label) {
+            this.label = label;
+        }
+    }
+
     private record BucketResult(boolean allowed, long remaining, long retryAfterSeconds) {}
  
     private boolean isExcludedPath(String path) {

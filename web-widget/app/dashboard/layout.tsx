@@ -3,13 +3,15 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import Link from 'next/link';
-import { authStorage, buildOnboardingRedirectUrl, type WhatsAppProvisioningStatus } from '@/lib/api';
+import { authStorage, type ProfileResponse } from '@/lib/api';
 import {
   fetchSellerProfile,
-  isWhatsAppReady,
   PROFILE_REFRESH_EVENT,
+  type ProfileRefreshDetail,
 } from '@/lib/sellerProfile';
-import { useWhatsAppReconnectionPoller } from '@/hooks/useWhatsAppReconnectionPoller';
+import { useAuthSession } from '@/hooks/useAuthSession';
+import { useWhatsAppEventStream } from '@/hooks/useWhatsAppEventStream';
+import { WhatsAppDegradedMode } from '@/components/WhatsAppDegradedMode';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { toastError } from '@/lib/appToast';
 import {
@@ -61,12 +63,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [sellerName, setSellerName] = useState<string | null>(null);
   const [sellerPlan, setSellerPlan] = useState<'FREE' | 'STARTER' | 'PRO'>('FREE');
-  const [whatsappStatus, setWhatsappStatus] = useState<WhatsAppProvisioningStatus | null>(null);
   const [mounted, setMounted] = useState(false);
   const [onboardingChecked, setOnboardingChecked] = useState(false);
   const mobileNavigationRef = useRef<HTMLElement | null>(null);
   const mobileNavigationOpenerRef = useRef<HTMLButtonElement | null>(null);
   const previousMobileMenuOpenRef = useRef(false);
+  const session = useAuthSession();
+  useWhatsAppEventStream();
 
   useDialogFocus('mobile-navigation-title', isMobileMenuOpen);
 
@@ -107,76 +110,33 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     };
   }, [isMobileMenuOpen]);
 
-  // ── Flight guard: prevents concurrent / re-entrant profile fetches ──────
-  // When true, any call to validateLiveProfile() returns immediately.
-  // This breaks the PROFILE_REFRESH_EVENT → validateLiveProfile →
-  // fetchSellerProfile → PROFILE_REFRESH_EVENT infinite cascade.
-  const isProfileFetchingRef = useRef(false);
+  const applyProfile = useCallback((profile: ProfileResponse) => {
+    if (profile.phoneCompletionRequired) {
+      router.replace('/auth/phone');
+      return;
+    }
+    if (profile.name) setSellerName(profile.name);
+    if (profile.plan) setSellerPlan(profile.plan);
+    setOnboardingChecked(true);
+  }, [router]);
 
-  // Background reconnection poller: monitors the authoritative profile endpoint
-  // every 4s when DISCONNECTED / AWAITING_SCAN and auto-transitions the UI on READY.
-  useWhatsAppReconnectionPoller(whatsappStatus);
-
-  const validateLiveProfile = useCallback(async () => {
-    // Flight guard: if a profile fetch is already in progress (invoked by
-    // this layout or by a PROFILE_REFRESH_EVENT listener), short-circuit
-    // immediately. This prevents the self-perpetuating dispatch loop.
-    if (isProfileFetchingRef.current) return;
-
-    if (!authStorage.getToken()) {
+  useEffect(() => {
+    if (!mounted) return;
+    let active = true;
+    setOnboardingChecked(false);
+    if (!session.token) {
       router.replace('/auth/login');
       return;
     }
-
-    isProfileFetchingRef.current = true;
-    try {
-      const profile = await fetchSellerProfile();
-
-      if (!profile) {
-        router.replace('/auth/login');
-        return;
-      }
-
-      if (profile.phoneCompletionRequired) {
-        router.replace('/auth/phone');
-        return;
-      }
-
-      const status = profile.whatsappStatus;
-      setWhatsappStatus(status);
-
-      if (!isWhatsAppReady(status)) {
-        // Allow merchants with a dropped session to stay on the dashboard
-        // so they can see the reconnection widget and QR scanner.
-        // Only redirect truly uninitialized or failed onboarding states.
-        const shouldRedirect =
-          status === 'PENDING_ONBOARDING' ||
-          status === 'FAILED';
-
-        if (shouldRedirect) {
-          router.replace(buildOnboardingRedirectUrl());
-          return;
-        }
-
-        // DISCONNECTED / AWAITING_SCAN: let them through.
-        // The reconnection poller will detect READY and refresh automatically.
-      }
-
-      if (profile.name) {
-        setSellerName(profile.name);
-      }
-      if (profile.plan) {
-        setSellerPlan(profile.plan);
-      }
-
-      setOnboardingChecked(true);
-    } catch {
-      // Fail-open only on transient errors so merchants are not locked out offline.
-      setOnboardingChecked(true);
-    } finally {
-      isProfileFetchingRef.current = false;
-    }
-  }, [router]);
+    void fetchSellerProfile(false).then((profile) => {
+      if (!active || !authStorage.isCurrentSession(session)) return;
+      if (profile) applyProfile(profile);
+      else router.replace('/auth/login');
+    }).catch(() => {
+      if (active && authStorage.isCurrentSession(session)) setOnboardingChecked(true);
+    });
+    return () => { active = false; };
+  }, [mounted, session, applyProfile, router]);
 
   useEffect(() => {
     setMounted(true);
@@ -184,23 +144,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   useEffect(() => {
     if (!mounted) return;
-    void validateLiveProfile();
-  }, [mounted, validateLiveProfile]);
-
-  useEffect(() => {
-    if (!mounted) return;
-
-    const onProfileRefresh = () => {
-      // If a fetch is already in-flight (e.g. from this layout's own
-      // validateLiveProfile call that just dispatched the event), skip
-      // to break the self-perpetuating dispatch loop.
-      if (isProfileFetchingRef.current) return;
-      void validateLiveProfile();
+    const onProfileRefresh = (event: Event) => {
+      const detail = (event as CustomEvent<ProfileRefreshDetail>).detail;
+      if (!detail?.profile || detail.generation !== authStorage.getGeneration()
+        || detail.sellerId !== authStorage.getSellerId()) return;
+      applyProfile(detail.profile);
     };
 
     window.addEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
     return () => window.removeEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
-  }, [mounted, validateLiveProfile]);
+  }, [mounted, applyProfile]);
 
   useEffect(() => {
     const updateName = () => {
@@ -338,7 +291,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 ) : (
                   <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
                 )}
-                <p className={`truncate text-xs font-bold uppercase ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-muted-foreground'}`}>
+                <p className={`truncate text-xs font-bold uppercase ${sellerPlan === 'PRO' ? 'text-emerald-400' : sellerPlan === 'STARTER' ? 'text-or' : 'text-sidebar-foreground'}`}>
                   Plan {sellerPlan}
                 </p>
               </div>
@@ -447,6 +400,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       <div
         className="flex-1 flex flex-col min-w-0 overflow-hidden"
+        style={{ '--shell-header-height': 'calc(56px + var(--whatsapp-banner-height, 0px))' } as React.CSSProperties}
         ref={(node) => { if (node) node.inert = isMobileMenuOpen; }}
       >
         <header className="z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-card px-4 lg:px-6">
@@ -480,6 +434,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </Link>
           </div>
         </header>
+
+        <WhatsAppDegradedMode />
 
         <main id="dashboard-main" tabIndex={-1} className="custom-scrollbar relative flex-1 overflow-y-auto bg-background focus:outline-none">
           {children}

@@ -1,9 +1,10 @@
 import hashlib
 import os
 import re
+from contextlib import contextmanager, nullcontext
 from typing import Any, Optional
 
-from langfuse import Langfuse
+from langfuse import Langfuse, propagate_attributes
 
 
 _CLIENT: Optional[Langfuse] = None
@@ -40,9 +41,9 @@ def propagate_langfuse_attributes(
     user_id: Optional[str] = None,
     tags: Optional[list[str]] = None,
     trace_name: Optional[str] = None,
-) -> None:
+) -> Any:
     if not langfuse:
-        return
+        return nullcontext()
 
     try:
         kwargs = {
@@ -52,18 +53,66 @@ def propagate_langfuse_attributes(
         }
         if trace_name:
             kwargs["trace_name"] = trace_name
-        langfuse.propagate_attributes(**kwargs)
+        return propagate_attributes(**kwargs)
     except Exception:
-        pass
+        return nullcontext()
 
 
-def start_langfuse_observation(langfuse: Any, **kwargs: Any) -> Any:
+@contextmanager
+def _observation_with_attributes(langfuse: Any, observation_cm: Any, trace_attributes: dict[str, Any]):
+    with observation_cm as observation:
+        with propagate_langfuse_attributes(langfuse, **trace_attributes):
+            yield observation
+
+
+def start_langfuse_observation(
+    langfuse: Any, *, trace_attributes: Optional[dict[str, Any]] = None, **kwargs: Any
+) -> Any:
     if not langfuse:
         return None
     try:
-        return langfuse.start_as_current_observation(**kwargs)
+        observation_cm = langfuse.start_as_current_observation(**kwargs)
+        if trace_attributes:
+            return _observation_with_attributes(langfuse, observation_cm, trace_attributes)
+        return observation_cm
     except Exception:
         return None
+
+
+def gemini_usage_details(response: Any) -> Optional[dict[str, int]]:
+    """Read provider usage without capturing content or counting cached tokens twice."""
+    usage = response.get("usage_metadata") if isinstance(response, dict) else getattr(response, "usage_metadata", None)
+    if usage is None:
+        return None
+
+    def count(name: str) -> Optional[int]:
+        value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    details = {}
+    prompt = count("prompt_token_count")
+    cached = count("cached_content_token_count")
+    if prompt is not None:
+        details["input"] = max(0, prompt - (cached or 0))
+    if cached is not None:
+        details["input_cached_tokens"] = cached
+
+    candidates = count("candidates_token_count")
+    thoughts = count("thoughts_token_count")
+    total = count("total_token_count")
+    if candidates is not None or thoughts is not None or (total is not None and prompt is not None):
+        # Gemini bills both answer and thinking tokens at the output rate.
+        output = (candidates or 0) + (thoughts or 0)
+        if thoughts is None and total is not None and prompt is not None:
+            # Older google-genai clients omit thinking usage but retain the total.
+            output = max(output, total - prompt)
+        details["output"] = output
+
+    if total is not None:
+        details["total"] = total
+    elif details:
+        details["total"] = sum(details.values())
+    return details or None
 
 
 def enter_langfuse_observation(observation_cm: Any) -> Any:
@@ -94,6 +143,15 @@ def update_langfuse_observation(observation: Any, **kwargs: Any) -> None:
         observation.update(**kwargs)
     except Exception:
         pass
+
+
+def mark_langfuse_observation_error(
+    observation: Any, *, status_message: str, status_code: Optional[int] = None
+) -> None:
+    """Use a fixed error category and optional HTTP code, without provider error content."""
+    if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
+        status_message = f"{status_message} (HTTP {status_code})"
+    update_langfuse_observation(observation, level="ERROR", status_message=status_message)
 
 
 def _capture_content_enabled() -> bool:

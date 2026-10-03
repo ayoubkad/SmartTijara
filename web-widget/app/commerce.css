@@ -391,3 +391,27 @@
   .commerce-app .commerce-product-card__footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block-start: 8px; border-block-start: 1px solid hsl(var(--border)); }
   .commerce-app .commerce-product-card__quantity { min-width: 0; overflow-wrap: anywhere; text-align: end; font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; color: hsl(var(--muted-foreground)); }
 }
+
+/* Integration availability never replaces merchant data or navigation. */
+.commerce-app .whatsapp-degraded-banner {
+  display: flex; flex-shrink: 0; align-items: center; gap: 12px;
+  border-bottom: 1px solid hsl(var(--border)); padding: 8px 16px;
+  background: hsl(var(--dash-amber-soft)); color: hsl(var(--warning));
+}
+.commerce-app .whatsapp-degraded-banner--manual {
+  background: hsl(var(--dash-blue-soft)); color: hsl(var(--info));
+}
+.commerce-app .whatsapp-degraded-banner .ui-button { min-height: 44px; min-width: 44px; }
+.commerce-app .whatsapp-reconnect-dialog .ui-button { min-height: 44px; min-width: 44px; }
+.commerce-app .product-csv-import-dialog .ui-button,
+.commerce-app .product-csv-import-dialog select,
+.commerce-app .product-csv-import-dialog summary { min-height: 44px; min-width: 44px; }
+.commerce-app .product-csv-import-dialog details[open] > summary svg { transform: rotate(180deg); }
+.commerce-app .product-edit-dialog button:not(.ui-dialog-backdrop),
+.commerce-app .product-edit-dialog .input-premium { min-height: 44px; min-width: 44px; }
+.commerce-app .product-edit-dialog button:not(.ui-dialog-backdrop) { display: inline-flex; align-items: center; justify-content: center; }
+@media (max-width: 640px) {
+  .commerce-app .whatsapp-degraded-banner { gap: 8px; padding: 6px 12px; }
+  .commerce-app .whatsapp-degraded-banner > svg { display: none; }
+  .commerce-app .whatsapp-degraded-banner .ui-button { gap: 6px; padding-inline: 10px; }
+}

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.PromptResponse;
 import com.smarttijara.auth.SellerService;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
@@ -99,6 +100,8 @@ public class InternalChatController {
 
     @PostMapping("/api/internal/chat/send-reply")
     public ResponseEntity<Void> sendReply(@Valid @RequestBody SendReplyRequest request) {
+        conversationService.requireWhatsAppAvailable(request.sellerId());
+        String customerReply = CustomerMessageSanitizer.forCustomer(request.agentReply());
         log.info("📩 Internal request to send reply: sellerId={}, phone={}",
                 request.sellerId(), LogSanitizer.maskPhone(request.phone()));
 
@@ -122,7 +125,8 @@ public class InternalChatController {
             CompletableFuture.runAsync(() -> {
             // Phase 1: Local DB Persistence (Deterministic)
             try {
-                conversationService.recordAiReply(request.sellerId(), request.phone(), request.agentReply());
+                conversationService.requireWhatsAppAvailable(request.sellerId());
+                conversationService.recordAiReply(request.sellerId(), request.phone(), customerReply);
             } catch (Exception dbEx) {
                 log.error("🚨 [Critical DB Failure] AI reply could not be recorded in history for phone={}. Aborting to prevent split-state: {}", 
                         LogSanitizer.maskPhone(request.phone()), dbEx.getClass().getSimpleName());
@@ -140,10 +144,10 @@ public class InternalChatController {
                             remoteJid,
                             request.mediaUrl().trim(),
                             request.mediaType(),
-                            request.agentReply()
+                            customerReply
                     );
                 } else {
-                    evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, request.agentReply());
+                    evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, customerReply);
                 }
             } catch (Exception netEx) {
                 log.warn("⚠️ [Network Delivery Failure] WhatsApp dispatch failed, routing to DB Dead-Letter Queue for phone={}", 
@@ -159,7 +163,7 @@ public class InternalChatController {
                     failedAgentReplyService.saveFailedReply(
                             request.sellerId(), 
                             request.phone(), 
-                            request.agentReply(), 
+                            customerReply,
                             safeErrorMessage
                     );
                 } catch (Exception dlqEx) {
@@ -186,18 +190,23 @@ public class InternalChatController {
         log.info("📩 Internal request to log message: sellerId={}, phone={}, role={}, source={}",
                 request.sellerId(), LogSanitizer.maskPhone(normalizedPhone), request.role(), request.source());
 
+        String role = request.role().trim();
+        String content = request.content().trim();
+        if ("AI".equalsIgnoreCase(role) || "HUMAN".equalsIgnoreCase(role)) {
+            content = CustomerMessageSanitizer.forCustomer(content);
+        }
         conversationHistoryService.recordMessage(
                 request.sellerId(),
                 normalizedPhone,
-                request.role().trim(),
-                request.content().trim(),
+                role,
+                content,
                 request.messageId().trim(),
                 request.createdAt(),
                 request.conversationId()
         );
 
         // Problem 1: Trigger debounced AI inference for Live Chat messages
-        if ("CUSTOMER".equalsIgnoreCase(request.role()) && "LIVE_CHAT".equalsIgnoreCase(request.source())) {
+        if ("CUSTOMER".equalsIgnoreCase(role) && "LIVE_CHAT".equalsIgnoreCase(request.source())) {
             liveChatDebouncer.debounce(request);
         }
 

@@ -20,17 +20,23 @@ from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 
 # Assuming these are the database/service objects imported as requested
-from app.db import redis_store, vector_db, postgres_db, get_seller_catalog_context
+from app.db import redis_store, vector_db, postgres_db, get_seller_catalog_context, CatalogIdentityError
+from app.catalog_retrieval import (
+    CatalogSearchUnavailable, has_catalog_discovery_intent,
+    is_catalog_browse_query, is_catalog_lowest_price_query, is_general_catalog_browse_query,
+)
 from app.worker import ingestion_worker
 from app.chat_worker import chat_worker
 from app.conversation_intent import guard_tool, apply_fragment_quantity, fragment_header, message_order_key
+from app.customer_messages import sanitize_customer_message
 from app.url_validator import is_safe_public_https_url
 from app.langfuse_tracing import (
     enter_langfuse_observation,
     exit_langfuse_observation,
+    gemini_usage_details,
     get_langfuse,
     init_langfuse,
-    propagate_langfuse_attributes,
+    mark_langfuse_observation_error,
     safe_seller_id,
     safe_user_id,
     shutdown_langfuse,
@@ -470,11 +476,12 @@ def get_system_prompt(
     if in_context_catalog:
         catalog_section = f"""
 <in_context_catalog>
-This store has a compact inventory. The complete available products list is provided below:
+This store has a compact inventory. The complete catalog is provided below:
 {in_context_catalog}
 
 RULES FOR IN-CONTEXT CATALOG:
 - Ground all prices, models, specs, and image URLs strictly on this catalog.
+- Products with stock=0 exist but are OutOfStock; never present them as available to buy immediately.
 - If the user asks for alternatives (e.g., 'other model', 'chi haja khora'), suggest other matching items from this list directly.
 - If an item has `"image_url": null`, NEVER invent an image. State politely that photos are unavailable for that model.
 </in_context_catalog>
@@ -485,6 +492,7 @@ RULES FOR IN-CONTEXT CATALOG:
 - When calling `search_store`, NEVER pass raw ambiguous user phrases (e.g., "modèle akhor", "chof liya chi haja").
 - ALWAYS construct a contextual query using category, brand names, and relevant specs discussed in previous turns.
 - Use `exclude_product_id` when the user requests an alternative to an already presented product.
+- Use the actual store categories; do not invent category names or brands from ambiguous phrases.
 </dynamic_tool_search_rules>
 """
 
@@ -499,11 +507,12 @@ CRITICAL RULES FOR ACTIVE ORDERS:
 - `submit_order` creates a NEW purchase, even when its cart matches an existing order.
 - For an explicit change to an existing order, call `amend_order`. Cart similarity never determines intent.
 - "zid lia", "7yed", "khli ghir", "bdel", or "zid f nafs commande" refer to amendment, not a new purchase. "zid شرح" is an explanation request, not amendment.
-- With multiple CONFIRMED orders and no customer-selected order number, clarification is MANDATORY. Neither submit_order nor an arbitrary amend_order is permitted.
+- With multiple CONFIRMED orders and no unambiguous customer choice, clarification is MANDATORY. Neither submit_order nor an arbitrary amend_order is permitted.
 - Explicit independent purchase language ("commande jdida", "new order", "طلب آخر مستقل", "talab بوحدو") permits submit_order even when active orders exist.
 - For quantity/add/remove changes, desired_items is the COMPLETE final cart. For delivery-only changes omit desired_items.
 - Only CONFIRMED orders can be amended. Never create an order as fallback for a rejected amendment.
-- If multiple confirmed orders exist, ask the customer to choose by order number and concise item summaries. Never guess.
+- If multiple confirmed orders exist, ask the customer to identify the products in the relevant order using concise item summaries. Only a complete product name belonging to exactly one order can select an internal order reference. Never guess; identical carts require further clarification or help from the merchant.
+- Order numbers and PRODUCT_NAMES metadata below are INTERNAL tool context. Never include them in customer replies, captions, confirmations, cancellations, delivery updates, or clarification choices. Use human wording such as "Votre commande" or "الطلبية ديالك". A customer may supply a known order number; use it only internally.
 - A follow-up or retry is not a new purchase; report the recorded order accurately.
 </active_orders>
 """
@@ -529,6 +538,14 @@ Language: Professional, friendly Moroccan Darija (الدارجة المغربي�
 
 {catalog_section}
 {active_orders_section}
+
+<catalog_factual_rules>
+- A browse request (show what you sell / وريني شنو عندك / ach katbi3o) calls for actual catalog items, not repeated questions about color, size or budget.
+- A category or browse fallback supplies candidates, not proof of the requested style, material, brand or compatibility. State only attributes present in product data.
+- Prices and stock come from the current catalog/tool response. OutOfStock items may be described as unavailable, never immediately purchasable. Unknown stock must not be asserted available.
+- For a PC build, list the components actually present. An SSD alone is a partial offer; do not invent CPU, GPU, motherboard or power supply, and do not claim no PC parts if an SSD exists.
+- CATALOG_UNAVAILABLE and AI provider failure are technical failures; neither means NO_PRODUCT_MATCH or an empty store.
+</catalog_factual_rules>
 
 <fsm_state_machine>
 1. [HUMAN_TAKEOVER]
@@ -562,6 +579,7 @@ Language: Professional, friendly Moroccan Darija (الدارجة المغربي�
 
 <output_format>
 For tool calls: emit native tool call objects.
+Internal technical order references (for example CMD-000069) may be used in tool arguments but must NEVER appear in final customer text or media captions, even if supplied by a tool, history, the customer, or merchant instructions.
 For final responses: emit strictly valid JSON:
 {{
   "reply_text": "Darija response text (Note: write 'بوصة' instead of \\\" symbol, never use unescaped double quotes inside reply_text)",
@@ -651,7 +669,7 @@ amend_order_tool = types.Tool(function_declarations=[types.FunctionDeclaration(
     name="amend_order",
     description="Explicitly amend an existing CONFIRMED order. Preserve its number. desired_items is optional and, when supplied, is the COMPLETE final cart, never an incremental addition. Omit it for delivery-only changes. Ask which order if ambiguous. Never fall back to submit_order.",
     parameters=types.Schema(type="OBJECT", properties={
-        "order_number": types.Schema(type="STRING", description="Customer-selected CMD order number; omit only when exactly one confirmed order exists"),
+        "order_number": types.Schema(type="STRING", description="INTERNAL CMD order reference resolved from an unambiguous customer choice; never show it in customer text. Omit when exactly one confirmed order exists."),
         "desired_items": types.Schema(type="ARRAY", items=types.Schema(type="OBJECT", properties={
             "product_id": types.Schema(type="STRING"),
             "quantity": types.Schema(type="INTEGER"),
@@ -686,7 +704,7 @@ async def amend_order_to_gateway(seller_id, conversation_id, message_id, args):
             choices = [{"orderNumber": o.get("orderNumber"), "items": [
                 {"productName": i.get("productName"), "quantity": i.get("quantity")} for i in o.get("items", [])
             ]} for o in active.json()]
-            return json.dumps({"errorCode": "AMBIGUOUS_TARGET_ORDER", "instruction": "Ask the customer to choose an order; never guess or submit a new order", "orders": choices}, ensure_ascii=False)
+            return json.dumps({"errorCode": "AMBIGUOUS_TARGET_ORDER", "instruction": "Ask the customer to identify the order by product summaries; orderNumber values are INTERNAL and must never appear in customer replies. Never guess or submit a new order", "orders": choices}, ensure_ascii=False)
         return json.dumps({"error": data, "instruction": "Amendment did not succeed. Explain the error; do not create a new order."}, ensure_ascii=False)
     except (httpx.HTTPError, ValueError):
         return "تعذر تأكيد تعديل الطلب. أعد المحاولة بنفس الطلب؛ لا تسجل طلباً جديداً."
@@ -754,11 +772,14 @@ class DashboardMetricsCachePayload(BaseModel):
     customers_count: int = 0
 
 
+WhatsAppConnectivityState = Literal["CONNECTED", "AWAITING_SCAN", "CONNECTING", "DISCONNECTED", "DISCONNECTED_MANUAL", "ERROR"]
+
+
 class DashboardOverviewResponse(BaseModel):
     agent_online: bool
     whatsapp_connected: bool
     whatsapp_qrcode: Optional[str] = None
-    connectivity_state: Literal["CONNECTED", "AWAITING_SCAN", "DISCONNECTED"] = "DISCONNECTED"
+    connectivity_state: WhatsAppConnectivityState = "DISCONNECTED"
     state_revision: int = 0
     qr_updated_at: Optional[str] = None
     qr_stale: bool = False
@@ -773,7 +794,7 @@ class DashboardOverviewResponse(BaseModel):
 class WhatsAppStatusResponse(BaseModel):
     whatsapp_connected: bool
     whatsapp_qrcode: Optional[str] = None
-    connectivity_state: Literal["CONNECTED", "AWAITING_SCAN", "DISCONNECTED"] = "DISCONNECTED"
+    connectivity_state: WhatsAppConnectivityState = "DISCONNECTED"
     state_revision: int = 0
     qr_updated_at: Optional[str] = None
     qr_stale: bool = False
@@ -1146,11 +1167,17 @@ def is_qr_expired(qr_updated_at: Optional[str]) -> bool:
         return False
 
 
-def map_connectivity_state(wa_status_raw: Optional[str]) -> Literal["CONNECTED", "AWAITING_SCAN", "DISCONNECTED"]:
+def map_connectivity_state(wa_status_raw: Optional[str]) -> WhatsAppConnectivityState:
     if wa_status_raw == WA_STATUS_READY:
         return "CONNECTED"
     if wa_status_raw == WA_STATUS_AWAITING_SCAN:
         return "AWAITING_SCAN"
+    if wa_status_raw == "DISCONNECTED_MANUAL":
+        return "DISCONNECTED_MANUAL"
+    if wa_status_raw in {"PENDING", "PENDING_ONBOARDING", "PROVISIONING"}:
+        return "CONNECTING"
+    if wa_status_raw == "FAILED":
+        return "ERROR"
     return "DISCONNECTED"
 
 
@@ -1323,17 +1350,30 @@ async def evolution_instance_restart(
         raise
 
 
-async def finalize_whatsapp_refresh_redis(redis, merchant_id: str) -> None:
+WHATSAPP_REFRESH_FINALIZE_LUA = """
+local current = redis.call('GET', KEYS[1]) or ''
+local revision = redis.call('GET', KEYS[4]) or '0'
+if current == 'DISCONNECTED_MANUAL' or current ~= ARGV[1] or revision ~= ARGV[2] then return 0 end
+redis.call('SET', KEYS[1], 'DISCONNECTED')
+redis.call('DEL', KEYS[2], KEYS[3])
+redis.call('INCR', KEYS[4])
+redis.call('PUBLISH', KEYS[5], 'instance.refresh')
+return 1
+"""
+
+
+async def finalize_whatsapp_refresh_redis(redis, merchant_id: str, prior_status: Optional[str], prior_revision: int) -> None:
     if redis is None:
         return
     try:
-        await redis.set(f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}", WA_STATUS_DISCONNECTED)
-        await redis.delete(
+        await redis.eval(WHATSAPP_REFRESH_FINALIZE_LUA, 5,
+            f"{WHATSAPP_STATUS_KEY_PREFIX}{merchant_id}",
             f"{WHATSAPP_QR_KEY_PREFIX}{merchant_id}",
             f"{WHATSAPP_LEGACY_QR_KEY_PREFIX}{merchant_id}",
+            f"{WHATSAPP_REVISION_KEY_PREFIX}{merchant_id}",
+            f"{WHATSAPP_EVENTS_CHANNEL_PREFIX}{merchant_id}",
+            prior_status or "", str(prior_revision),
         )
-        await redis.incr(f"{WHATSAPP_REVISION_KEY_PREFIX}{merchant_id}")
-        await redis.publish(f"{WHATSAPP_EVENTS_CHANNEL_PREFIX}{merchant_id}", "instance.refresh")
     except Exception as e:
         log.warning(
             "Failed to finalize Redis state after WhatsApp refresh merchant=%s: %s",
@@ -2098,10 +2138,17 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                         )
                 if attempt_gen:
                     # Avoid sending full content by default; masking function will redact if enabled.
-                    update_langfuse_observation(attempt_gen, output=gemini_response_output_summary(result))
+                    update_langfuse_observation(
+                        attempt_gen,
+                        output=gemini_response_output_summary(result),
+                        usage_details=gemini_usage_details(result),
+                    )
                 return result
 
             except (asyncio.TimeoutError, asyncio.CancelledError):
+                mark_langfuse_observation_error(
+                    attempt_gen, status_message="Gemini request timed out or was cancelled"
+                )
                 log.error(f"Gemini call timed out — Attempt {attempt + 1}/{max_retries}")
                 if attempt == max_retries - 1:
                     if backup_configured():
@@ -2116,6 +2163,9 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                 raise HTTPException(status_code=504, detail="AI Service Timeout")
 
             except ClientError as e:
+                mark_langfuse_observation_error(
+                    attempt_gen, status_message="Gemini client request failed", status_code=getattr(e, "code", None)
+                )
                 if getattr(e, "code", None) == 429:
                     if backup_configured():
                         try:
@@ -2150,6 +2200,9 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                     raise
 
             except ServerError as e:
+                mark_langfuse_observation_error(
+                    attempt_gen, status_message="Gemini server request failed", status_code=getattr(e, "code", None)
+                )
                 if getattr(e, "code", None) == 503:
                     if backup_configured():
                         try:
@@ -2206,6 +2259,14 @@ async def call_gemini_with_retry(contents, config, max_retries=3, deadline: Opti
                     raise
 
             except Exception as e:
+                status_message = (
+                    "Gemini daily quota exceeded" if isinstance(e, GeminiDailyQuotaExceededError)
+                    else "Gemini request deadline exceeded" if isinstance(e, GeminiMaxQuotaExhaustedError)
+                    else "Gemini request failed"
+                )
+                mark_langfuse_observation_error(
+                    attempt_gen, status_message=status_message, status_code=getattr(e, "code", None)
+                )
                 err_msg = sanitize_log_value(e)
                 is_google_api_err = isinstance(e,
                                                APIError) or "GoogleAPIError" in err_msg or "google" in err_msg.lower()
@@ -2281,7 +2342,11 @@ async def ingest_product(req: IngestRequest):
             content=req.content,
             metadata=req.metadata or {}
         )
+        await redis_store.clear_search_cache(req.seller_id)
         return {"status": "success", "message": f"Product {req.product_id} ingested."}
+    except CatalogIdentityError:
+        log.warning("catalog_ingestion_rejected stage=identity size=1")
+        raise HTTPException(status_code=422, detail="Invalid catalogue identity.")
     except Exception as e:
         log.exception("Ingestion Error: %s", sanitize_log_value(e))
         raise HTTPException(status_code=500, detail="An error occurred while ingesting the product.")
@@ -2300,8 +2365,13 @@ async def ingest_batch(req: BatchIngestRequest):
     ]
     log.info("batch_ingest received count=%d", len(items))
     try:
-        await vector_db.upsert_products_batch(items)
-        return BatchIngestResponse(ingested=len(items), skipped_unchanged=0)
+        outcome = await vector_db.upsert_products_batch(items)
+        for seller_id in {item.seller_id for item in req.items}:
+            await redis_store.clear_search_cache(seller_id)
+        return BatchIngestResponse(**outcome)
+    except CatalogIdentityError:
+        log.warning("catalog_ingestion_rejected stage=identity size=%d", len(items))
+        raise HTTPException(status_code=422, detail="Invalid catalogue identity.")
     except Exception as e:
         log.exception("Batch Ingestion Error: %s", sanitize_log_value(e))
         raise HTTPException(status_code=500, detail="An error occurred during batch ingestion.")
@@ -2390,7 +2460,7 @@ def has_product_intent(message: str) -> bool:
     if not message:
         return False
     msg_lower = message.lower()
-    return any(keyword in msg_lower for keyword in PRODUCT_KEYWORDS)
+    return any(keyword in msg_lower for keyword in PRODUCT_KEYWORDS) or has_catalog_discovery_intent(message)
 
 
 def _longest_latin_consonant_run(token: str) -> int:
@@ -2439,9 +2509,9 @@ def is_low_signal_text_message(message: str) -> bool:
     return False
 
 
-def hybrid_search_cache_key(seller_id: str, search_query: str) -> str:
+def hybrid_search_cache_key(seller_id: str, search_query: str, top_k: int = 3) -> str:
     normalized = (search_query or "").strip().lower()
-    query_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    query_hash = hashlib.sha256(f"{top_k}:{normalized}".encode("utf-8")).hexdigest()
     return f"{HYBRID_SEARCH_CACHE_KEY_PREFIX}{seller_id}:{query_hash}"
 
 
@@ -2458,7 +2528,7 @@ async def cached_hybrid_search(
     if not normalized_query:
         return await vector_db.hybrid_search(search_query, seller_id=seller_id, top_k=top_k)
 
-    cache_key = hybrid_search_cache_key(seller_id, normalized_query)
+    cache_key = hybrid_search_cache_key(seller_id, normalized_query, top_k=top_k)
     try:
         cached_raw = await redis_store.get_value(cache_key)
         if cached_raw:
@@ -2493,6 +2563,29 @@ async def cached_hybrid_search(
         )
 
     return product_ids
+
+
+
+def format_catalog_tool_result(products: List[Dict[str, Any]]) -> str:
+    """Give the model current database facts and the scope of broad matches."""
+    if not products:
+        return "NO_PRODUCT_MATCH: عذراً، لم يتم العثور على أي منتجات مطابقة في الكتالوج."
+    lines = ["PRODUCT_MATCH: Current catalog facts. Category/browse candidates do not prove unlisted attributes."]
+    for product in products:
+        name = product.get("name") or product.get("title") or "Unknown"
+        price = product.get("price", "N/A")
+        stock = product.get("stock")
+        try:
+            availability = "InStock" if stock is not None and stock > 0 else "OutOfStock" if stock == 0 else "UnknownStock"
+        except TypeError:
+            availability = "UnknownStock"
+        image_url = product.get("cover_image_url") or product.get("image_url") or ""
+        image_text = image_url or "غير متوفرة (لا توجد صورة لهذا المنتج)"
+        lines.append(f"الاسم: {name} (ID: {product.get('id', '')}) | الثمن: {price}MAD | الصنف: {product.get('category', '')} "
+                     f"| الحالة: {availability} | stock: {stock if stock is not None else 'unknown'} "
+                     f"| التفاصيل: {product.get('description') or 'بدون تفاصيل إضافية'} | صورة_المنتج: {image_text} "
+                     f"| match_scope: {product.get('matched_by', 'search')}")
+    return "\n".join(lines)
 
 
 def history_text_for_buffered_message(msg: BufferedMessage) -> str:
@@ -2674,6 +2767,7 @@ def _finalize_parsed_reply(
     reply_text = re.sub(r'\s*[\}\]\"\'\,]+\s*$', '', reply_text)
     reply_text = re.sub(r'["\']?(?:reply_text|product_id|media_url|media_type)["\']?\s*:\s*', '', reply_text)
     reply_text = reply_text.strip().strip('"').strip("'")
+    reply_text = sanitize_customer_message(reply_text)
 
     # Hard Fail-Safe Guard: If cleaned text is empty, single letter, or only punctuation/symbols
     clean_alphanumeric = re.sub(r'[^\w\s\u0600-\u06FF]', '', reply_text).strip()
@@ -2819,7 +2913,8 @@ async def get_active_orders_context(seller_id: str, conversation_id: Optional[st
                     if status != "CONFIRMED":
                         continue
                     items_str = items_str.replace("\n", " ").replace("\r", " ")
-                    lines.append(f"{ord_num} | CONFIRMED | {items_str}")
+                    product_names = [it.get("productName") for it in o.get("items", []) if isinstance(it.get("productName"), str)]
+                    lines.append(f"{ord_num} | CONFIRMED | {items_str} | PRODUCT_NAMES={json.dumps(product_names, ensure_ascii=False)}")
                 return "\n".join(lines)
     except Exception as e:
         log.debug("Failed to fetch active orders for context: %s", e)
@@ -3098,12 +3193,10 @@ async def submit_order_to_gateway(
         resp = await http_post(api_url, json=payload, timeout=10.0)
         if resp.status_code in (200, 201):
             order_data = resp.json() if resp.content else {}
-            order_num = order_data.get("orderNumber") or order_data.get("existingOrderNumber") or ""
-            num_str = f" (#{order_num})" if order_num else ""
             if order_data.get("duplicate") or order_data.get("isDuplicate"):
-                return f"هذا الطلب مسجل ومأكد بالفعل مسبقاً برقم{num_str}. لم يتم تكرار الطلب، وسيتم شحن المنتجات المحددة معاً."
+                return "هذا الطلب مسجل ومأكد بالفعل مسبقاً. لم يتم تكرار الطلب، وسيتم شحن المنتجات المحددة معاً."
             else:
-                return f"تم تسجيل طلبك بنجاح{num_str}. سيتم التواصل معك قريباً لتأكيد التوصيل."
+                return "تم تسجيل طلبك بنجاح. سيتم التواصل معك قريباً لتأكيد التوصيل."
         elif resp.status_code in (409, 422):
             error_data = {}
             try:
@@ -3179,19 +3272,21 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     langfuse = get_langfuse()
     root_cm = None
     if langfuse:
-        root_cm = start_langfuse_observation(langfuse, name="api.chat")
+        root_cm = start_langfuse_observation(
+            langfuse,
+            name="api.chat",
+            trace_attributes={
+                "session_id": session_key,
+                "user_id": safe_user_id(req.user_id),
+                "tags": [req.seller_id, "production"],
+                "trace_name": "api.chat",
+            },
+        )
 
     exc: Optional[BaseException] = None
     try:
         if root_cm:
             enter_langfuse_observation(root_cm)
-            propagate_langfuse_attributes(
-                langfuse,
-                session_id=session_key,
-                user_id=safe_user_id(req.user_id),
-                tags=[req.seller_id, "production"],
-                trace_name="api.chat",
-            )
 
         # 1. [REDIS]: Retrieve chat history
         log.info("Fetching history from Redis...")
@@ -3293,7 +3388,9 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
             log.warning("No function call detected but message indicates product intent. Forcing search_store tool.")
 
             force_config = types.GenerateContentConfig(
-                system_instruction=get_system_prompt(req.seller_name, custom_instructions=req.custom_prompt),
+                system_instruction=get_system_prompt(req.seller_name, categories=categories_str,
+                                                     custom_instructions=req.custom_prompt,
+                                                     active_orders_context=active_orders_ctx),
                 tools=[search_store_tool],
                 temperature=0.1,
                 max_output_tokens=4096,
@@ -3342,38 +3439,34 @@ async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                     except (ValueError, TypeError):
                         max_price = None
 
-                log.info("Function Call: search_store query='%s' category='%s' exclude='%s' max_price=%s",
-                         sanitize_log_value(query), sanitize_log_value(category),
-                         sanitize_log_value(exclude_id), max_price)
+                if is_general_catalog_browse_query(req.message):
+                    query, category, exclude_id, max_price = req.message, None, None, None
 
-                products = await vector_db.search_store_products(
-                    seller_id=req.seller_id,
-                    query=query,
-                    category=category,
-                    exclude_product_id=exclude_id,
-                    max_price=max_price,
-                    limit=6
-                )
+                log.info("Function Call: search_store category_filter=%s exclusion=%s budget=%s",
+                         bool(category), bool(exclude_id), max_price)
+                try:
+                    products = await vector_db.search_store_products(
+                        seller_id=req.seller_id,
+                        query=query,
+                        category=category,
+                        exclude_product_id=exclude_id,
+                        max_price=max_price,
+                        limit=6,
+                        browse=is_catalog_browse_query(req.message),
+                        lowest_price=is_catalog_lowest_price_query(req.message),
+                    )
+                except CatalogSearchUnavailable:
+                    log.warning("catalog_tool_unavailable")
+                    return {"agent_reply": "سمح ليا، تعذر التحقق من الكتالوج دابا. حاول مرة أخرى من بعد شوية.",
+                            "media_url": None, "media_type": None, "session_key": session_key}
                 available_products_for_turn = products
-                log.info(f"Store search returned {len(products)} products.")
-
+                log.info("Store search returned %d products.", len(products))
                 if products:
-                    redis_key = f"last_product:{session_key}"
-                    await redis_store.set_value(redis_key, str(products[0].get("id", "")), expire=300)
-
-                    lines = []
-                    for p in products:
-                        name = p.get("name") or p.get("title") or "Unknown"
-                        price = p.get("price", "N/A")
-                        stock_val = p.get("stock", 0)
-                        stock_str = "InStock" if stock_val > 0 else "OutOfStock"
-                        desc = p.get("description", "بدون تفاصيل إضافية")
-                        img_url = p.get("cover_image_url") or p.get("image_url") or ""
-                        img_text = f" | صورة_المنتج: {img_url}" if img_url else " | صورة_المنتج: غير متوفرة (لا توجد صورة لهذا المنتج)"
-                        lines.append(f"الاسم: {name} (ID: {p.get('id', '')}) | الثمن: {price}MAD | الصنف: {p.get('category', '')} | الحالة: {stock_str} | التفاصيل: {desc}{img_text}")
-                    db_text = "\n".join(lines)
-                else:
-                    db_text = "عذراً، لم يتم العثور على أي منتجات مطابقة في الكتالوج."
+                    await redis_store.set_value(f"last_product:{session_key}", str(products[0].get("id", "")), expire=300)
+                db_text = format_catalog_tool_result(products)
+                if is_general_catalog_browse_query(req.message):
+                    db_text = ("CATALOG_BROWSE: The customer asks what the shop sells. Present actual inventory candidates; "
+                               "do not reinterpret this general question as a request for one brand.\n" + db_text)
 
             elif fc.name == "amend_order":
                 db_text = await amend_order_to_gateway(req.seller_id, req.conversation_id, req.message_id, fc.args or {})
@@ -3563,22 +3656,15 @@ async def _langfuse_span_for_batch(
     if not langfuse:
         return None
 
-    try:
-        # 🚨 Injection sécurisée v4 via propagate_attributes pour lier le contexte OpenTelemetry
-        propagate_langfuse_attributes(
-            langfuse,
-            session_id=session_id,
-            user_id=safe_user_id(user_id),
-            tags=[seller_id, "production"],
-            trace_name=name,
-        )
-    except Exception:
-        pass
-
-    # Utilisation de la seule méthode valide du client low-level
     return start_langfuse_observation(
         langfuse,
         name=name,
+        trace_attributes={
+            "session_id": session_id,
+            "user_id": safe_user_id(user_id),
+            "tags": [seller_id, "production"],
+            "trace_name": name,
+        },
         metadata={
             "seller": safe_seller_id(seller_id),
             "endpoint": "batch",
@@ -3737,7 +3823,9 @@ async def chat_with_agent_batch(
         if not fc and intent_detected:
             log.warning("No function call detected but batch indicates product intent. Forcing search_store tool.")
             force_config = types.GenerateContentConfig(
-                system_instruction=get_system_prompt(seller_name, custom_instructions=custom_prompt),
+                system_instruction=get_system_prompt(seller_name, categories=categories_str,
+                                                     custom_instructions=custom_prompt,
+                                                     active_orders_context=active_orders_ctx),
                 tools=[search_store_tool],
                 temperature=0.1,
                 max_output_tokens=4096,
@@ -3785,38 +3873,34 @@ async def chat_with_agent_batch(
                     except (ValueError, TypeError):
                         max_price = None
 
-                log.info("Function Call: search_store query='%s' category='%s' exclude='%s' max_price=%s",
-                         sanitize_log_value(query), sanitize_log_value(category),
-                         sanitize_log_value(exclude_id), max_price)
+                if is_general_catalog_browse_query(combined_text_for_escalation):
+                    query, category, exclude_id, max_price = combined_text_for_escalation.strip(), None, None, None
 
-                products = await vector_db.search_store_products(
-                    seller_id=seller_id,
-                    query=query,
-                    category=category,
-                    exclude_product_id=exclude_id,
-                    max_price=max_price,
-                    limit=6
-                )
+                log.info("Function Call: search_store category_filter=%s exclusion=%s budget=%s",
+                         bool(category), bool(exclude_id), max_price)
+                try:
+                    products = await vector_db.search_store_products(
+                        seller_id=seller_id,
+                        query=query,
+                        category=category,
+                        exclude_product_id=exclude_id,
+                        max_price=max_price,
+                        limit=6,
+                        browse=is_catalog_browse_query(combined_text_for_escalation),
+                        lowest_price=is_catalog_lowest_price_query(combined_text_for_escalation),
+                    )
+                except CatalogSearchUnavailable:
+                    log.warning("catalog_tool_unavailable")
+                    return {"agent_reply": "سمح ليا، تعذر التحقق من الكتالوج دابا. حاول مرة أخرى من بعد شوية.",
+                            "media_url": None, "media_type": None, "session_key": session_key}
                 available_products_for_turn = products
-                log.info(f"Store search returned {len(products)} products.")
-
+                log.info("Store search returned %d products.", len(products))
                 if products:
-                    redis_key = f"last_product:{session_key}"
-                    await redis_store.set_value(redis_key, str(products[0].get("id", "")), expire=300)
-
-                    lines = []
-                    for p in products:
-                        name = p.get("name") or p.get("title") or "Unknown"
-                        price = p.get("price", "N/A")
-                        stock_val = p.get("stock", 0)
-                        stock_str = "InStock" if stock_val > 0 else "OutOfStock"
-                        desc = p.get("description", "بدون تفاصيل إضافية")
-                        img_url = p.get("cover_image_url") or p.get("image_url") or ""
-                        img_text = f" | صورة_المنتج: {img_url}" if img_url else " | صورة_المنتج: غير متوفرة (لا توجد صورة لهذا المنتج)"
-                        lines.append(f"الاسم: {name} (ID: {p.get('id', '')}) | الثمن: {price}MAD | الصنف: {p.get('category', '')} | الحالة: {stock_str} | التفاصيل: {desc}{img_text}")
-                    db_text = "\n".join(lines)
-                else:
-                    db_text = "عذراً، لم يتم العثور على أي منتجات مطابقة في الكتالوج."
+                    await redis_store.set_value(f"last_product:{session_key}", str(products[0].get("id", "")), expire=300)
+                db_text = format_catalog_tool_result(products)
+                if is_general_catalog_browse_query(combined_text_for_escalation):
+                    db_text = ("CATALOG_BROWSE: The customer asks what the shop sells. Present actual inventory candidates; "
+                               "do not reinterpret this general question as a request for one brand.\n" + db_text)
 
             elif fc.name == "amend_order":
                 msg_id = next((m.message_id for m in reversed(messages) if m.message_id), None)
@@ -4078,7 +4162,7 @@ async def resolve_whatsapp_status(merchant_id: str, redis) -> WhatsAppStatusResp
     connectivity_state = map_connectivity_state(wa_status_raw)
     whatsapp_connected = connectivity_state == "CONNECTED"
 
-    if whatsapp_connected:
+    if whatsapp_connected or connectivity_state == "DISCONNECTED_MANUAL":
         whatsapp_qrcode = None
 
     qr_stale = (
@@ -4192,6 +4276,12 @@ async def refresh_whatsapp_instance(merchant_id: str):
             headers["apikey"] = evo_key
 
         wa_status_raw = await read_redis_wa_status_raw(redis, merchant_id)
+        if wa_status_raw == "DISCONNECTED_MANUAL":
+            raise HTTPException(status_code=409, detail="WhatsApp a été déconnecté volontairement. Utilisez l’action Reconnecter dans SmartTijara.")
+        # Redis may have been restarted or evicted. Merchant intention lives in PostgreSQL.
+        if await read_canonical_whatsapp_status_for_refresh(merchant_id) == "DISCONNECTED_MANUAL":
+            raise HTTPException(status_code=409, detail="WhatsApp a été déconnecté volontairement. Utilisez l’action Reconnecter dans SmartTijara.")
+        prior_revision = await read_whatsapp_state_revision(redis, merchant_id)
         connect_first = whatsapp_refresh_should_connect_first(wa_status_raw)
         evolution_action = "connect" if connect_first else "restart"
 
@@ -4233,7 +4323,7 @@ async def refresh_whatsapp_instance(merchant_id: str):
             log.error(
                 "Evolution API timeout during WhatsApp refresh merchant=%s: %s",
                 sanitize_log_value(merchant_id),
-                sanitize_log_value(error),
+                type(error).__name__,
             )
             raise HTTPException(
                 status_code=504,
@@ -4241,12 +4331,10 @@ async def refresh_whatsapp_instance(merchant_id: str):
             ) from error
         except httpx.HTTPStatusError as error:
             status_code = error.response.status_code if error.response is not None else 502
-            body = error.response.text[:300] if error.response is not None else ""
             log.error(
-                "Evolution API HTTP error during WhatsApp refresh merchant=%s status=%s body=%s",
+                "Evolution API HTTP error during WhatsApp refresh merchant=%s status=%s",
                 sanitize_log_value(merchant_id),
                 status_code,
-                sanitize_log_value(body),
             )
             raise HTTPException(
                 status_code=status_code,
@@ -4256,7 +4344,7 @@ async def refresh_whatsapp_instance(merchant_id: str):
             log.error(
                 "Evolution API network error during WhatsApp refresh merchant=%s: %s",
                 sanitize_log_value(merchant_id),
-                sanitize_log_value(error),
+                type(error).__name__,
             )
             raise HTTPException(
                 status_code=503,
@@ -4276,7 +4364,7 @@ async def refresh_whatsapp_instance(merchant_id: str):
             ) from error
 
         if evolution_success:
-            await finalize_whatsapp_refresh_redis(redis, merchant_id)
+            await finalize_whatsapp_refresh_redis(redis, merchant_id, wa_status_raw, prior_revision)
 
         return {
             "status": "success",
@@ -4297,6 +4385,22 @@ async def refresh_whatsapp_instance(merchant_id: str):
                     sanitize_log_value(merchant_id),
                     sanitize_log_value(error),
                 )
+
+
+async def read_canonical_whatsapp_status_for_refresh(merchant_id: str) -> Optional[str]:
+    try:
+        seller_id = uuid.UUID(merchant_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Identifiant marchand invalide.") from error
+    try:
+        await asyncio.wait_for(postgres_db.ensure_pool(), timeout=3.0)
+        if postgres_db.pool is None:
+            raise RuntimeError("pool unavailable")
+        async with postgres_db.pool.acquire() as connection:
+            return await connection.fetchval("SELECT whatsapp_status FROM sellers WHERE id = $1", seller_id)
+    except Exception as error:
+        log.warning("Canonical WhatsApp status unavailable error=%s", type(error).__name__)
+        raise HTTPException(status_code=503, detail="État WhatsApp indisponible. Réessayez dans quelques instants.") from error
 
 
 # ─────────────────────────────────────────────

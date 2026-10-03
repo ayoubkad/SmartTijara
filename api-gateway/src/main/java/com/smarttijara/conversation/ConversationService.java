@@ -6,7 +6,9 @@ import static com.smarttijara.conversation.ConversationStreamConstants.STREAM_KE
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.SellerRepository;
+import com.smarttijara.auth.AuthDTOs;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.nio.charset.StandardCharsets;
@@ -157,19 +159,22 @@ public class ConversationService {
             throw new IllegalArgumentException("Conversation must be taken over before sending a manual reply.");
         }
 
-        evolutionApiService.sendTextMessage(sellerId, toRemoteJid(conversation.getCustomerPhone()), message.trim());
+        requireWhatsAppAvailable(sellerId);
+
+        String customerMessage = CustomerMessageSanitizer.forCustomer(message.trim());
+        evolutionApiService.sendTextMessage(sellerId, toRemoteJid(conversation.getCustomerPhone()), customerMessage);
         String messageId = appendHistory(
                 conversation.getSellerId(),
                 conversation.getCustomerPhone(),
                 "HUMAN",
-                message.trim(),
+                customerMessage,
                 null,
                 null,
                 conversation.getId(),
                 clientSideCorrelationId
         );
 
-        conversation.setLastMessage(message.trim());
+        conversation.setLastMessage(customerMessage);
         conversation.setLastMessageRole("HUMAN");
         conversation.setLastMessageId(messageId);
         conversation.setLastActivity(Instant.now());
@@ -502,6 +507,14 @@ public class ConversationService {
                 .orElseThrow(() -> new IllegalArgumentException("Conversation not found."));
     }
 
+    public void requireWhatsAppAvailable(UUID sellerId) {
+        if (!sellerRepository.findById(sellerId)
+                .map(seller -> seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY)
+                .orElse(false)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "WHATSAPP_UNAVAILABLE");
+        }
+    }
+
     private HistoryPage readHistory(UUID sellerId, String customerPhone, String before, int requestedLimit) {
         int limit = requestedLimit > 0 ? Math.min(requestedLimit, MAX_HISTORY_LIMIT) : DEFAULT_HISTORY_LIMIT;
         String phone = normalizePhone(customerPhone);
@@ -621,6 +634,8 @@ public class ConversationService {
             return id;
         }
 
+        RealtimeDiagnostics.mark("history_persisted_at", sellerId, id);
+
         publishMessage(sellerId, phone, conversationId, id, normalizedRole, content, created, clientSideCorrelationId);
         return id;
     }
@@ -674,6 +689,7 @@ public class ConversationService {
             String clientSideCorrelationId
     ) {
         try {
+            RealtimeDiagnostics.mark("persisted_at", sellerId, id);
             Map<String, Object> messagePayload = Map.of(
                     "conversationId", conversationId,
                     "message", new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt, clientSideCorrelationId)
@@ -685,14 +701,17 @@ public class ConversationService {
             event.put("payload", json);
 
             String streamKey = STREAM_KEY_PREFIX + sellerId;
-            redisTemplate.opsForStream().add(streamKey, event);
+            RecordId recordId = redisTemplate.opsForStream().add(streamKey, event);
             try {
                 redisTemplate.opsForStream().trim(streamKey, 1_000L, true);
             } catch (Exception exception) {
                 log.warn("Could not trim inbox stream messageId={} streamKey={} error={}",
                         id, streamKey, exception.getMessage());
             }
-            redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + sellerId, objectMapper.writeValueAsString(event));
+            RealtimeDiagnostics.mark("event_published_at", sellerId, id);
+            Map<String, String> pubSubEvent = new HashMap<>(event);
+            if (recordId != null) pubSubEvent.put("id", recordId.getValue());
+            redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + sellerId, objectMapper.writeValueAsString(pubSubEvent));
         } catch (Exception e) {
             log.warn("Failed to publish message event for sellerId={} phone={}", sellerId, phone, e);
         }
@@ -758,6 +777,7 @@ public class ConversationService {
     }
 
     private void doPublish(Conversation conversation) {
+        RealtimeDiagnostics.mark("conversation_committed_at", conversation.getSellerId(), conversation.getLastMessageId());
         invalidateDashboardOverviewCache(conversation.getSellerId());
 
         String streamKey = STREAM_KEY_PREFIX + conversation.getSellerId();
@@ -789,6 +809,7 @@ public class ConversationService {
             Map<String, String> pubSubEvent = new HashMap<>(event);
             pubSubEvent.put("id", id);
             try {
+                RealtimeDiagnostics.mark("summary_published_at", conversation.getSellerId(), conversation.getLastMessageId());
                 redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + conversation.getSellerId(),
                         objectMapper.writeValueAsString(pubSubEvent));
             } catch (Exception exception) {

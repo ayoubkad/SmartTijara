@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Tuple, cast
 
 import redis.asyncio as aioredis
 from app.config import ALLOWED_MEDIA_TYPES, sanitize_log_value
+from app.customer_messages import sanitize_customer_message
 from app.metrics import CHAT_DEBOUNCE_TASKS, REDIS_STREAM_LAG, REDIS_STREAM_PENDING, CHAT_DEAD_LETTER_LENGTH
 
 log = logging.getLogger(__name__)
@@ -922,6 +923,9 @@ class ChatWorker:
                 except Exception as sync_err:
                     log.error(f"Failed to update database status to REQUIRES_ATTENTION during handoff: {sync_err}")
 
+            # Legacy/mock replies can bypass the agent parser. Keep the final
+            # WhatsApp text (also used as a media caption) safe at dispatch.
+            agent_reply = sanitize_customer_message(agent_reply)
             spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
             reply_payload = {
                 "sellerId": seller_id,

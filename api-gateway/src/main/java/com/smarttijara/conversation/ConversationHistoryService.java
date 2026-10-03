@@ -52,6 +52,15 @@ public class ConversationHistoryService {
     private final ConversationService conversationService;
     private final StringRedisTemplate redisTemplate;
 
+    /** Commits metadata first, then uses the existing ordered, ID-deduplicated history lane. */
+    public void recordIncomingMessage(UUID sellerId, String phone, String customerName,
+            String content, String status, String messageId) {
+        ConversationDTOs.ConversationSummary summary = conversationService.upsert(
+                sellerId, phone, customerName, content, "CUSTOMER", status, 0, false,
+                messageId, null);
+        recordMessage(sellerId, phone, "CUSTOMER", content, messageId, null, summary.id());
+    }
+
     public String recordMessage(
             UUID sellerId,
             String customerPhone,

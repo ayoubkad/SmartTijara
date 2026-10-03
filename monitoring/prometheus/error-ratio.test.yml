@@ -1,0 +1,107 @@
+rule_files:
+  - rules/gateway.rules.yml
+  - rules/ai.rules.yml
+evaluation_interval: 10s
+tests:
+  - name: healthy traffic without error series yields zero
+    interval: 10s
+    input_series:
+      - series: 'up{job="smarttijara_api_gateway"}'
+        values: '1+0x12'
+      - series: 'up{job="smarttijara_ai_service"}'
+        values: '1+0x12'
+      - series: 'http_server_requests_seconds_count{job="smarttijara_api_gateway",status="200"}'
+        values: '0+10x12'
+      - series: 'http_requests_total{job="smarttijara_ai_service",status="2xx"}'
+        values: '0+10x12'
+    promql_expr_test:
+      - expr: gateway:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples:
+          - labels: '{__name__="gateway:http_errors:ratio1m"}'
+            value: 0
+      - expr: ai:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples:
+          - labels: '{__name__="ai:http_errors:ratio1m"}'
+            value: 0
+  - name: real errors retain their percentage
+    interval: 10s
+    input_series:
+      - series: 'up{job="smarttijara_api_gateway"}'
+        values: '1+0x12'
+      - series: 'up{job="smarttijara_ai_service"}'
+        values: '1+0x12'
+      - series: 'http_server_requests_seconds_count{job="smarttijara_api_gateway",status="200"}'
+        values: '0+8x12'
+      - series: 'http_server_requests_seconds_count{job="smarttijara_api_gateway",status="503"}'
+        values: '0+2x12'
+      - series: 'http_requests_total{job="smarttijara_ai_service",status="2xx"}'
+        values: '0+8x12'
+      - series: 'http_requests_total{job="smarttijara_ai_service",status="5xx"}'
+        values: '0+2x12'
+    promql_expr_test:
+      - expr: gateway:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples:
+          - labels: '{__name__="gateway:http_errors:ratio1m"}'
+            value: 0.2
+      - expr: ai:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples:
+          - labels: '{__name__="ai:http_errors:ratio1m"}'
+            value: 0.2
+  - name: healthy idle service still yields zero
+    interval: 10s
+    input_series:
+      - series: 'up{job="smarttijara_api_gateway"}'
+        values: '1+0x12'
+      - series: 'up{job="smarttijara_ai_service"}'
+        values: '1+0x12'
+      - series: 'http_server_requests_seconds_count{job="smarttijara_api_gateway",status="200"}'
+        values: '10+0x12'
+      - series: 'http_requests_total{job="smarttijara_ai_service",status="2xx"}'
+        values: '10+0x12'
+    promql_expr_test:
+      - expr: gateway:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples:
+          - labels: '{__name__="gateway:http_errors:ratio1m"}'
+            value: 0
+      - expr: ai:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples:
+          - labels: '{__name__="ai:http_errors:ratio1m"}'
+            value: 0
+  - name: missing metrics remain unavailable
+    interval: 10s
+    input_series:
+      - series: 'up{job="smarttijara_api_gateway"}'
+        values: '1+0x12'
+      - series: 'up{job="smarttijara_ai_service"}'
+        values: '1+0x12'
+    promql_expr_test:
+      - expr: gateway:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples: []
+      - expr: ai:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples: []
+  - name: unavailable targets never look like zero errors
+    interval: 10s
+    input_series:
+      - series: 'up{job="smarttijara_api_gateway"}'
+        values: '0+0x12'
+      - series: 'up{job="smarttijara_ai_service"}'
+        values: '0+0x12'
+      - series: 'http_server_requests_seconds_count{job="smarttijara_api_gateway",status="200"}'
+        values: '0+10x12'
+      - series: 'http_requests_total{job="smarttijara_ai_service",status="2xx"}'
+        values: '0+10x12'
+    promql_expr_test:
+      - expr: gateway:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples: []
+      - expr: ai:http_errors:ratio1m
+        eval_time: 1m
+        exp_samples: []

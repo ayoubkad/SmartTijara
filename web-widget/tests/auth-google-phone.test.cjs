@@ -33,6 +33,7 @@ async function setupPhone({ sessionRedirect = '/auth/phone', post } = {}) {
       }),
     },
     '@/lib/phone': phone,
+    '@/lib/sellerProfile': { invalidateSellerProfileCache() {} },
     'next/navigation': { useRouter: () => router },
     '../_components/auth-shell': ({ children }) => React.createElement('main', null, children),
     '../_components/auth-form': authForm,

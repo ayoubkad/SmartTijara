@@ -67,6 +67,9 @@ class RegistrationOnboardingTest {
 
     private UUID createdSellerId;
 
+    @Autowired
+    private SellerPersistenceService sellerPersistenceService;
+
     @DynamicPropertySource
     static void dynamicProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
@@ -75,7 +78,7 @@ class RegistrationOnboardingTest {
         registry.add("spring.data.redis.host", redis::getHost);
         registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
         registry.add("spring.data.redis.password", () -> "");
-        registry.add("smarttijara.evolution.base-url", () -> "http://localhost:" + wireMock.getMappedPort(8080));
+        registry.add("smarttijara.evolution.base-url", () -> "http://" + wireMock.getHost() + ":" + wireMock.getMappedPort(8080));
         registry.add("smarttijara.evolution.api-key", () -> "test-api-key");
         registry.add("smarttijara.evolution.webhook-secret", () -> "test-webhook-secret-32-bytes-minimum!!");
         registry.add("smarttijara.security.jwt.secret", () -> "test-jwt-secret-32-bytes-minimum!!!");
@@ -83,7 +86,7 @@ class RegistrationOnboardingTest {
 
     @BeforeEach
     void setUp() {
-        WireMock.configureFor("localhost", wireMock.getMappedPort(8080));
+        WireMock.configureFor(wireMock.getHost(), wireMock.getMappedPort(8080));
         stubFor(post(urlEqualTo("/instance/create"))
                 .willReturn(aResponse()
                         .withStatus(200)
@@ -113,6 +116,80 @@ class RegistrationOnboardingTest {
             redisTemplate.delete("smarttijara:wa:error:" + createdSellerId);
             createdSellerId = null;
         }
+    }
+
+    @Test
+    void manualDisconnectPersistsAcrossSessionAndProviderCallbacksWithoutDeletingHistory() {
+        String token = registerReadySyntheticSeller();
+        UUID conversationId = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO conversations (id, seller_id, customer_phone, customer_name, status) VALUES (?, ?, ?, ?, ?)",
+                conversationId, createdSellerId, "+212600000001", "Synthetic customer", "HUMAN_TAKEN");
+        String instance = "smarttijara-" + createdSellerId;
+        stubFor(WireMock.delete(urlEqualTo("/instance/logout/" + instance))
+                .willReturn(aResponse().withStatus(200)));
+
+        // The state-changing endpoint cannot bypass the existing cookie/CSRF contract.
+        given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .post("/api/auth/whatsapp/disconnect").then().statusCode(403);
+        Response disconnected = givenWithCsrf(port).header("Authorization", "Bearer " + token)
+                .post("/api/auth/whatsapp/disconnect");
+        assertThat(disconnected.getStatusCode()).isEqualTo(200);
+        assertThat(disconnected.jsonPath().getString("whatsappStatus")).isEqualTo("DISCONNECTED_MANUAL");
+        assertThat(disconnected.jsonPath().getBoolean("providerDisconnected")).isTrue();
+        assertThat(disconnected.jsonPath().getString("lastConnectedAt")).isNotBlank();
+
+        assertThat(sellerPersistenceService.markSellerDisconnected(createdSellerId)).isFalse();
+        assertThat(sellerPersistenceService.activateSellerOnboarding(createdSellerId, instance)).isFalse();
+        assertThat(jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                createdSellerId)).isEqualTo("DISCONNECTED_MANUAL");
+        assertThat(redisTemplate.opsForValue().get("smarttijara:wa:status:" + createdSellerId)).isEqualTo("DISCONNECTED_MANUAL");
+        assertThat(given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/auth/session").jsonPath().getString("redirectTo")).isEqualTo("/dashboard");
+        given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/conversations/" + conversationId).then().statusCode(200);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM conversations WHERE id = ?", Integer.class,
+                conversationId)).isEqualTo(1);
+        WireMock.verify(0, WireMock.deleteRequestedFor(urlEqualTo("/instance/delete/" + instance)));
+
+        stubFor(get(urlEqualTo("/instance/connectionState/" + instance))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+                        .withBody("{\"instance\":{\"state\":\"close\"}}")));
+        Response reconnect = givenWithCsrf(port).header("Authorization", "Bearer " + token)
+                .post("/api/auth/whatsapp/reconnect");
+        assertThat(reconnect.getStatusCode()).isEqualTo(200);
+        assertThat(reconnect.jsonPath().getString("status")).isEqualTo("QR_READY");
+        assertThat(sellerPersistenceService.activateSellerOnboarding(createdSellerId, instance)).isTrue();
+        assertThat(jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                createdSellerId)).isEqualTo("READY");
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM conversations WHERE id = ?", Integer.class,
+                conversationId)).isEqualTo(1);
+    }
+
+    @Test
+    void unexpectedDisconnectIsIdempotentAndKeepsDashboardAccessible() {
+        String token = registerReadySyntheticSeller();
+        assertThat(sellerPersistenceService.markSellerDisconnected(createdSellerId)).isTrue();
+        assertThat(sellerPersistenceService.markSellerDisconnected(createdSellerId)).isFalse();
+        assertThat(jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                createdSellerId)).isEqualTo("DISCONNECTED");
+        given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/conversations").then().statusCode(200);
+        assertThat(given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/auth/session").jsonPath().getString("redirectTo")).isEqualTo("/dashboard");
+    }
+
+    private String registerReadySyntheticSeller() {
+        Response response = givenWithCsrf(port).contentType(JSON)
+                .body(Map.of("email", "offline-" + UUID.randomUUID() + "@test.invalid", "name", "Offline test seller",
+                        "password", "synthetic-password-123"))
+                .post("/api/auth/register");
+        assertThat(response.getStatusCode()).isEqualTo(201);
+        createdSellerId = UUID.fromString(response.jsonPath().getString("sellerId"));
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(
+                jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                        createdSellerId)).isEqualTo("AWAITING_SCAN"));
+        assertThat(sellerPersistenceService.activateSellerOnboarding(createdSellerId, "smarttijara-" + createdSellerId)).isTrue();
+        return response.jsonPath().getString("token");
     }
 
     @Test

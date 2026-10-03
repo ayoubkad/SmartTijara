@@ -6,6 +6,7 @@ import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  Info,
   Flame,
   Plus,
   ChevronRight,
@@ -21,6 +22,9 @@ import { OrdersChart } from '@/components/overview/OrdersChart';
 import api, { listConversations, type ConversationSummary, type PageResponse } from '@/lib/api';
 import { maskPhone } from '@/lib/phone';
 import { formatRelativeTime } from '@/lib/formatRelativeTime';
+import { useWhatsAppStatus } from '@/hooks/useWhatsAppStatus';
+import { getConnectivityLabel } from '@/lib/whatsappConnectivity';
+import { useAuthSession } from '@/hooks/useAuthSession';
 
 // ─── Product Interface ───────────────────────────────────────────────────────
 
@@ -51,6 +55,8 @@ const DEFAULT_METRICS = {
 };
 
 export default function Overview() {
+  const { sellerId, generation } = useAuthSession();
+  const { whatsappStatus, isLoading: isWhatsAppLoading, isError: isWhatsAppError } = useWhatsAppStatus();
   // 1. Hook réactif temps réel connecté au flux SSE (zéro bouton actualiser)
   const {
     dashboardOverview,
@@ -64,9 +70,10 @@ export default function Overview() {
     data: recentConversationsData,
     isLoading: isConversationsLoading,
   } = useQuery<PageResponse<ConversationSummary>>({
-    queryKey: ['conversations', 'recent-overview'],
+    queryKey: ['conversations', 'recent-overview', sellerId, generation],
     queryFn: () => listConversations('ALL', 0, 5),
     staleTime: 30_000,
+    enabled: !!sellerId,
   });
 
   // 3. Produits catalogue depuis l'API Gateway
@@ -74,14 +81,16 @@ export default function Overview() {
     data: productsData,
     isLoading: isProductsLoading,
   } = useQuery<PageResponse<Product>>({
-    queryKey: ['products', 'top-overview'],
-    queryFn: async () => {
+    queryKey: ['products', 'top-overview', sellerId, generation],
+    queryFn: async ({ signal }) => {
       const res = await api.get<PageResponse<Product>>('/api/products', {
         params: { page: 0, size: 5 },
+        signal,
       });
       return res.data;
     },
     staleTime: 60_000,
+    enabled: !!sellerId,
   });
 
   const products = useMemo(() => productsData?.content ?? [], [productsData]);
@@ -109,7 +118,10 @@ export default function Overview() {
     <div className="ui-page text-encre">
       {/* ─── En-tête de Pilotage ─────────────────────────────────────────── */}
       <PageHeader title="Pilotage commercial" description="Vos ventes, vos clients et les actions à suivre."
-        status={dashboardOverview?.whatsapp_connected ? <Badge tone="communication"><MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />WhatsApp connecté</Badge> : <Link href="/dashboard/settings"><Badge tone="danger"><AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />WhatsApp déconnecté</Badge></Link>}
+        status={<Link href="/dashboard/settings"><Badge tone={isWhatsAppLoading || isWhatsAppError || whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' ? 'neutral' : whatsappStatus.whatsappConnected ? 'communication' : 'warning'}>
+          {whatsappStatus.whatsappConnected ? <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" /> : whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' ? <Info className="h-3.5 w-3.5" aria-hidden="true" /> : <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
+          {isWhatsAppLoading ? 'Vérification de WhatsApp…' : isWhatsAppError ? 'État WhatsApp indisponible' : getConnectivityLabel(whatsappStatus.connectivityState)}
+        </Badge></Link>}
         actions={<Link href="/dashboard/products" className="btn-brand"><Plus className="h-4 w-4" />Nouveau produit</Link>}
       />
 

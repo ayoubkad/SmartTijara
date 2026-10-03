@@ -30,7 +30,13 @@ public class SellerPersistenceService {
 
     private boolean isOnboardingIncomplete(Seller seller) {
         AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
-        return status != null && status != AuthDTOs.WhatsAppProvisioningStatus.READY;
+        return seller.getWhatsAppSetupAt() == null
+                && (status == AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.PENDING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.PROVISIONING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.EXPIRED
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.FAILED);
     }
 
     private boolean isAbandoned(Seller seller) {
@@ -112,8 +118,9 @@ public class SellerPersistenceService {
 
     @Transactional
     public void markOnboardingFailed(UUID sellerId) {
-        Seller seller = sellerRepository.findById(sellerId).orElse(null);
-        if (seller != null) {
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId).orElse(null);
+        if (seller != null && seller.getWhatsAppStatus() != AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL
+                && seller.getWhatsAppStatus() != AuthDTOs.WhatsAppProvisioningStatus.READY) {
             seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.FAILED);
             sellerRepository.saveAndFlush(seller);
             log.info("Marked onboarding status as FAILED in database for sellerId={}", sellerId);
@@ -127,13 +134,13 @@ public class SellerPersistenceService {
      */
     @Transactional
     public boolean markOnboardingQrReady(UUID sellerId, String qrCodeBase64, Duration qrTtl) {
-        Seller seller = sellerRepository.findById(sellerId).orElse(null);
-        if (seller == null || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId).orElse(null);
+        if (seller == null || (seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY
+                || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL)) {
             return false;
         }
 
         seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN);
-        seller.setWhatsAppSetupAt(null);
         sellerRepository.saveAndFlush(seller);
         afterCommit(() -> whatsAppRedisStatePublisher.storeQrCodeUnlessReady(sellerId, qrCodeBase64, qrTtl));
         return true;
@@ -145,8 +152,9 @@ public class SellerPersistenceService {
      */
     @Transactional
     public boolean markOnboardingExpired(UUID sellerId) {
-        Seller seller = sellerRepository.findById(sellerId).orElse(null);
-        if (seller == null || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId).orElse(null);
+        if (seller == null || (seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY
+                || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL)) {
             return false;
         }
 
@@ -160,7 +168,6 @@ public class SellerPersistenceService {
         }
 
         seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.EXPIRED);
-        seller.setWhatsAppSetupAt(null);
         sellerRepository.saveAndFlush(seller);
         afterCommit(() -> whatsAppRedisStatePublisher.markExpiredUnlessReady(sellerId));
         log.info("Marked onboarding QR as expired sellerId={}", sellerId);
@@ -197,7 +204,7 @@ public class SellerPersistenceService {
      */
     @Transactional(rollbackFor = Exception.class)
     public boolean activateSellerOnboarding(UUID sellerId, String instanceName) {
-        Seller seller = sellerRepository.findById(sellerId).orElse(null);
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId).orElse(null);
         if (seller == null) {
             return false; // Seller row not yet committed — caller should schedule async retry
         }
@@ -253,11 +260,7 @@ public class SellerPersistenceService {
      */
     private void setStatusCacheToReady(UUID sellerId) {
         try {
-            redisTemplate.opsForValue().set(
-                    WhatsAppRedisStatePublisher.statusKey(sellerId),
-                    WhatsAppRedisStatePublisher.STATUS_READY,
-                    STATUS_CACHE_TTL
-            );
+            whatsAppRedisStatePublisher.cacheReadyUnlessManuallyDisconnected(sellerId, STATUS_CACHE_TTL);
         } catch (Exception e) {
             log.warn("Failed to set WhatsApp READY status in Redis after DB commit sellerId={} error={}",
                     sellerId, e.getMessage());
@@ -271,12 +274,12 @@ public class SellerPersistenceService {
      */
     @Transactional
     public void resetOnboarding(UUID sellerId) {
-        Seller seller = sellerRepository.findById(sellerId).orElse(null);
-        if (seller == null || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY) {
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId).orElse(null);
+        if (seller == null || (seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.READY
+                || seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL)) {
             return;
         }
         seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING);
-        seller.setWhatsAppSetupAt(null);
         sellerRepository.saveAndFlush(seller);
     }
 
@@ -295,12 +298,13 @@ public class SellerPersistenceService {
      */
     @Transactional
     public boolean reconnectDisconnectedSeller(UUID sellerId) {
-        Seller seller = sellerRepository.findById(sellerId).orElse(null);
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId).orElse(null);
         if (seller == null) {
             return false;
         }
 
-        if (seller.getWhatsAppStatus() != AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED) {
+        if (seller.getWhatsAppStatus() != AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED
+                && seller.getWhatsAppStatus() != AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL) {
             log.debug("Seller is not DISCONNECTED, skipping reconnection sellerId={} currentStatus={}",
                     sellerId, seller.getWhatsAppStatus());
             return false;
@@ -323,7 +327,8 @@ public class SellerPersistenceService {
     public boolean markSellerDisconnected(UUID sellerId) {
         int updated = sellerRepository.markWhatsAppDisconnectedIfNeeded(
                 sellerId,
-                AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED
+                AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED,
+                AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL
         );
         if (updated == 0) {
             return false;
@@ -335,6 +340,24 @@ public class SellerPersistenceService {
         afterCommit(() -> whatsAppRedisStatePublisher.markDisconnected(sellerId));
         log.info("Marked seller WhatsApp status as DISCONNECTED sellerId={}", sellerId);
         return true;
+    }
+
+    /** Commits merchant intent before any external logout; never deletes history or the seller. */
+    @Transactional
+    public Seller markSellerManuallyDisconnected(UUID sellerId) {
+        Seller seller = sellerRepository.findByIdForUpdate(sellerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required."));
+        seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL);
+        Seller saved = sellerRepository.saveAndFlush(seller);
+        afterCommit(() -> whatsAppRedisStatePublisher.markManuallyDisconnected(sellerId));
+        return saved;
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isManuallyDisconnected(UUID sellerId) {
+        return sellerRepository.findById(sellerId)
+                .map(seller -> seller.getWhatsAppStatus() == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL)
+                .orElse(false);
     }
 
     private static void afterCommit(Runnable action) {

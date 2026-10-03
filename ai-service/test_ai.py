@@ -132,8 +132,16 @@ def test_system_prompt_rules_image_and_category_mismatch():
     assert "Ground all prices, models, specs, and image URLs strictly on this catalog" in prompt_in_context
 
 
-def test_validate_media_url_against_products_guardrail():
+def test_validate_media_url_against_products_guardrail(monkeypatch):
     from app.main import validate_media_url_against_products
+    import socket
+
+    # Product/image authorization must not depend on external DNS availability.
+    # The real URL guard still validates this controlled public address and
+    # rejects the loopback URL below. DNS/private-IP cases have separate tests.
+    monkeypatch.setattr("app.url_validator.socket.getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))
+    ])
 
     products = [
         {"id": "p1", "name": "Lenovo IdeaPad 3", "cover_image_url": "https://example.com/lenovo.jpg"},
@@ -199,7 +207,12 @@ async def test_search_store_products_with_filters():
     mock_postgres.pool.acquire.return_value.__aenter__ = AsyncMock(return_value=mock_conn)
     mock_postgres.pool.acquire.return_value.__aexit__ = AsyncMock(return_value=None)
     mock_postgres.ensure_pool = AsyncMock()
-    mock_conn.fetch.return_value = [{"id": "p-windows-1", "name": "HP Pavilion 15", "price": 6500.0}]
+    mock_postgres.get_seller_categories = AsyncMock(return_value=["PC Portables"])
+    async def catalog_rows(sql, *args):
+        # The contextual query is not an exact product name. The semantic
+        # stage supplies the product while preserving every filter.
+        return [{"id": "p-windows-1", "name": "HP Pavilion 15", "price": 6500.0}] if "INNER JOIN product_embeddings" in sql else []
+    mock_conn.fetch.side_effect = catalog_rows
 
     store = PgVectorStore(mock_postgres)
     with patch("app.db.encode_query", new_callable=AsyncMock) as mock_encode:
@@ -217,10 +230,10 @@ async def test_search_store_products_with_filters():
         )
         assert len(results) == 1
         call_args = mock_conn.fetch.call_args[0]
-        assert "(pe.embedding <=> $2) <=" in call_args[0]
+        assert "(pe.embedding <=> $6) <=" in call_args[0]
         assert "INNER JOIN product_embeddings" in call_args[0]
-        assert call_args[4] == py_uuid.UUID(valid_uuid)
-        assert call_args[5] is None
+        assert call_args[3] == py_uuid.UUID(valid_uuid)
+        assert call_args[4] is None
 
 
         # Test B: exclude_product_id passed as product name (non-UUID string)
@@ -235,8 +248,8 @@ async def test_search_store_products_with_filters():
         assert len(results_b) == 1
         call_args_b = mock_conn.fetch.call_args[0]
         # Should cleanly pass None for UUID and "%Lenovo IdeaPad 3%" for name pattern without crashing
-        assert call_args_b[4] is None
-        assert call_args_b[5] == "%Lenovo IdeaPad 3%"
+        assert call_args_b[3] is None
+        assert call_args_b[4] == "%Lenovo IdeaPad 3%"
 
 
 @pytest.mark.asyncio
@@ -336,8 +349,6 @@ async def test_get_seller_categories_safely_filters_nulls():
     ]
     categories = await pdb.get_seller_categories(SELLER_ID)
     assert categories == ["Shoes", "Clothing"]
-
-
 
 
 

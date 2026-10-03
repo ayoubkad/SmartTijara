@@ -58,13 +58,55 @@ async function ensureCsrfCookie(): Promise<void> {
 
 // FIX[5]: guard SSR pour tous les accès localStorage
 const isBrowserEnv = typeof window !== 'undefined';
+export const AUTH_SESSION_CHANGE_EVENT = 'smarttijara:session-change';
+
+export interface SessionSnapshot {
+  generation: number;
+  sellerId: string | null;
+  token: string | null;
+}
+
+let sessionGeneration = 0;
+let observedToken = isBrowserEnv ? localStorage.getItem(TOKEN_KEY) : null;
+let observedSellerId = isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null;
+
+function syncSessionIdentity(): SessionSnapshot {
+  const token = isBrowserEnv ? localStorage.getItem(TOKEN_KEY) : null;
+  const sellerId = isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null;
+  if (token !== observedToken || sellerId !== observedSellerId) {
+    observedToken = token;
+    observedSellerId = sellerId;
+    sessionGeneration += 1;
+    // Metadata refreshes deliberately leave the identity generation unchanged.
+    window.dispatchEvent?.(new Event(AUTH_SESSION_CHANGE_EVENT));
+  }
+  return { generation: sessionGeneration, sellerId, token };
+}
+
+if (isBrowserEnv) {
+  window.addEventListener?.('storage', (event: StorageEvent) => {
+    if (event.key === null || event.key === TOKEN_KEY || event.key === SELLER_ID_KEY) {
+      syncSessionIdentity();
+    }
+  });
+}
 
 export const authStorage = {
   getToken: (): string | null =>
-      isBrowserEnv ? localStorage.getItem(TOKEN_KEY) : null,
+      syncSessionIdentity().token,
 
   getSellerId: (): string | null =>
-      isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null,
+      syncSessionIdentity().sellerId,
+
+  getSessionSnapshot: (): SessionSnapshot => syncSessionIdentity(),
+
+  getGeneration: (): number => syncSessionIdentity().generation,
+
+  isCurrentSession: (snapshot: SessionSnapshot): boolean => {
+    const current = syncSessionIdentity();
+    return snapshot.generation === current.generation
+        && snapshot.token === current.token && snapshot.sellerId === current.sellerId;
+  },
 
   setSession: (token: string, sellerId: string, name?: string): void => {
     if (isBrowserEnv) {
@@ -73,6 +115,7 @@ export const authStorage = {
       if (name) {
         localStorage.setItem(SELLER_NAME_KEY, name);
       }
+      syncSessionIdentity();
     }
   },
 
@@ -81,6 +124,7 @@ export const authStorage = {
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(SELLER_ID_KEY);
       localStorage.removeItem(SELLER_NAME_KEY);
+      syncSessionIdentity();
     }
   },
 };
@@ -101,6 +145,7 @@ export type WhatsAppProvisioningStatus =
     | 'AWAITING_SCAN'
     | 'READY'
     | 'DISCONNECTED'
+    | 'DISCONNECTED_MANUAL'
     | 'FAILED';
 
 /** Public state machine returned by /api/whatsapp/onboarding/{sellerId}. */
@@ -158,6 +203,7 @@ export interface ProfileResponse {
   personalPhone: string | null;
   plan: 'FREE' | 'STARTER' | 'PRO';
   whatsappStatus: WhatsAppProvisioningStatus | null;
+  lastConnectedAt?: string | null;
   onboardingDismissed?: boolean;
   phoneCompletionRequired: boolean;
 }
@@ -287,10 +333,12 @@ const api = axios.create({
 
 /** Restores the same browser session used by password login from the JWT cookie. */
 export async function restoreAuthenticatedSession(): Promise<LoginResponse> {
+  const session = authStorage.getSessionSnapshot();
   const { data } = await api.get<LoginResponse>('/api/auth/session', {
     // A previous tab's bearer must not supersede the OAuth callback's cookie.
     headers: { Authorization: false },
   });
+  if (!authStorage.isCurrentSession(session)) throw new axios.CanceledError('Session changed');
   authStorage.setSession(data.token, data.sellerId, data.name);
   return data;
 }
@@ -322,9 +370,29 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
 
 // ─── Request Interceptor ─────────────────────────────────────────────────────
 
+type SessionRequestConfig = InternalAxiosRequestConfig & { authSession?: SessionSnapshot };
+
 [api, longRunningApi].forEach(instance => {
-  installReadRateLimitRetry(instance);
-  instance.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
+  installReadRateLimitRetry(instance, {
+    isCurrentRequest: (config) => !((config as SessionRequestConfig).authSession)
+        || authStorage.isCurrentSession((config as SessionRequestConfig).authSession!),
+    getSessionKey: (config) => {
+      const session = (config as SessionRequestConfig).authSession;
+      return session ? `${session.generation}:${session.sellerId ?? 'anonymous'}` : 'anonymous';
+    },
+    subscribeSessionChange: (listener) => {
+      if (!isBrowserEnv) return () => undefined;
+      window.addEventListener?.(AUTH_SESSION_CHANGE_EVENT, listener);
+      return () => window.removeEventListener?.(AUTH_SESSION_CHANGE_EVENT, listener);
+    },
+  });
+  instance.interceptors.request.use(async (config: SessionRequestConfig) => {
+    // Capture credentials before CSRF warmup. A retry must retain its original identity.
+    config.authSession ??= authStorage.getSessionSnapshot();
+    if (!authStorage.isCurrentSession(config.authSession)) throw new axios.CanceledError('Session changed');
+    if (!config.headers.has('Authorization') && config.authSession.token) {
+      config.headers.Authorization = `Bearer ${config.authSession.token}`;
+    }
     if (isUnsafeMethod(config.method)) {
       await ensureCsrfCookie();
       const csrfToken = readCookie(XSRF_COOKIE_NAME);
@@ -333,12 +401,7 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
       }
     }
 
-    if (!config.headers.has('Authorization')) {
-      const token = authStorage.getToken();
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
-      }
-    }
+    if (!authStorage.isCurrentSession(config.authSession)) throw new axios.CanceledError('Session changed');
     return config;
     // No error handler here; Axios naturally propagates the error.
   });
@@ -375,14 +438,19 @@ export function setupAxiosInterceptors() {
     instance.interceptors.response.use(
         (response: AxiosResponse) => response,
         (error: AxiosError<ProblemDetail | OnboardingRequiredError>) => {
-          if (error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
+          const requestSession = (error.config as SessionRequestConfig | undefined)?.authSession;
+          const currentRequest = !requestSession || authStorage.isCurrentSession(requestSession);
+          if (currentRequest && error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
             redirectToOnboarding(error.response.data.redirect);
             return Promise.reject(error);
           }
 
           if (error.response?.status === 401) {
             const requestUrl = error.config?.url;
-            if (!isCredentialAuthRequest(requestUrl)) {
+            const authorization = error.config?.headers?.get?.('Authorization');
+            const usesCurrentCredentials = authorization === undefined || authorization === null
+                || authorization === false || authorization === `Bearer ${requestSession?.token}`;
+            if (requestSession && currentRequest && usesCurrentCredentials && !isCredentialAuthRequest(requestUrl)) {
               authStorage.clearSession();
               if (typeof window !== 'undefined') {
                 window.location.href = '/auth/login';
@@ -400,16 +468,18 @@ export function setupAxiosInterceptors() {
 export async function listConversations(
     status: ConversationStatusFilter = 'ALL',
     page = 0,
-    size = 20
+    size = 20,
+    signal?: AbortSignal
 ): Promise<PageResponse<ConversationSummary>> {
   const response = await api.get<PageResponse<ConversationSummary>>('/api/conversations', {
     params: { status, page, size },
+    signal,
   });
   return response.data;
 }
 
-export async function listConversationCounts(): Promise<ConversationCounts> {
-  const response = await api.get<ConversationCounts>('/api/conversations/counts');
+export async function listConversationCounts(signal?: AbortSignal): Promise<ConversationCounts> {
+  const response = await api.get<ConversationCounts>('/api/conversations/counts', { signal });
   return response.data;
 }
 
@@ -417,14 +487,15 @@ export async function getConversationDetail(
     conversationId: string,
     before?: string | null,
     limit = 20,
-    cacheBuster?: number
+    cacheBuster?: number,
+    signal?: AbortSignal
 ): Promise<ConversationDetail> {
   const url = new URL(`/api/conversations/${conversationId}`, API_BASE_URL);
   if (before) url.searchParams.set('before', before);
   url.searchParams.set('limit', limit.toString());
   if (cacheBuster) url.searchParams.set('_t', cacheBuster.toString());
 
-  const response = await api.get<ConversationDetail>(url.toString());
+  const response = await api.get<ConversationDetail>(url.toString(), { signal });
   return response.data;
 }
 
@@ -501,8 +572,8 @@ export interface OrderDTO {
   orderNumber: number | string;
   sellerId: string;
   conversationId?: string;
-  customerPhone: string;
-  customerName?: string;
+  deliveryPhone?: string | null;
+  deliveryName?: string | null;
   shippingAddress?: string;
   shippingCity?: string;
   status: 'CONFIRMED' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';

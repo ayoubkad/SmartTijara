@@ -7,6 +7,7 @@ import { GlassSurface } from '@/components/ui/commerce';
 import { CustomerAvatar } from './CustomerAvatar';
 import { CustomerContextPanel } from './CustomerContextPanel';
 import { maskPhone } from '@/lib/phone';
+import { getContactPhone } from '@/lib/customerContact';
 import styles from '../customers.module.css';
 
 export function CustomerContextDialog({ conversation, onClose, onEditCustomer, onDeleteCustomer }: {
@@ -17,6 +18,7 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const whatsapp = getContactPhone(conversation.customerPhone);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -48,10 +50,10 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <GlassSurface variant="dialog" className="flex h-[min(720px,calc(100dvh-32px))] flex-col overflow-hidden">
         <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-4 sm:px-5">
-          <CustomerAvatar name={conversation.customerName} phone={conversation.customerPhone} size="md" />
+          <CustomerAvatar name={conversation.customerName} phone={whatsapp?.canonical ?? ''} size="md" />
           <div className="min-w-0 flex-1">
             <h2 id={titleId} className="text-base font-semibold text-foreground">Contexte client</h2>
-            <p className="break-words text-sm text-muted-foreground">{conversation.customerName || maskPhone(conversation.customerPhone)}</p>
+            <p className="break-words text-sm text-muted-foreground">{conversation.customerName || (whatsapp ? maskPhone(whatsapp.canonical) : 'Client')}</p>
           </div>
           <button type="button" autoFocus onClick={onClose} aria-label="Retour à la conversation"
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted">

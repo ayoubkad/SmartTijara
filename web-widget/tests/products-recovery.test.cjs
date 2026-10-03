@@ -14,6 +14,9 @@ test('failed catalog offers a real retry instead of claiming the catalog is empt
   const client = { prefetchQuery: () => {}, invalidateQueries: () => {} };
   const { default: ProductsPage } = loadTypescript('app/dashboard/products/page.tsx', {
     '@/lib/api': {},
+    '@/hooks/useAuthSession': { useAuthSession: () => ({ sellerId: 'seller-one', generation: 1, token: 'token-one' }) },
+    '@/lib/productImport': {},
+    './components/ProductCsvImportDialog': { ProductCsvImportDialog: () => null },
     '@/hooks/useDialogFocus': loadTypescript('hooks/useDialogFocus.ts'),
     '@/components/ui/commerce': loadTypescript('components/ui/commerce.tsx'),
     '@/components/ui/dashboard-glyph': loadTypescript('components/ui/dashboard-glyph.tsx'),

@@ -10,7 +10,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import lombok.RequiredArgsConstructor;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.EnumMap;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.connection.Message;
 import org.springframework.data.redis.connection.MessageListener;
@@ -28,7 +32,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class ConversationSseBroker {
 
     private static final long SSE_TIMEOUT_MILLIS = 30L * 60L * 1_000L;
@@ -37,8 +40,32 @@ public class ConversationSseBroker {
     private final StringRedisTemplate redisTemplate;
     private final RedisMessageListenerContainer listenerContainer;
     private final ObjectMapper objectMapper;
+    private final Counter openedCounter;
+    private final Map<CloseReason, Counter> closedCounters = new EnumMap<>(CloseReason.class);
+    private final AtomicInteger activeConnections = new AtomicInteger();
     private final ConcurrentHashMap<UUID, CopyOnWriteArrayList<SseEmitter>> emittersBySeller = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, MessageListener> activeListeners = new ConcurrentHashMap<>();
+
+    public ConversationSseBroker(StringRedisTemplate redisTemplate,
+                                 RedisMessageListenerContainer listenerContainer,
+                                 ObjectMapper objectMapper,
+                                 MeterRegistry meterRegistry) {
+        this.redisTemplate = redisTemplate;
+        this.listenerContainer = listenerContainer;
+        this.objectMapper = objectMapper;
+        openedCounter = Counter.builder("gateway.sse.opened")
+                .description("Conversation SSE connections registered")
+                .register(meterRegistry);
+        Gauge.builder("gateway.sse.active", activeConnections, AtomicInteger::get)
+                .description("Currently registered conversation SSE connections")
+                .register(meterRegistry);
+        for (CloseReason reason : CloseReason.values()) {
+            closedCounters.put(reason, Counter.builder("gateway.sse.closed")
+                    .description("Conversation SSE connections removed")
+                    .tag("reason", reason.name().toLowerCase(java.util.Locale.ROOT))
+                    .register(meterRegistry));
+        }
+    }
 
     public SseEmitter register(UUID sellerId) {
         return register(sellerId, null);
@@ -48,9 +75,9 @@ public class ConversationSseBroker {
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MILLIS);
         addEmitter(sellerId, emitter);
 
-        emitter.onCompletion(() -> remove(sellerId, emitter));
-        emitter.onTimeout(() -> remove(sellerId, emitter));
-        emitter.onError(error -> remove(sellerId, emitter));
+        emitter.onCompletion(() -> remove(sellerId, emitter, CloseReason.COMPLETION));
+        emitter.onTimeout(() -> remove(sellerId, emitter, CloseReason.TIMEOUT));
+        emitter.onError(error -> remove(sellerId, emitter, CloseReason.ERROR));
 
         try {
             emitter.send(SseEmitter.event()
@@ -61,7 +88,7 @@ public class ConversationSseBroker {
                 replayMissed(sellerId, lastEventId, emitter);
             }
         } catch (IOException exception) {
-            remove(sellerId, emitter);
+            remove(sellerId, emitter, CloseReason.SEND_FAILURE);
         }
 
         return emitter;
@@ -97,6 +124,8 @@ public class ConversationSseBroker {
                 listenerContainer.addMessageListener(activeListener, new ChannelTopic(pubSubChannel(id)));
             }
             emittersBySeller.computeIfAbsent(id, ignored -> new CopyOnWriteArrayList<>()).add(emitter);
+            activeConnections.incrementAndGet();
+            openedCounter.increment();
             return activeListener;
         });
     }
@@ -127,7 +156,7 @@ public class ConversationSseBroker {
     private void replayMissed(UUID sellerId, String lastEventId, SseEmitter emitter) {
         try {
             List<MapRecord<String, Object, Object>> records = redisTemplate.opsForStream().read(
-                    StreamReadOptions.empty().count(50L),
+                    StreamReadOptions.empty().count(1_000L),
                     StreamOffset.create(streamKey(sellerId), ReadOffset.from(lastEventId))
             );
             if (records == null || records.isEmpty()) {
@@ -138,7 +167,8 @@ public class ConversationSseBroker {
                 String payload = payloadFrom(record.getValue());
                 if (payload != null) {
                     String recordId = record.getId() != null ? record.getId().getValue() : "";
-                    sendToEmitter(sellerId, emitter, "conversation", payload, recordId);
+                    Object eventName = record.getValue().get("event");
+                    sendToEmitter(sellerId, emitter, eventName != null ? eventName.toString() : "conversation", payload, recordId);
                 }
             }
         } catch (Exception exception) {
@@ -157,17 +187,22 @@ public class ConversationSseBroker {
                 event.id(recordId);
             }
             emitter.send(event);
+            if (RealtimeDiagnostics.enabled() && "message".equals(eventName)) {
+                JsonNode message = objectMapper.readTree(payload).path("message");
+                RealtimeDiagnostics.mark("sse_sent_at", sellerId, message.path("id").asText(null));
+            }
         } catch (Exception exception) {
-            remove(sellerId, emitter);
+            remove(sellerId, emitter, CloseReason.SEND_FAILURE);
             emitter.completeWithError(exception);
         }
     }
 
-    private void remove(UUID sellerId, SseEmitter emitter) {
+    private void remove(UUID sellerId, SseEmitter emitter, CloseReason reason) {
         activeListeners.computeIfPresent(sellerId, (id, listener) -> {
             CopyOnWriteArrayList<SseEmitter> emitters = emittersBySeller.get(id);
-            if (emitters != null) {
-                emitters.remove(emitter);
+            if (emitters != null && emitters.remove(emitter)) {
+                activeConnections.decrementAndGet();
+                closedCounters.get(reason).increment();
             }
             if (emitters == null || emitters.isEmpty()) {
                 listenerContainer.removeMessageListener(listener);
@@ -177,6 +212,8 @@ public class ConversationSseBroker {
             return listener;
         });
     }
+
+    private enum CloseReason { COMPLETION, TIMEOUT, ERROR, SEND_FAILURE }
 
     private static String payloadFrom(JsonNode event) {
         JsonNode payload = event.get("payload");

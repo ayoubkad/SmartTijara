@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined });
   const page = await browser.newPage({
     viewport: { width: 1600, height: 1000 },
   });
@@ -35,7 +35,8 @@ const { chromium } = require('playwright');
     orderNumber: 1042 - index,
     sellerId: 'seller-test',
     conversationId: first.id,
-    customerPhone: first.customerPhone,
+    deliveryName: first.customerName,
+    deliveryPhone: first.customerPhone,
     shippingCity: 'Casablanca',
     shippingAddress: '12 rue des Fleurs, appartement 4',
     status: index === 1 ? 'SHIPPED' : index === 2 ? 'CANCELLED' : 'CONFIRMED',
@@ -234,14 +235,12 @@ const { chromium } = require('playwright');
       orderReads > readsBeforeEvent,
       'SSE refreshes orders while Customer Info is active',
     );
-    assert.equal(
-      await page.evaluate(
-        () =>
-          window.testStreams.filter((stream) => stream.readyState === 1).length,
-      ),
-      1,
-      'Only one live subscription',
-    );
+    const subscriptions = await page.evaluate(() => ({
+      conversations: window.testStreams.filter(stream => stream.readyState === 1 && stream.url.includes('/api/conversations/stream')).length,
+      whatsapp: window.testStreams.filter(stream => stream.readyState === 1 && stream.url.includes('/api/v1/settings/whatsapp-events')).length,
+      total: window.testStreams.filter(stream => stream.readyState === 1).length,
+    }));
+    assert.deepEqual(subscriptions, { conversations: 1, whatsapp: 1, total: 2 }, 'One physical subscription per dashboard stream');
     await context.getByRole('tab', { name: 'Commandes' }).click();
     await visible(context.getByRole('tabpanel', { name: 'Commandes' }));
     await context.locator('summary').first().click();
@@ -308,7 +307,7 @@ const { chromium } = require('playwright');
     await visible(context.getByText('Aucune commande pour ce client.'));
     assert.deepEqual(errors, [], 'No browser runtime errors');
     console.log(
-      'PASS: responsive layout, compact orders, status mutation, keyboard tabs, customer edit, takeover/send/resolve/release, SSE message and order invalidation, single subscription, customer switch and empty orders.',
+      'PASS: responsive layout, compact orders, status mutation, keyboard tabs, customer edit, takeover/send/resolve/release, SSE message and order invalidation, one subscription per stream, customer switch and empty orders.',
     );
   } finally {
     await browser.close();

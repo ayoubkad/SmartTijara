@@ -2,6 +2,7 @@ import { Badge, type BadgeTone } from '@/components/ui/commerce';
 import React, { memo } from 'react';
 import { CheckCircle2, ChevronDown, CircleHelp, PackageCheck, Truck, XCircle } from 'lucide-react';
 import { OrderDTO } from '@/lib/api';
+import { getContactPhone } from '@/lib/customerContact';
 
 const STATUS = {
   CONFIRMED: { label: 'Confirmée', tone: 'success', icon: CheckCircle2 },
@@ -40,6 +41,7 @@ export const CompactOrderCard = memo(function CompactOrderCard({
     order.items
       ?.map((item) => `${item.quantity} × ${item.productName}`)
       .join(', ') || 'Article standard';
+  const deliveryPhone = getContactPhone(order.deliveryPhone);
   return (
     <details className="group rounded-lg border border-border bg-white open:border-primary/30">
       <summary className="cursor-pointer list-none rounded-lg p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire [&::-webkit-details-marker]:hidden">
@@ -148,14 +150,14 @@ export const CompactOrderCard = memo(function CompactOrderCard({
             <p className="font-medium text-foreground">
               Paiement à la livraison (COD)
             </p>
-            {(order.customerName || order.customerPhone) && (
+            {(order.deliveryName || deliveryPhone) && (
               <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-                {order.customerName && (
-                  <span className="font-medium text-foreground">{order.customerName}</span>
+                {order.deliveryName && (
+                  <span className="font-medium text-foreground">{order.deliveryName}</span>
                 )}
-                {order.customerPhone && (
-                  <span dir="ltr" className="font-mono text-muted-foreground">
-                    {order.customerPhone}
+                {deliveryPhone && (
+                  <span dir="ltr" className="break-words tabular-nums text-muted-foreground">
+                    {deliveryPhone.display}
                   </span>
                 )}
               </div>

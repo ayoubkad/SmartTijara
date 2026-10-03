@@ -6,9 +6,11 @@ groups:
 
       - record: ai:http_errors:ratio1m
         expr: |
-          sum(rate(http_requests_total{job="smarttijara_ai_service",status=~"5.."}[1m]))
+          (sum(rate(http_requests_total{job="smarttijara_ai_service",status=~"5.."}[1m]))
+           or on() (sum(rate(http_requests_total{job="smarttijara_ai_service"}[1m])) * 0))
           /
           (sum(rate(http_requests_total{job="smarttijara_ai_service"}[1m])) > 0 or on() vector(1))
+          and on() (sum(up{job="smarttijara_ai_service"}) > 0)
 
       - record: ai:http_latency_p95:seconds
         expr: histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job="smarttijara_ai_service"}[1m])) by (le))

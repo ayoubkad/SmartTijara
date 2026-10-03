@@ -155,3 +155,12 @@ test('unsubscription cancels pending reconnection and ignores late events', () =
   assert.equal(env.sources.length, 1);
   assert.equal(messages, 1);
 });
+
+test('manual reconnect preserves the last Redis stream ID in the existing endpoint', () => {
+  const env=setup();
+  const stop=env.subscribeToEventStream('/api/conversations/stream?existing=value',{events:{message:()=>{}}});
+  env.sources[0].events.message({data:'{}',lastEventId:'1790939963901-0'});
+  env.sources[0].onerror();env.retry();
+  assert.equal(env.sources[1].url,'/api/conversations/stream?existing=value&lastEventId=1790939963901-0');
+  stop();env.retry();
+});

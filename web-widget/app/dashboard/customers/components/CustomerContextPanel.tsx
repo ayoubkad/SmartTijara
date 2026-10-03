@@ -10,6 +10,7 @@ import { OrdersTab } from './OrdersTab';
 import { CustomerInfoTab } from './CustomerInfoTab';
 import { OrderStatusBadge } from './CompactOrderCard';
 import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
+import { CustomerPhoneNumbers } from './CustomerPhoneNumbers';
 
 const EMPTY_ORDERS: OrderDTO[] = [];
 const TABS = [
@@ -116,6 +117,12 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
           >
             {tab.id === 'overview' && (
               <div className="space-y-4">
+                <CustomerPhoneNumbers
+                  whatsappPhone={conversation.customerPhone}
+                  deliveryOrder={latestOrder}
+                  isLoading={isLoading}
+                  isError={isError}
+                />
                 <div>
                   <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Relation client
@@ -181,6 +188,9 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
             {tab.id === 'info' && (
               <CustomerInfoTab
                 conversation={conversation}
+                deliveryOrder={latestOrder}
+                isLoadingOrders={isLoading}
+                isErrorOrders={isError}
                 onEditCustomer={onEditCustomer}
                 onDeleteCustomer={onDeleteCustomer}
               />

@@ -1,26 +1,26 @@
 import React, { memo } from 'react';
-import { Copy, ExternalLink, Pencil, Trash2 } from 'lucide-react';
-import { ConversationSummary } from '@/lib/api';
-import { toastError, toastSuccess } from '@/lib/appToast';
+import { ExternalLink, Pencil, Trash2 } from 'lucide-react';
+import { ConversationSummary, OrderDTO } from '@/lib/api';
+import { getContactPhone } from '@/lib/customerContact';
 import { RelativeTime } from './RelativeTime';
+import { CustomerPhoneNumbers } from './CustomerPhoneNumbers';
 
 export const CustomerInfoTab = memo(function CustomerInfoTab({
   conversation,
+  deliveryOrder,
+  isLoadingOrders,
+  isErrorOrders,
   onEditCustomer,
   onDeleteCustomer,
 }: {
   conversation: ConversationSummary;
+  deliveryOrder?: OrderDTO;
+  isLoadingOrders?: boolean;
+  isErrorOrders?: boolean;
   onEditCustomer: () => void;
   onDeleteCustomer: () => void;
 }) {
-  const copyPhone = async () => {
-    try {
-      await navigator.clipboard.writeText(conversation.customerPhone);
-      toastSuccess('Numéro de téléphone copié.');
-    } catch {
-      toastError('Impossible de copier le numéro.');
-    }
-  };
+  const whatsapp = getContactPhone(conversation.customerPhone);
   return (
     <div className="space-y-4">
       <div>
@@ -32,22 +32,12 @@ export const CustomerInfoTab = memo(function CustomerInfoTab({
               {conversation.customerName || 'Non renseigné'}
             </dd>
           </div>
-          <div>
-            <dt className="text-xs text-muted-foreground">Téléphone</dt>
-            <dd className="mt-1 flex min-h-10 items-center gap-2 rounded-lg border border-border bg-white py-1 pl-3 pr-1">
-              <span className="min-w-0 flex-1 break-all tabular-nums" dir="ltr">
-                {conversation.customerPhone}
-              </span>
-              <button
-                type="button"
-                onClick={() => void copyPhone()}
-                aria-label="Copier le numéro"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
-              >
-                <Copy className="h-4 w-4" />
-              </button>
-            </dd>
-          </div>
+        </dl>
+        <div className="mt-3">
+          <CustomerPhoneNumbers whatsappPhone={conversation.customerPhone}
+            deliveryOrder={deliveryOrder} isLoading={isLoadingOrders} isError={isErrorOrders} />
+        </div>
+        <dl className="mt-3 text-sm">
           <div>
             <dt className="text-xs text-muted-foreground">Dernière activité</dt>
             <dd className="mt-1">
@@ -57,15 +47,15 @@ export const CustomerInfoTab = memo(function CustomerInfoTab({
         </dl>
       </div>
       <div className="flex flex-wrap gap-2 border-t border-border pt-3">
-        <a
-          href={`https://wa.me/${conversation.customerPhone.replace(/[^0-9]/g, '')}`}
+        {whatsapp && <a
+          href={`https://wa.me/${whatsapp.canonical.slice(1)}`}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-white px-2 py-2 text-sm font-semibold text-primaire hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
         >
           <ExternalLink className="h-4 w-4" />
           Ouvrir WhatsApp
-        </a>
+        </a>}
         <button
           type="button"
           onClick={onEditCustomer}

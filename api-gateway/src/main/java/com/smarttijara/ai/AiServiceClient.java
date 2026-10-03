@@ -46,7 +46,9 @@ public class AiServiceClient {
 
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(properties.connectTimeout())
-                .version(HttpClient.Version.HTTP_2)
+                // FastAPI/Uvicorn is HTTP/1.1. A JDK cleartext h2c upgrade can
+                // lose its POST body there and return a misleading validation 422.
+                .version(HttpClient.Version.HTTP_1_1)
                 .build();
         this.restClient = buildClient(restClientBuilder.clone(), httpClient, properties,
                 properties.readTimeout());
@@ -90,6 +92,9 @@ public class AiServiceClient {
                     .onStatus(HttpStatusCode::is4xxClientError, this::handleClientError)
                     .onStatus(HttpStatusCode::is5xxServerError, this::handleServerError)
                     .body(AiModels.IngestResponse.class);
+        } catch (RuntimeException failure) {
+            logIngestFailure("ingest", 1, startedAtNanos, failure);
+            throw failure;
         } finally {
             log.info("AI Ingest completed in {} ms", elapsedMillis(startedAtNanos));
         }
@@ -118,6 +123,9 @@ public class AiServiceClient {
                     .onStatus(HttpStatusCode::is4xxClientError, this::handleClientError)
                     .onStatus(HttpStatusCode::is5xxServerError, this::handleServerError)
                     .body(AiModels.BatchIngestResponse.class);
+        } catch (RuntimeException failure) {
+            logIngestFailure("batch_ingest", request.items().size(), startedAtNanos, failure);
+            throw failure;
         } finally {
             log.info("AI Ingest batch completed size={} in {} ms",
                     request.items().size(), elapsedMillis(startedAtNanos));
@@ -126,16 +134,16 @@ public class AiServiceClient {
 
     @SuppressWarnings("unused")
     public AiModels.IngestResponse ingestCircuitFallback(AiModels.IngestRequest request, Throwable t) {
-        log.warn("aiIngest circuit fallback engaged productId={} errorType={}",
-                request.productId(), t.getClass().getSimpleName());
+        log.warn("aiIngest circuit fallback engaged productId={} {}",
+                request.productId(), AiFailureDiagnostics.describe(t).safeSummary());
         // Return a failed response that the listener can handle (mark as FAILED/PENDING)
         return new AiModels.IngestResponse("error", GENERIC_AI_ERROR, null);
     }
 
     @SuppressWarnings("unused")
     public AiModels.BatchIngestResponse batchIngestCircuitFallback(AiModels.BatchIngestRequest request, Throwable t) {
-        log.warn("batchIngest circuit fallback engaged size={} errorType={}",
-                request.items().size(), t.getClass().getSimpleName());
+        log.warn("batchIngest circuit fallback engaged size={} {}",
+                request.items().size(), AiFailureDiagnostics.describe(t).safeSummary());
         return new AiModels.BatchIngestResponse(0, 0, 
                 request.items().stream().map(AiModels.IngestRequest::productId).toList());
     }
@@ -235,6 +243,15 @@ public class AiServiceClient {
     }
 
     @Recover
+    public AiModels.BatchIngestResponse recoverBatchIngest(
+            RuntimeException exception, AiModels.BatchIngestRequest request) {
+        // A compatible recovery method prevents Spring Retry from replacing the
+        // final transport/HTTP error with "Cannot locate recovery method".
+        // The circuit breaker must observe the original configured error type.
+        throw exception;
+    }
+
+    @Recover
     public AiModels.IngestResponse recoverIngest(
             HttpServerErrorException ex, AiModels.IngestRequest request) {
         return recoveryHandler.recoverIngest(ex, request);
@@ -315,5 +332,10 @@ public class AiServiceClient {
 
     private static long elapsedMillis(long startedAtNanos) {
         return (System.nanoTime() - startedAtNanos) / 1_000_000;
+    }
+
+    private static void logIngestFailure(String operation, int size, long startedAtNanos, Throwable failure) {
+        log.warn("ai_ingest_request_failed operation={} size={} latency_ms={} {}",
+                operation, size, elapsedMillis(startedAtNanos), AiFailureDiagnostics.describe(failure).safeSummary());
     }
 }

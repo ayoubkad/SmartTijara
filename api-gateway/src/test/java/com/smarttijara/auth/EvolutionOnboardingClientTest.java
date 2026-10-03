@@ -97,6 +97,27 @@ class EvolutionOnboardingClientTest {
     private EvolutionOnboardingClient client;
 
     @Test
+    void logoutDoesNotDeleteInstanceAndAcceptsMissingInstance() {
+        wireMockServer.stubFor(com.github.tomakehurst.wiremock.client.WireMock.delete(urlEqualTo("/instance/logout/test-instance"))
+                .withHeader("apikey", equalTo("test-global-api-key"))
+                .willReturn(aResponse().withStatus(200)));
+        assertThat(client.logoutInstance("test-instance")).isTrue();
+        wireMockServer.verify(com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor(
+                urlEqualTo("/instance/logout/test-instance")));
+        wireMockServer.verify(0, com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor(
+                urlEqualTo("/instance/delete/test-instance")));
+        wireMockServer.resetAll();
+        assertThat(client.logoutInstance("missing-instance")).isTrue();
+    }
+
+    @Test
+    void failedLogoutHasSafeBooleanContract() {
+        wireMockServer.stubFor(com.github.tomakehurst.wiremock.client.WireMock.delete(urlEqualTo("/instance/logout/test-instance"))
+                .willReturn(aResponse().withStatus(503).withBody("private-provider-diagnostic")));
+        assertThat(client.logoutInstance("test-instance")).isFalse();
+    }
+
+    @Test
     void createInstancePassesApiKeyHeaderAndRecoversOnException() {
         wireMockServer.stubFor(post(urlEqualTo("/instance/create"))
                 .willReturn(aResponse()

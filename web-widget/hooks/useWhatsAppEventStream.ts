@@ -4,6 +4,9 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { authStorage } from '@/lib/api';
 import { subscribeToEventStream } from '@/lib/eventStream';
+import { fetchSellerProfile, invalidateSellerProfileCache } from '@/lib/sellerProfile';
+import { createRefreshQueue, refreshQueriesAfterCurrentFetch } from '@/lib/refreshQueue';
+import { useAuthSession } from '@/hooks/useAuthSession';
 
 const AI_API_BASE = process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001';
 
@@ -12,7 +15,8 @@ const AI_API_BASE = process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001
  */
 export function useWhatsAppEventStream() {
   const queryClient = useQueryClient();
-  const sellerId = authStorage.getSellerId();
+  const session = useAuthSession();
+  const { sellerId, generation } = session;
 
   useEffect(() => {
     if (!sellerId || typeof window === 'undefined') {
@@ -21,16 +25,21 @@ export function useWhatsAppEventStream() {
 
     const url = `${AI_API_BASE}/api/v1/settings/whatsapp-events?merchant_id=${encodeURIComponent(sellerId)}`;
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshes = createRefreshQueue(async () => {
+      if (!authStorage.isCurrentSession(session)) return;
+      invalidateSellerProfileCache();
+      await Promise.all([
+        fetchSellerProfile(true),
+        refreshQueriesAfterCurrentFetch(queryClient, ['settings', 'whatsapp-status', sellerId, generation]),
+        refreshQueriesAfterCurrentFetch(queryClient, ['dashboard', 'overview', sellerId, generation]),
+      ]);
+    });
     const invalidate = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ['settings', 'whatsapp-status', sellerId] });
-        void queryClient.invalidateQueries({ queryKey: ['dashboard', 'overview', sellerId] });
-      }, 500);
+      if (authStorage.isCurrentSession(session)) void refreshes.request().catch(() => {});
     };
 
     const stop = subscribeToEventStream(url, {
+      gracePeriodMs: 0,
       events: {
         'state-change': invalidate,
         ready: invalidate,
@@ -38,8 +47,8 @@ export function useWhatsAppEventStream() {
     });
 
     return () => {
-      clearTimeout(timer);
       stop();
+      refreshes.dispose();
     };
-  }, [queryClient, sellerId]);
+  }, [queryClient, sellerId, generation, session]);
 }

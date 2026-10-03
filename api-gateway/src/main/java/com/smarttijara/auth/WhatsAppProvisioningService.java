@@ -73,6 +73,10 @@ public class WhatsAppProvisioningService {
     }
 
     private void provisionSellerInstanceInternal(UUID sellerId, String defaultInstanceName) {
+        if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+            log.debug("Skipping WhatsApp provisioning for intentionally disconnected sellerId={}", sellerId);
+            return;
+        }
         if (whatsAppRedisStatePublisher.isReady(sellerId)) {
             log.info("Skipping WhatsApp provisioning because seller is already connected sellerId={}", sellerId);
             String instanceName = resolveInstanceName(sellerId, defaultInstanceName);
@@ -88,6 +92,9 @@ public class WhatsAppProvisioningService {
         }
 
         try {
+            if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+                return;
+            }
             if (!whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)) {
                 log.info("Skipping WhatsApp provisioning after lock because seller is already connected sellerId={}", sellerId);
                 return;

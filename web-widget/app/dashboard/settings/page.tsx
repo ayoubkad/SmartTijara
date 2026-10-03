@@ -2,8 +2,11 @@
 
 import { PageHeader, Button, Input, Badge } from '@/components/ui/commerce';
 import React, { useEffect, useState, useTransition } from 'react';
-import api, { ProfileResponse, UpdateProfileRequest, ProblemDetail } from '@/lib/api';
+import api, { authStorage, ProfileResponse, UpdateProfileRequest, ProblemDetail } from '@/lib/api';
+import { fetchSellerProfile } from '@/lib/sellerProfile';
+import { useAuthSession } from '@/hooks/useAuthSession';
 import { AxiosError } from 'axios';
+import { WhatsAppSettingsControls } from '@/components/WhatsAppDegradedMode';
 import {
   User,
   Mail,
@@ -18,6 +21,7 @@ import {
 
 
 export default function SettingsPage() {
+  const session = useAuthSession();
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [formData, setFormData] = useState<UpdateProfileRequest>({
     name: '',
@@ -40,26 +44,28 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    void fetchProfile();
-  }, []);
-
-  async function fetchProfile() {
-    try {
-      setIsLoading(true);
-      const response = await api.get<ProfileResponse>('/api/auth/profile');
-      setProfile(response.data);
+    const controller = new AbortController();
+    setProfile(null);
+    setError(null);
+    setSuccess(null);
+    setIsLoading(true);
+    void fetchSellerProfile(false, { signal: controller.signal }).then((profile) => {
+      if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
+      setProfile(profile);
       setFormData({
-        name: response.data?.name || '',
-        personalPhone: response.data?.personalPhone || '',
+        name: profile?.name || '',
+        personalPhone: profile?.personalPhone || '',
         currentPassword: '',
       });
-    } catch (err) {
+    }).catch((err) => {
+      if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
       const axiosError = err as AxiosError<ProblemDetail>;
       setError(axiosError.response?.data?.detail || 'Impossible de charger le profil.');
-    } finally {
-      setIsLoading(false);
-    }
-  }
+    }).finally(() => {
+      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setIsLoading(false);
+    });
+    return () => controller.abort();
+  }, [session]);
 
   function handleInputChange(e: React.ChangeEvent<HTMLInputElement>) {
     const { name, value } = e.target;
@@ -79,6 +85,7 @@ export default function SettingsPage() {
     startTransition(async () => {
       try {
         const response = await api.put<ProfileResponse>('/api/auth/profile', formData);
+        if (!authStorage.isCurrentSession(session)) return;
         setProfile(response.data);
         setSuccess('Profil mis à jour.');
 
@@ -90,7 +97,9 @@ export default function SettingsPage() {
 
         // Trigger a custom event to update the sidebar/header
         window.dispatchEvent(new Event('profileUpdate'));
+        void fetchSellerProfile(true, { force: true }).catch(() => {});
       } catch (err) {
+        if (!authStorage.isCurrentSession(session)) return;
         const axiosError = err as AxiosError<ProblemDetail>;
         setError(axiosError.response?.data?.detail || 'Impossible de mettre à jour le profil.');
       }
@@ -109,6 +118,7 @@ export default function SettingsPage() {
   return (
     <div className="ui-page mx-auto w-full max-w-6xl">
       <PageHeader title="Paramètres" description="Gérez votre profil et consultez votre abonnement." />
+      <WhatsAppSettingsControls />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
         <nav className="space-y-2 lg:sticky lg:top-6 lg:self-start" aria-label="Sections des paramètres">

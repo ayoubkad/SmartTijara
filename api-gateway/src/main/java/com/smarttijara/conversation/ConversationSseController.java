@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import jakarta.servlet.http.HttpServletResponse;
 
 @RestController
 @RequestMapping("/api/conversations")
@@ -21,13 +22,16 @@ public class ConversationSseController {
 
     private final ConversationSseBroker conversationSseBroker;
 
-    @GetMapping("/stream")
+    @GetMapping(value = "/stream", produces = "text/event-stream")
     public SseEmitter stream(
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
             @RequestHeader(name = "Last-Event-ID", required = false) String lastEventIdHeader,
-            @RequestParam(name = "lastEventId", required = false) String lastEventIdParam
+            @RequestParam(name = "lastEventId", required = false) String lastEventIdParam,
+            HttpServletResponse response
     ) {
         UUID sellerId = requireSellerId(authenticatedSeller);
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
         String lastEventId = StringUtils.hasText(lastEventIdHeader) ? lastEventIdHeader : lastEventIdParam;
         return conversationSseBroker.register(sellerId, lastEventId);
     }

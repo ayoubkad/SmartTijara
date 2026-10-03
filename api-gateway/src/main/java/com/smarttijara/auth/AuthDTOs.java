@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.util.UUID;
+import java.time.Instant;
 
 public interface AuthDTOs {
 
@@ -61,6 +62,14 @@ public interface AuthDTOs {
     ) {
     }
 
+    record WhatsAppConnectionResponse(
+            WhatsAppProvisioningStatus whatsappStatus,
+            Instant lastConnectedAt,
+            boolean providerDisconnected,
+            String errorMessage
+    ) {
+    }
+
     /**
      * Public onboarding contract.  This intentionally does not expose the more
      * granular persistence states used by the gateway internally.
@@ -81,8 +90,16 @@ public interface AuthDTOs {
             SellerPlan plan,
             WhatsAppProvisioningStatus whatsappStatus,
             boolean onboardingDismissed,
-            boolean phoneCompletionRequired
+            boolean phoneCompletionRequired,
+            Instant lastConnectedAt
     ) {
+        public ProfileResponse(UUID id, String name, String email, String personalPhone,
+                SellerPlan plan, WhatsAppProvisioningStatus whatsappStatus, boolean onboardingDismissed,
+                boolean phoneCompletionRequired) {
+            this(id, name, email, personalPhone, plan, whatsappStatus, onboardingDismissed,
+                    phoneCompletionRequired, null);
+        }
+
         public ProfileResponse(UUID id, String name, String email, String personalPhone,
                 SellerPlan plan, WhatsAppProvisioningStatus whatsappStatus, boolean onboardingDismissed) {
             this(id, name, email, personalPhone, plan, whatsappStatus, onboardingDismissed, false);
@@ -97,7 +114,8 @@ public interface AuthDTOs {
                     seller.getPlan(),
                     seller.getWhatsAppStatus(),
                     seller.getOnboardingDismissedAt() != null,
-                    seller.isPhoneCompletionRequired()
+                    seller.isPhoneCompletionRequired(),
+                    seller.getWhatsAppSetupAt()
             );
         }
     }
@@ -122,7 +140,10 @@ public interface AuthDTOs {
         AWAITING_SCAN,
         /** The QR was not scanned before its onboarding deadline. */
         EXPIRED,
+        /** Unrequested provider/session loss. */
         DISCONNECTED,
+        /** Merchant intention; only an explicit reconnect may clear this state. */
+        DISCONNECTED_MANUAL,
         FAILED
     }
 }
