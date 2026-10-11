@@ -2,7 +2,7 @@ import React from 'react';
 
 interface CustomerAvatarProps {
   name?: string | null;
-  phone: string;
+  phone: string | null;
   size?: 'sm' | 'md' | 'lg';
 }
 
@@ -12,7 +12,7 @@ const sizeClasses = {
   lg: 'w-12 h-12 text-base',
 };
 
-function getInitials(name?: string | null, phone?: string): string {
+function getInitials(name?: string | null, phone?: string | null): string {
   if (name) {
     const parts = name.trim().split(/\s+/);
     if (parts.length > 1) {
@@ -37,4 +37,3 @@ export function CustomerAvatar({ name, phone, size = 'md' }: CustomerAvatarProps
     </div>
   );
 }
-

@@ -20,6 +20,9 @@ cache/
 .env
 .env.*
 !.env.example
+!.env.staging.example
+.staging-state/
+infrastructure/staging/validation-output/
 *.pem
 *.key
 monitoring/k6/tokens.json

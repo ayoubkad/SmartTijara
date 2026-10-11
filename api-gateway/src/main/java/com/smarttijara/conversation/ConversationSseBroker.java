@@ -149,7 +149,9 @@ public class ConversationSseBroker {
             }
             send(sellerId, eventName, payload, recordId);
         } catch (Exception exception) {
-            log.warn("Could not handle inbox Pub/Sub event sellerId={} error={}", sellerId, exception.getMessage());
+            // Parser diagnostics can contain customer payload fragments.
+            log.warn("Could not handle inbox Pub/Sub event sellerId={} errorType={}",
+                    sellerId, exception.getClass().getSimpleName());
         }
     }
 

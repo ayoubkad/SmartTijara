@@ -27,6 +27,7 @@ async def run_turn(texts, orders, tool, batch, args=None):
     args = args if args is not None else {
         "delivery_name": "Client", "delivery_phone": "0612345678", "city": "Casa", "address": "Centre",
         "items": [{"product_id": PRODUCT, "product_name": "HP Pavilion 15", "quantity": 1}],
+        "confirmation": dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False),
     }
     messages = [fragment(text, i) for i, text in enumerate(texts)]
     with ExitStack() as stack:
@@ -38,7 +39,7 @@ async def run_turn(texts, orders, tool, batch, args=None):
         mock("redis_store.get_history", return_value=[])
         mock("redis_store.get_value", return_value=None)
         mock("redis_store.set_value")
-        mock("postgres_db.get_seller_products", return_value=[{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
+        mock("postgres_db.get_products_by_ids", return_value=[{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
         submit = mock("submit_order_to_gateway", return_value="created")
         amend = mock("amend_order_to_gateway", return_value="amended")
         if batch:

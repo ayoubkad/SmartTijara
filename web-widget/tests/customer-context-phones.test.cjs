@@ -92,6 +92,7 @@ test('context overview and customer info use the latest order without mixing del
   const latest = order();
   const { CustomerContextPanel } = load('app/dashboard/customers/components/CustomerContextPanel.tsx', {
     '@/lib/api': { getCustomerOrders() {} },
+    '../hooks/useCustomerOrders': { useCustomerOrders: () => ({ data: [oldOrder, latest], isLoading: false, isError: false, refetch() {} }) },
     '@tanstack/react-query': { useQuery: () => ({ data: [oldOrder, latest], isLoading: false, isError: false, refetch() {} }) },
     '@/components/ui/commerce': { Tab: props => React.createElement('button', props) },
     '@/components/ConversationStatusBadge': { ConversationStatusBadge: () => null },
@@ -100,6 +101,7 @@ test('context overview and customer info use the latest order without mixing del
     './CompactOrderCard': { OrderStatusBadge: () => null },
     './CustomerPhoneNumbers': { CustomerPhoneNumbers },
     './CustomerInfoTab': { CustomerInfoTab },
+    './RelativeTime': { RelativeTime: () => null },
   });
   const view = render(CustomerContextPanel, { conversation, onEditCustomer() {}, onDeleteCustomer() {} });
   try {

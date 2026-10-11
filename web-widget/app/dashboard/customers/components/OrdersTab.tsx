@@ -3,6 +3,9 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Package } from 'lucide-react';
 import { OrderDTO, updateOrderStatus } from '@/lib/api';
 import { CompactOrderCard } from './CompactOrderCard';
+import { useAuthSession } from '@/hooks/useAuthSession';
+import { authStorage } from '@/lib/api';
+import { customerOrderQueryKey } from '@/lib/customerOrders';
 
 export const OrdersTab = memo(function OrdersTab({
   conversationId,
@@ -14,6 +17,7 @@ export const OrdersTab = memo(function OrdersTab({
   isLoading: boolean;
 }) {
   const queryClient = useQueryClient();
+  const session = useAuthSession();
   const { mutate, isPending, isError } = useMutation({
     mutationFn: ({
       orderId,
@@ -23,8 +27,9 @@ export const OrdersTab = memo(function OrdersTab({
       status: OrderDTO['status'];
     }) => updateOrderStatus(orderId, status),
     onSuccess: () => {
+      if (!authStorage.isCurrentSession(session)) return;
       void queryClient.invalidateQueries({
-        queryKey: ['customer-orders', conversationId],
+        queryKey: customerOrderQueryKey(session, conversationId),
       });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },

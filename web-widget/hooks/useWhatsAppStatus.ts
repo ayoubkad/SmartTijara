@@ -3,6 +3,7 @@
 import { useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import api from '@/lib/api';
+import { AI_API_BASE_URL } from '@/lib/aiApi';
 import { fetchSellerProfile } from '@/lib/sellerProfile';
 import {
   type WhatsAppConnectivityFields,
@@ -40,7 +41,7 @@ async function fetchWhatsAppStatus(merchantId: string, signal: AbortSignal): Pro
   const [profile, response] = await Promise.all([fetchSellerProfile(false, { signal }), api.get<WhatsAppStatusApiResponse>(
     '/api/v1/settings/whatsapp-status',
     {
-      baseURL: process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001',
+      baseURL: AI_API_BASE_URL,
       params: { merchant_id: merchantId },
       signal,
     },

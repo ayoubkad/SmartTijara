@@ -7,8 +7,10 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { ConversationSummary } from '@/lib/api';
-import { maskPhone } from '@/lib/phone';
+import { conversationDisplayName, isInstagramConversation } from '../utils/conversationIdentity';
 import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
+import { PlatformLogo } from './PlatformLogo';
+import { conversationChannel, channelLabel } from '../utils/channelNavigation';
 import { CustomerAvatar } from './CustomerAvatar';
 import { RelativeTime } from './RelativeTime';
 import styles from './conversation-components.module.css';
@@ -31,6 +33,7 @@ export const CustomerHeader = memo(function CustomerHeader({
   isUpdating?: boolean;
 }) {
   const primaryInMobileFooter = conversation.status !== 'HUMAN_TAKEN';
+  const isInstagram = isInstagramConversation(conversation);
 
   return (
     <header className={styles.header}>
@@ -45,19 +48,19 @@ export const CustomerHeader = memo(function CustomerHeader({
         </button>
         <CustomerAvatar
           name={conversation.customerName}
-          phone={conversation.customerPhone}
+          phone={isInstagram ? null : conversation.customerPhone}
           size="md"
         />
         <div className={styles.identityText}>
           <h2
             className={styles.customerName}
             dir="auto"
-            title={conversation.customerName || conversation.customerPhone}
+            title={conversationDisplayName(conversation)}
           >
-            {conversation.customerName || maskPhone(conversation.customerPhone)}
+            {conversationDisplayName(conversation)}
           </h2>
           <p className={styles.activity}>
-            Dernière activité <RelativeTime value={conversation.lastActivity} />
+            <span className={styles.platformIdentity}><PlatformLogo channel={conversationChannel(conversation)} size={14} />{channelLabel(conversationChannel(conversation))}</span> · Dernière activité <RelativeTime value={conversation.lastActivity} />
           </p>
         </div>
         <button

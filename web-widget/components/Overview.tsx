@@ -277,19 +277,19 @@ export default function Overview() {
                     recentConversations.map((conv) => (
                       <tr key={conv.id} className="hover:bg-surface-hover transition-colors">
                         <td className="py-3.5 px-3">
-                          <Link href={`/dashboard/customers?selected=${conv.id}`} className="group block">
+                          <Link href={`/dashboard/customers?channel=${conv.channel === 'INSTAGRAM' ? 'INSTAGRAM' : 'WHATSAPP'}&selected=${encodeURIComponent(conv.id)}`} className="group block">
                             <div className="font-semibold text-encre group-hover:text-primaire transition-colors">
-                              {conv.customerName || maskPhone(conv.customerPhone)}
+                              {conv.customerName?.trim() || (conv.channel === 'INSTAGRAM' ? 'Client Instagram' : conv.customerPhone ? maskPhone(conv.customerPhone) : 'Client')}
                             </div>
                             <div className="text-xs text-muet font-mono mt-0.5">
-                              {conv.customerPhone}
+                              {conv.channel === 'INSTAGRAM' ? 'Instagram' : conv.customerPhone ?? 'Téléphone non renseigné'}
                             </div>
                           </Link>
                         </td>
 
                         <td className="py-3.5 px-3 max-w-[220px]">
                           <p className="truncate text-encre font-medium">
-                            {conv.lastMessage || 'Nouvel échange WhatsApp'}
+                            {conv.lastMessage || (conv.channel === 'INSTAGRAM' ? 'Nouvel échange Instagram' : 'Nouvel échange WhatsApp')}
                           </p>
                         </td>
 

@@ -21,6 +21,10 @@ export const ChatBubble = memo(function ChatBubble({
   const tone = isCustomer ? styles.customerBubble : isHuman ? styles.humanBubble : styles.aiBubble;
   const isAi = !isCustomer && !isHuman;
   const compact = !message.content.includes('\n') && message.content.length <= 80;
+  const deliveryLabel = isCustomer ? null : message.deliveryStatus === 'SENDING' ? 'Envoi en cours…'
+    : message.deliveryStatus === 'SENT' ? 'Envoyé'
+    : message.deliveryStatus === 'FAILED' ? 'Échec de l’envoi'
+    : null;
 
   return (
     <div
@@ -29,13 +33,14 @@ export const ChatBubble = memo(function ChatBubble({
       data-continuation={continuation}
       data-group-end={groupEnd}
     >
-      <div className={`${styles.bubble} ${tone} ${compact ? styles.compactBubble : ''} ${continuation ? styles.continuationBubble : ''} ${!groupEnd ? styles.groupContinues : ''}`}>
+      <div className={`${styles.bubble} ${tone} ${compact && !deliveryLabel ? styles.compactBubble : ''} ${continuation ? styles.continuationBubble : ''} ${!groupEnd ? styles.groupContinues : ''}`}>
         <span className={styles.senderLabel}>{senderLabel}</span>
         <div dir="auto" className={`${styles.messageContent} ${isRtl ? styles.rtl : ''}`}>
           <MarkdownText content={message.content} isRtl={isRtl} />
         </div>
         <div className={styles.messageMetadata} dir="ltr">
           {isAi && <span className={styles.aiLabel} aria-hidden="true">IA</span>}
+          {deliveryLabel && <span role="status" className={message.deliveryStatus === 'FAILED' ? styles.deliveryFailed : undefined}>{deliveryLabel}</span>}
           {message.createdAt && (
             <time dateTime={message.createdAt} className={styles.messageTime}>
               {formatTime(message.createdAt)}

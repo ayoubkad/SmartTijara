@@ -10,6 +10,7 @@ import com.smarttijara.auth.AuthDTOs;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
+import com.smarttijara.instagram.InstagramSourceMetadata;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -18,6 +19,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -29,6 +31,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -58,7 +61,7 @@ public class ConversationService {
     private static final int MAX_HISTORY_LIMIT = 50;
     private static final String TERMINAL_FAILURE_LAST_MESSAGE = "⚠️ فشل الرد الآلي - يتطلب تدخل بشري";
     private static final String PREVIOUS_STATUS_KEY_PREFIX = "smarttijara:conversation:previous-status:";
-    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v6:";
     private static final RedisScript<Long> APPEND_HISTORY_SCRIPT = new DefaultRedisScript<>(
             """
             if redis.call('SET', KEYS[1], '1', 'PX', ARGV[1], 'NX') then
@@ -70,6 +73,13 @@ public class ConversationService {
             """,
             Long.class
     );
+    private static final RedisScript<Long> CANCEL_WHATSAPP_BATCH_SCRIPT = new DefaultRedisScript<>(
+            """
+            local epoch = redis.call('INCR', KEYS[1])
+            redis.call('DEL', KEYS[2], KEYS[3])
+            redis.call('SREM', KEYS[4], KEYS[2])
+            return epoch
+            """, Long.class);
 
     private final ConversationRepository conversationRepository;
     private final SellerRepository sellerRepository;
@@ -77,24 +87,56 @@ public class ConversationService {
     private final EvolutionApiService evolutionApiService;
     private final ObjectMapper objectMapper;
 
+    private ConversationMessageRepository providerMessages;
+    private InstagramMessagingGateway instagramMessagingGateway;
+    private ConversationAiTurnService aiTurns;
+    private AiReplyMetrics replyMetrics;
+
+    @Autowired(required = false)
+    public void setReplyMetrics(AiReplyMetrics replyMetrics) { this.replyMetrics = replyMetrics; }
+
+    @Autowired(required = false)
+    public void setProviderAiSupport(ConversationAiTurnService aiTurns) {
+        this.aiTurns = aiTurns;
+    }
+
+    /** Optional adapter injection preserves the existing WhatsApp-only constructor. */
+    @Autowired(required = false)
+    public void setInstagramSupport(ConversationMessageRepository providerMessages,
+            InstagramMessagingGateway instagramMessagingGateway) {
+        this.providerMessages = providerMessages;
+        this.instagramMessagingGateway = instagramMessagingGateway;
+    }
+
     @Value("${smarttijara.conversation.auto-release-minutes:5}")
     private int autoReleaseMinutes;
 
     @Transactional(readOnly = true)
     public Page<ConversationDTOs.ConversationSummary> list(UUID sellerId, String status, int page, int size) {
+        return list(sellerId, status, page, size, null);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ConversationDTOs.ConversationSummary> list(UUID sellerId, String status, int page, int size,
+            @Nullable String channel) {
+        validateChannelFilter(channel);
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), 100);
         PageRequest pageable = PageRequest.of(safePage, safeSize);
 
         Page<Conversation> conversations;
         if (!StringUtils.hasText(status) || MessageClassifier.ALL.equalsIgnoreCase(status)) {
-            conversations = conversationRepository.findBySellerIdOrderByLastActivityDesc(sellerId, pageable);
+            conversations = channel == null
+                    ? conversationRepository.findBySellerIdOrderByLastActivityDesc(sellerId, pageable)
+                    : conversationRepository.findBySellerIdAndChannelOrderByLastActivityDescIdDesc(
+                            sellerId, channel, pageable);
         } else {
-            conversations = conversationRepository.findBySellerIdAndStatusOrderByPriorityScoreDescLastActivityDesc(
-                    sellerId,
-                    MessageClassifier.normalizeStatus(status),
-                    pageable
-            );
+            String normalizedStatus = MessageClassifier.normalizeStatus(status);
+            conversations = channel == null
+                    ? conversationRepository.findBySellerIdAndStatusOrderByPriorityScoreDescLastActivityDesc(
+                            sellerId, normalizedStatus, pageable)
+                    : conversationRepository.findBySellerIdAndChannelAndStatusOrderByPriorityScoreDescLastActivityDescIdDesc(
+                            sellerId, channel, normalizedStatus, pageable);
         }
 
         return conversations.map(conversation -> ConversationDTOs.ConversationSummary.fromEntity(conversation, 0));
@@ -102,8 +144,17 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public ConversationDTOs.ConversationCounts counts(UUID sellerId) {
+        return counts(sellerId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ConversationDTOs.ConversationCounts counts(UUID sellerId, @Nullable String channel) {
+        validateChannelFilter(channel);
         Map<String, Long> grouped = new HashMap<>();
-        for (ConversationRepository.StatusCountProjection row : conversationRepository.countBySellerIdGroupByStatus(sellerId)) {
+        List<ConversationRepository.StatusCountProjection> rows = channel == null
+                ? conversationRepository.countBySellerIdGroupByStatus(sellerId)
+                : conversationRepository.countBySellerIdAndChannelGroupByStatus(sellerId, channel);
+        for (ConversationRepository.StatusCountProjection row : rows) {
             grouped.merge(row.getStatus(), row.getCount(), Long::sum);
         }
         long requiresAttention = grouped.getOrDefault(MessageClassifier.REQUIRES_ATTENTION, 0L);
@@ -115,10 +166,18 @@ public class ConversationService {
         return new ConversationDTOs.ConversationCounts(all, requiresAttention, hotLead, aiHandling, humanTaken, resolved);
     }
 
+    private static void validateChannelFilter(@Nullable String channel) {
+        if (channel != null && !"WHATSAPP".equals(channel) && !"INSTAGRAM".equals(channel)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_CONVERSATION_CHANNEL");
+        }
+    }
+
     @Transactional(readOnly = true)
     public ConversationDTOs.ConversationDetail detail(UUID sellerId, UUID conversationId, String before, int limit) {
         Conversation conversation = findOwnedConversation(sellerId, conversationId);
-        HistoryPage history = readHistory(conversation.getSellerId(), conversation.getCustomerPhone(), before, limit);
+        HistoryPage history = conversation.isInstagram()
+                ? readProviderHistory(conversation, before, limit)
+                : readHistory(conversation.getSellerId(), conversation.getCustomerPhone(), before, limit);
         List<ConversationDTOs.ChatMessage> messages = new ArrayList<>(history.messages());
         if (messages.isEmpty() && StringUtils.hasText(conversation.getLastMessage()) && !StringUtils.hasText(before)) {
             String role = normalizeRole(conversation.getLastMessageRole());
@@ -126,7 +185,13 @@ public class ConversationService {
                     ? conversation.getLastMessageId()
                     : UUID.randomUUID().toString();
             Instant timestamp = conversation.getLastActivity() != null ? conversation.getLastActivity() : conversation.getUpdatedAt();
-            messages.add(new ConversationDTOs.ChatMessage(id, role, conversation.getLastMessage(), timestamp, null));
+            if (conversation.isInstagram() && "CUSTOMER".equals(role)) {
+                var sourceMetadata = InstagramSourceMetadata.fromStored(null, null, null, conversation.getLastMessage());
+                String displayed = InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER.equals(conversation.getLastMessage())
+                        ? sourceMetadata.displayLabel() : conversation.getLastMessage();
+                messages.add(new ConversationDTOs.ChatMessage(id, role, displayed, timestamp, null, null, null, null,
+                        sourceMetadata.kind().name(), sourceMetadata.subtype().name(), sourceMetadata.attachmentCount()));
+            } else messages.add(new ConversationDTOs.ChatMessage(id, role, conversation.getLastMessage(), timestamp, null));
         }
         return new ConversationDTOs.ConversationDetail(
                 ConversationDTOs.ConversationSummary.fromEntity(conversation, 0),
@@ -137,12 +202,13 @@ public class ConversationService {
 
     @Transactional
     public ConversationDTOs.ConversationSummary takeover(UUID sellerId, UUID conversationId) {
-        Conversation conversation = findOwnedConversation(sellerId, conversationId);
+        Conversation conversation = findOwnedConversationForMutation(sellerId, conversationId);
         if (!MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
             conversation.setPreviousStatus(conversation.getStatus());
             conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
             conversation.setLastActivity(Instant.now());
         }
+        cancelPendingAi(conversation);
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
@@ -154,14 +220,24 @@ public class ConversationService {
             throw new IllegalArgumentException("Message must not be blank.");
         }
 
-        Conversation conversation = findOwnedConversation(sellerId, conversationId);
+        Conversation conversation = findOwnedConversationForMutation(sellerId, conversationId);
         if (!MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
             throw new IllegalArgumentException("Conversation must be taken over before sending a manual reply.");
         }
 
-        requireWhatsAppAvailable(sellerId);
-
         String customerMessage = CustomerMessageSanitizer.forCustomer(message.trim());
+        if (conversation.isInstagram()) {
+            requireInstagramSupport();
+            String messageId = instagramMessagingGateway.sendText(sellerId, conversation.getIntegrationId(),
+                    conversation.getProviderExternalId(), customerMessage, conversation.getLastCustomerMessageAt());
+            if (!StringUtils.hasText(messageId) || messageId.length() > 512) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "INSTAGRAM_INVALID_MESSAGE_ID");
+            }
+            recordProviderHistory(conversation, messageId, customerMessage, "HUMAN", Instant.now(), clientSideCorrelationId);
+            return ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
+        }
+
+        requireWhatsAppAvailable(sellerId);
         evolutionApiService.sendTextMessage(sellerId, toRemoteJid(conversation.getCustomerPhone()), customerMessage);
         String messageId = appendHistory(
                 conversation.getSellerId(),
@@ -183,14 +259,145 @@ public class ConversationService {
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
     }
 
+    /** Called only after the provider adapter has resolved the stored integration owner. */
+    @Transactional
+    public ConversationDTOs.ConversationSummary recordProviderMessage(UUID sellerId, UUID integrationId,
+            String channel, String externalId, String mid, String content, String role, Instant occurredAt) {
+        return recordProviderMessage(sellerId, integrationId, channel, externalId, mid, content, role, occurredAt, null);
+    }
+
+    @Transactional
+    public ConversationDTOs.ConversationSummary recordProviderMessage(UUID sellerId, UUID integrationId,
+            String channel, String externalId, String mid, String content, String role, Instant occurredAt,
+            InstagramSourceMetadata sourceMetadata) {
+        if (sellerId == null || integrationId == null || !"INSTAGRAM".equals(channel)
+                || !StringUtils.hasText(externalId) || externalId.length() > 255
+                || !StringUtils.hasText(mid) || mid.length() > 512 || content == null
+                || !("CUSTOMER".equals(role) || "HUMAN".equals(role))
+                || (sourceMetadata != null && !"CUSTOMER".equals(role))) {
+            throw new IllegalArgumentException("Invalid Instagram provider message.");
+        }
+        requireInstagramSupport();
+        Instant timestamp = occurredAt != null ? occurredAt : Instant.now();
+        if (sourceMetadata != null && !sourceMetadata.aiSource()
+                && conversationRepository.findBySellerIdAndIntegrationIdAndChannelAndProviderExternalId(
+                        sellerId, integrationId, channel, externalId).isEmpty()) {
+            // The normalized inbox remains durable. Metadata alone must not invent a business conversation.
+            return null;
+        }
+        conversationRepository.insertProviderConversation(UUID.randomUUID(), sellerId, integrationId,
+                externalId, timestamp);
+        Conversation conversation = conversationRepository
+                .findBySellerIdAndIntegrationIdAndChannelAndProviderExternalId(sellerId, integrationId, channel, externalId)
+                .orElseThrow(() -> new IllegalArgumentException("Instagram integration does not belong to this seller."));
+        recordProviderHistory(conversation, mid, content, role, timestamp, null, sourceMetadata);
+        return ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
+    }
+
+    private void recordProviderHistory(Conversation conversation, String mid, String content, String role,
+            Instant occurredAt, String correlationId) {
+        recordProviderHistory(conversation, mid, content, role, occurredAt, correlationId, null);
+    }
+
+    private void recordProviderHistory(Conversation conversation, String mid, String content, String role,
+            Instant occurredAt, String correlationId, InstagramSourceMetadata sourceMetadata) {
+        int inserted = sourceMetadata == null
+                ? providerMessages.insertIfAbsent(conversation.getSellerId(), conversation.getId(),
+                    conversation.getIntegrationId(), mid, role, content, occurredAt, correlationId)
+                : providerMessages.insertWithSourceMetadata(conversation.getSellerId(), conversation.getId(),
+                    conversation.getIntegrationId(), mid, role, content, occurredAt, correlationId,
+                    sourceMetadata.kind().name(), sourceMetadata.subtype().name(), sourceMetadata.attachmentCount());
+        if (inserted == 0) {
+            return;
+        }
+        if (sourceMetadata != null && !sourceMetadata.aiSource()) {
+            // Provider metadata remains in durable history. Ordinary message SSE advances the UI's
+            // customer activity, so auxiliary events must not use that semantic publication path.
+            return;
+        }
+        boolean latestCustomerTurn = "CUSTOMER".equals(role)
+                && (conversation.getLastCustomerMessageAt() == null
+                    || !occurredAt.isBefore(conversation.getLastCustomerMessageAt()));
+        if ("CUSTOMER".equals(role) && (conversation.getLastCustomerMessageAt() == null
+                || occurredAt.isAfter(conversation.getLastCustomerMessageAt()))) {
+            conversation.setLastCustomerMessageAt(occurredAt);
+        }
+        if (conversation.getLastActivity() == null || !occurredAt.isBefore(conversation.getLastActivity())) {
+            conversation.setLastMessage(content);
+            conversation.setLastMessageRole(role);
+            conversation.setLastMessageId(mid);
+            conversation.setLastActivity(occurredAt);
+            if ("HUMAN".equals(role)) {
+                conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+            } else if ((sourceMetadata == null || sourceMetadata.semanticText())
+                    && (MessageClassifier.AI_HANDLING.equals(conversation.getStatus())
+                    || MessageClassifier.HOT_LEAD.equals(conversation.getStatus()))) {
+                String classification = MessageClassifier.classify(content);
+                if (!MessageClassifier.HOT_LEAD.equals(conversation.getStatus())
+                        || MessageClassifier.REQUIRES_ATTENTION.equals(classification)) {
+                    conversation.setStatus(classification);
+                }
+                conversation.setPriorityScore(Math.max(safePriority(conversation.getPriorityScore()),
+                        MessageClassifier.priorityDelta(classification)));
+            }
+        }
+        Conversation saved = conversationRepository.save(conversation);
+        if (sourceMetadata == null) publishMessage(saved.getSellerId(), null, saved.getId(), mid, role,
+                content, occurredAt, correlationId);
+        else publishMessage(saved.getSellerId(), null, saved.getId(), mid, role,
+                content, occurredAt, correlationId, null, AiReplyMetadata.LEGACY, sourceMetadata);
+        publish(saved);
+        if (latestCustomerTurn && aiTurns != null
+                && (MessageClassifier.AI_HANDLING.equals(saved.getStatus())
+                    || MessageClassifier.HOT_LEAD.equals(saved.getStatus()))) {
+            aiTurns.queue(saved.getSellerId(), saved.getId(), mid);
+        }
+    }
+
+    private void requireInstagramSupport() {
+        if (providerMessages == null || instagramMessagingGateway == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "INSTAGRAM_UNAVAILABLE");
+        }
+    }
+
+    /** Publication boundary for an AI reply already durably stored by the provider adapter. */
+    public void publishProviderAiUpdate(Conversation conversation, String mid, String content,
+            String deliveryStatus, Instant occurredAt, String requestId) {
+        publishProviderAiUpdate(conversation, mid, content, deliveryStatus, occurredAt, requestId, AiReplyMetadata.LEGACY);
+    }
+
+    public void publishProviderAiUpdate(Conversation conversation, String mid, String content,
+            String deliveryStatus, Instant occurredAt, String requestId, AiReplyMetadata metadata) {
+        if ("SENT".equals(deliveryStatus)) {
+            conversation.setLastMessage(content);
+            conversation.setLastMessageRole("AI");
+            conversation.setLastMessageId(mid);
+            conversation.setLastActivity(Instant.now());
+        }
+        Conversation saved = conversationRepository.save(conversation);
+        publishMessage(saved.getSellerId(), null, saved.getId(), mid, "AI",
+                content, occurredAt, requestId, deliveryStatus, metadata);
+        publish(saved);
+    }
+
+    public void publishProviderConversationUpdate(Conversation conversation) {
+        publish(conversationRepository.save(conversation));
+    }
+
     @Transactional
     public ConversationDTOs.ConversationSummary recordAiReply(UUID sellerId, String customerPhone, String agentReply) {
+        return recordAiReply(sellerId, customerPhone, agentReply, AiReplyMetadata.LEGACY);
+    }
+
+    @Transactional
+    public ConversationDTOs.ConversationSummary recordAiReply(UUID sellerId, String customerPhone, String agentReply,
+            AiReplyMetadata metadata) {
         String phone = normalizePhone(customerPhone);
         Conversation conversation = conversationRepository
                 .findBySellerIdAndCustomerPhone(sellerId, phone)
                 .orElseThrow(() -> new IllegalArgumentException("Conversation not found for AI reply."));
 
-        String messageId = appendHistory(conversation.getSellerId(), phone, "AI", agentReply, null, null, conversation.getId());
+        String messageId = appendHistory(conversation.getSellerId(), phone, "AI", agentReply, null, null, conversation.getId(), null, metadata);
         conversation.setLastMessage(agentReply);
         conversation.setLastMessageRole("AI");
         conversation.setLastMessageId(messageId);
@@ -198,6 +405,95 @@ public class ConversationService {
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
+    }
+
+    /** Serialize the send boundary with human takeover; only provider-accepted replies become AI history. */
+    @Transactional
+    public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
+            @Nullable String mediaUrl, @Nullable String mediaType, boolean escalationNotice) {
+        return dispatchWhatsAppAiReply(sellerId, customerPhone, reply, mediaUrl, mediaType, escalationNotice, null, null);
+    }
+
+    @Transactional
+    public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
+            @Nullable String mediaUrl, @Nullable String mediaType, boolean escalationNotice,
+            @Nullable UUID expectedConversationId, @Nullable Long expectedAiEpoch) {
+        return dispatchWhatsAppAiReply(sellerId, customerPhone, reply, mediaUrl, mediaType, escalationNotice,
+                expectedConversationId, expectedAiEpoch, AiReplyMetadata.LEGACY);
+    }
+
+    @Transactional
+    public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
+            @Nullable String mediaUrl, @Nullable String mediaType, boolean escalationNotice,
+            @Nullable UUID expectedConversationId, @Nullable Long expectedAiEpoch, AiReplyMetadata metadata) {
+        metadata = AiReplyMetadata.from(metadata.generationOutcome(), metadata.failureCategory());
+        if (metadata.degraded() && (escalationNotice || StringUtils.hasText(mediaUrl) || StringUtils.hasText(mediaType)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_DEGRADED_REPLY");
+        if ((expectedConversationId == null) != (expectedAiEpoch == null) || (expectedAiEpoch != null && expectedAiEpoch < 0))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_AI_EPOCH_BINDING");
+        String phone = normalizePhone(customerPhone);
+        UUID conversationId = conversationRepository.findOwnedWhatsAppIdByPhone(sellerId, phone).orElse(null);
+        if (conversationId == null) {
+            log.info("WHATSAPP_AI_REPLY_SKIPPED sellerId={} reason=CONVERSATION_NOT_FOUND", sellerId);
+            return false;
+        }
+        Conversation conversation = conversationRepository.lockBySellerIdAndId(sellerId, conversationId).orElse(null);
+        if (conversation == null || !"WHATSAPP".equals(conversation.getChannel())
+                || !phone.equals(conversation.getCustomerPhone())) {
+            return false;
+        }
+        if (expectedConversationId != null && (!expectedConversationId.equals(conversationId)
+                || expectedAiEpoch != whatsAppAiEpoch(sellerId, conversationId))) {
+            log.info("WHATSAPP_AI_REPLY_SKIPPED conversationId={} reason=STALE_AI_EPOCH", conversationId);
+            return false;
+        }
+        String status = conversation.getStatus();
+        boolean eligible = MessageClassifier.AI_HANDLING.equals(status) || MessageClassifier.HOT_LEAD.equals(status)
+                || (escalationNotice && MessageClassifier.REQUIRES_ATTENTION.equals(status));
+        if (!eligible) {
+            log.info("WHATSAPP_AI_REPLY_SKIPPED sellerId={} conversationId={} reason=HUMAN_CONTROL_OR_CLOSED",
+                    sellerId, conversationId);
+            return false;
+        }
+        requireWhatsAppAvailable(sellerId);
+        String customerReply = CustomerMessageSanitizer.forCustomer(reply);
+        if (metadata.degraded()) log.info("event=AI_FALLBACK_SEND_STARTED channel=WHATSAPP conversation_id={} failure_category={}",
+                conversationId, metadata.failureCategory());
+        boolean accepted;
+        try {
+            accepted = metadata.degraded()
+                    ? evolutionApiService.sendTextMessageOnce(sellerId, toRemoteJid(phone), customerReply)
+                    : StringUtils.hasText(mediaUrl)
+                    ? evolutionApiService.sendMediaMessage(sellerId, toRemoteJid(phone), mediaUrl.trim(), mediaType, customerReply)
+                    : evolutionApiService.sendTextMessage(sellerId, toRemoteJid(phone), customerReply);
+        } catch (RuntimeException failure) {
+            fallbackSendFailed(conversationId, metadata);
+            throw failure;
+        }
+        if (!accepted) {
+            fallbackSendFailed(conversationId, metadata);
+            log.info("WHATSAPP_AI_REPLY_SKIPPED sellerId={} conversationId={} reason=PROVIDER_NOT_ACCEPTED",
+                    sellerId, conversationId);
+            return false;
+        }
+        if (metadata.degraded()) log.info("event=AI_FALLBACK_SEND_SUCCEEDED channel=WHATSAPP conversation_id={} failure_category={} result=PROVIDER_ACCEPTED",
+                conversationId, metadata.failureCategory());
+        if (replyMetrics != null) replyMetrics.sent("WHATSAPP", metadata);
+        try {
+            if (metadata.legacy()) recordAiReply(sellerId, phone, customerReply);
+            else recordAiReply(sellerId, phone, customerReply, metadata);
+        } catch (Exception exception) {
+            // Sending again could duplicate a reply that the provider already accepted.
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED", exception);
+        }
+        return true;
+    }
+
+    private void fallbackSendFailed(UUID conversationId, AiReplyMetadata metadata) {
+        if (metadata.degraded()) log.info("event=AI_FALLBACK_SEND_FAILED channel=WHATSAPP conversation_id={} failure_category={}",
+                conversationId, metadata.failureCategory());
+        if (replyMetrics != null) replyMetrics.failed("WHATSAPP", metadata);
     }
 
     @Transactional
@@ -212,8 +508,7 @@ public class ConversationService {
 
         String phone = normalizePhone(customerPhone);
         Instant now = Instant.now();
-        Conversation conversation = conversationRepository
-                .findBySellerIdAndCustomerPhone(sellerId, phone)
+        Conversation conversation = findOwnedWhatsAppConversationForMutation(sellerId, phone)
                 .orElseGet(() -> {
                     ensureSellerExists(sellerId);
                     Conversation created = new Conversation();
@@ -222,6 +517,11 @@ public class ConversationService {
                     created.setPriorityScore(0);
                     return created;
                 });
+
+        if (MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())
+                || MessageClassifier.RESOLVED.equals(conversation.getStatus())) {
+            return ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
+        }
 
         if (!MessageClassifier.REQUIRES_ATTENTION.equals(conversation.getStatus())) {
             conversation.setPreviousStatus(conversation.getStatus());
@@ -251,8 +551,7 @@ public class ConversationService {
         String phone = normalizePhone(customerPhone);
         String trimmedReply = merchantReply.trim();
         Instant now = Instant.now();
-        Conversation conversation = conversationRepository
-                .findBySellerIdAndCustomerPhone(sellerId, phone)
+        Conversation conversation = findOwnedWhatsAppConversationForMutation(sellerId, phone)
                 .orElseGet(() -> {
                     ensureSellerExists(sellerId);
                     Conversation created = new Conversation();
@@ -276,14 +575,24 @@ public class ConversationService {
         conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
         conversation.setLastActivity(now);
         Conversation saved = persistConversation(conversation);
+        cancelPendingAi(saved);
         publish(saved);
         return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
     }
 
     @Transactional
     public ConversationDTOs.ConversationSummary release(UUID sellerId, UUID conversationId) {
-        Conversation conversation = findOwnedConversation(sellerId, conversationId);
+        Conversation conversation = findOwnedConversationForMutation(sellerId, conversationId);
         if (MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
+            if (conversation.isInstagram()) {
+                conversation.setStatus(MessageClassifier.HOT_LEAD.equals(conversation.getPreviousStatus())
+                        ? MessageClassifier.HOT_LEAD : MessageClassifier.AI_HANDLING);
+                conversation.setPreviousStatus(null);
+                conversation.setLastActivity(Instant.now());
+                Conversation saved = conversationRepository.save(conversation);
+                publish(saved);
+                return ConversationDTOs.ConversationSummary.fromEntity(saved, 0);
+            }
             String previousStatus = conversation.getPreviousStatus();
             if (previousStatus == null) {
                 previousStatus = redisTemplate.opsForValue().get(previousStatusKey(conversationId));
@@ -306,13 +615,15 @@ public class ConversationService {
     @Transactional
     @CacheEvict(value = "dashboard", key = "#sellerId")
     public ConversationDTOs.ConversationSummary resolve(UUID sellerId, UUID conversationId) {
-        Conversation conversation = findOwnedConversation(sellerId, conversationId);
+        Conversation conversation = findOwnedConversationForMutation(sellerId, conversationId);
         if (!MessageClassifier.RESOLVED.equals(conversation.getStatus())) {
             conversation.setPreviousStatus(null);
             conversation.setStatus(MessageClassifier.RESOLVED);
             conversation.setPriorityScore(0);
             conversation.setLastActivity(Instant.now());
         }
+
+        cancelPendingAi(conversation);
 
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
@@ -417,8 +728,7 @@ public class ConversationService {
         String phone = normalizePhone(customerPhone);
         String normalizedStatus = MessageClassifier.normalizeStatus(status);
         Instant now = Instant.now();
-        Conversation conversation = conversationRepository
-                .findBySellerIdAndCustomerPhone(sellerId, phone)
+        Conversation conversation = findOwnedWhatsAppConversationForMutation(sellerId, phone)
                 .orElseGet(() -> {
                     ensureSellerExists(sellerId);
                     Conversation created = new Conversation();
@@ -428,6 +738,17 @@ public class ConversationService {
                     created.setStatus(MessageClassifier.AI_HANDLING);
                     return created;
                 });
+
+        boolean freshCustomerMessage = "CUSTOMER".equalsIgnoreCase(lastMessageRole)
+                && StringUtils.hasText(lastMessage)
+                && ((!Boolean.FALSE.equals(recordHistory)) || (StringUtils.hasText(messageId)
+                        && !messageId.equals(conversation.getLastMessageId())
+                        && (createdAt == null || conversation.getLastActivity() == null
+                                || createdAt.isAfter(conversation.getLastActivity()))));
+        if (!freshCustomerMessage && (MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())
+                || MessageClassifier.RESOLVED.equals(conversation.getStatus()))) {
+            return ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
+        }
 
         if (StringUtils.hasText(customerName)) {
             conversation.setCustomerName(truncate(customerName.trim(), 100));
@@ -486,6 +807,9 @@ public class ConversationService {
 
         log.info("Auto-releasing {} stuck HUMAN_TAKEN conversations (cutoff={})", stuck.size(), cutoff);
         for (Conversation conversation : stuck) {
+            if (conversation.isInstagram()) {
+                continue;
+            }
             try {
                 String previousStatus = conversation.getPreviousStatus();
                 conversation.setStatus(previousStatus != null ? previousStatus : MessageClassifier.AI_HANDLING);
@@ -505,6 +829,43 @@ public class ConversationService {
     private Conversation findOwnedConversation(UUID sellerId, UUID conversationId) {
         return conversationRepository.findBySellerIdAndId(sellerId, conversationId)
                 .orElseThrow(() -> new IllegalArgumentException("Conversation not found."));
+    }
+
+    private Conversation findOwnedConversationForMutation(UUID sellerId, UUID conversationId) {
+        return conversationRepository.lockBySellerIdAndId(sellerId, conversationId)
+                .orElseThrow(() -> new IllegalArgumentException("Conversation not found."));
+    }
+
+    public static String whatsAppAiEpochKey(UUID sellerId, UUID conversationId) {
+        return "chat:epoch:" + sellerId + ":WHATSAPP:" + conversationId;
+    }
+
+    /** Captured while the owned conversation row lock is held by ingress/send; Redis failures fail closed. */
+    public long whatsAppAiEpoch(UUID sellerId, UUID conversationId) {
+        String value = redisTemplate.opsForValue().get(whatsAppAiEpochKey(sellerId, conversationId));
+        if (value == null) return 0;
+        try {
+            long epoch = Long.parseLong(value);
+            if (epoch >= 0) return epoch;
+        } catch (NumberFormatException ignored) { }
+        throw new IllegalStateException("WhatsApp AI epoch unavailable.");
+    }
+
+    private void cancelPendingAi(Conversation conversation) {
+        if (conversation.isInstagram()) {
+            if (aiTurns != null) aiTurns.cancelPending(conversation.getSellerId(), conversation.getId());
+            return;
+        }
+        String lane = conversation.getSellerId() + ":WHATSAPP:" + conversation.getId();
+        Long epoch = redisTemplate.execute(CANCEL_WHATSAPP_BATCH_SCRIPT, List.of(
+                whatsAppAiEpochKey(conversation.getSellerId(), conversation.getId()),
+                "buffer:" + lane, "timer:" + lane, "smarttijara:active_buffers"));
+        if (epoch == null) throw new IllegalStateException("WhatsApp AI cancellation unavailable.");
+    }
+
+    private java.util.Optional<Conversation> findOwnedWhatsAppConversationForMutation(UUID sellerId, String phone) {
+        return conversationRepository.findOwnedWhatsAppIdByPhone(sellerId, phone)
+                .flatMap(id -> conversationRepository.lockBySellerIdAndId(sellerId, id));
     }
 
     public void requireWhatsAppAvailable(UUID sellerId) {
@@ -549,6 +910,21 @@ public class ConversationService {
         return new HistoryPage(messages, nextCursor);
     }
 
+    private HistoryPage readProviderHistory(Conversation conversation, String before, int requestedLimit) {
+        requireInstagramSupport();
+        int limit = requestedLimit > 0 ? Math.min(requestedLimit, MAX_HISTORY_LIMIT) : DEFAULT_HISTORY_LIMIT;
+        long beforeId = parseCursor(before, Long.MAX_VALUE);
+        List<ConversationMessage> rows = providerMessages.history(conversation.getSellerId(),
+                conversation.getId(), beforeId, PageRequest.of(0, limit + 1));
+        boolean hasMore = rows.size() > limit;
+        List<ConversationMessage> page = rows.subList(0, Math.min(rows.size(), limit));
+        String nextCursor = hasMore ? Long.toString(page.get(page.size() - 1).getId()) : null;
+        List<ConversationDTOs.ChatMessage> messages = new ArrayList<>(page.stream()
+                .map(ConversationMessage::toChatMessage).toList());
+        Collections.reverse(messages);
+        return new HistoryPage(messages, nextCursor);
+    }
+
     private java.util.Optional<ConversationDTOs.ChatMessage> toChatMessage(String rawEntry) {
         if (!StringUtils.hasText(rawEntry)) {
             return java.util.Optional.empty();
@@ -567,7 +943,10 @@ public class ConversationService {
             }
             String role = normalizeRole(rawRole);
             Instant createdAt = parseInstant(node.path("createdAt").asText(null));
-            return java.util.Optional.of(new ConversationDTOs.ChatMessage(id, role, content, createdAt, null));
+            AiReplyMetadata metadata = AiReplyMetadata.from(node.path("generationOutcome").asText(null),
+                    node.path("failureCategory").asText(null));
+            return java.util.Optional.of(new ConversationDTOs.ChatMessage(id, role, content, createdAt, null,
+                    null, metadata.generationOutcome(), metadata.failureCategory()));
         } catch (Exception exception) {
             return java.util.Optional.of(new ConversationDTOs.ChatMessage(UUID.randomUUID().toString(), "AI", rawEntry, null, null));
         }
@@ -599,6 +978,12 @@ public class ConversationService {
             @Nullable UUID conversationId,
             String clientSideCorrelationId
     ) {
+        return appendHistory(sellerId, customerPhone, role, content, messageId, createdAt, conversationId,
+                clientSideCorrelationId, AiReplyMetadata.LEGACY);
+    }
+
+    String appendHistory(UUID sellerId, String customerPhone, String role, String content, String messageId,
+            Instant createdAt, @Nullable UUID conversationId, String clientSideCorrelationId, AiReplyMetadata metadata) {
         String phone = normalizePhone(customerPhone);
         String id = StringUtils.hasText(messageId) ? messageId.trim() : UUID.randomUUID().toString();
         String normalizedRole = normalizeRole(role);
@@ -607,13 +992,16 @@ public class ConversationService {
         String messageIdKey = historyMessageIdKey(sellerId, phone, id);
         boolean appended;
         try {
-            String payload = objectMapper.writeValueAsString(Map.of(
+            Map<String, Object> history = new HashMap<>(Map.of(
                     "id", id,
                     "messageId", id,
                     "role", normalizedRole,
                     "content", content,
                     "createdAt", created.toString()
             ));
+            if (!metadata.legacy()) history.put("generationOutcome", metadata.generationOutcome());
+            if (metadata.failureCategory() != null) history.put("failureCategory", metadata.failureCategory());
+            String payload = objectMapper.writeValueAsString(history);
             Long result = redisTemplate.execute(
                     APPEND_HISTORY_SCRIPT,
                     List.of(messageIdKey, historyKey),
@@ -636,7 +1024,8 @@ public class ConversationService {
 
         RealtimeDiagnostics.mark("history_persisted_at", sellerId, id);
 
-        publishMessage(sellerId, phone, conversationId, id, normalizedRole, content, created, clientSideCorrelationId);
+        publishMessage(sellerId, phone, conversationId, id, normalizedRole, content, created, clientSideCorrelationId,
+                null, metadata);
         return id;
     }
 
@@ -651,6 +1040,29 @@ public class ConversationService {
             String clientSideCorrelationId
     ) {
         runAfterCommit(() -> doPublishMessage(sellerId, phone, conversationId, id, role, content, createdAt, clientSideCorrelationId));
+    }
+
+    private void publishMessage(UUID sellerId, String phone, UUID conversationId, String id,
+            String role, String content, Instant createdAt, String correlationId, String deliveryStatus) {
+        publishMessage(sellerId, phone, conversationId, id, role, content, createdAt, correlationId, deliveryStatus,
+                AiReplyMetadata.LEGACY);
+    }
+
+    private void publishMessage(UUID sellerId, String phone, UUID conversationId, String id,
+            String role, String content, Instant createdAt, String correlationId, String deliveryStatus,
+            AiReplyMetadata metadata) {
+        publishMessage(sellerId, phone, conversationId, id, role, content, createdAt, correlationId, deliveryStatus, metadata, null);
+    }
+
+    private void publishMessage(UUID sellerId, String phone, UUID conversationId, String id,
+            String role, String content, Instant createdAt, String correlationId, String deliveryStatus,
+            AiReplyMetadata metadata, InstagramSourceMetadata sourceMetadata) {
+        if (conversationId == null && metadata.legacy()) {
+            publishMessage(sellerId, phone, null, id, role, content, createdAt, correlationId);
+            return;
+        }
+        runAfterCommit(() -> doPublishMessageForConversation(sellerId, phone, conversationId, id,
+                role, content, createdAt, correlationId, deliveryStatus, metadata, sourceMetadata));
     }
 
     private void doPublishMessage(
@@ -688,11 +1100,36 @@ public class ConversationService {
             Instant createdAt,
             String clientSideCorrelationId
     ) {
+        doPublishMessageForConversation(sellerId, phone, conversationId, id, role, content,
+                createdAt, clientSideCorrelationId, null);
+    }
+
+    private void doPublishMessageForConversation(UUID sellerId, String phone, UUID conversationId,
+            String id, String role, String content, Instant createdAt, String clientSideCorrelationId,
+            String deliveryStatus) {
+        doPublishMessageForConversation(sellerId, phone, conversationId, id, role, content, createdAt,
+                clientSideCorrelationId, deliveryStatus, AiReplyMetadata.LEGACY);
+    }
+
+    private void doPublishMessageForConversation(UUID sellerId, String phone, UUID conversationId,
+            String id, String role, String content, Instant createdAt, String clientSideCorrelationId,
+            String deliveryStatus, AiReplyMetadata metadata) {
+        doPublishMessageForConversation(sellerId, phone, conversationId, id, role, content, createdAt,
+                clientSideCorrelationId, deliveryStatus, metadata, null);
+    }
+
+    private void doPublishMessageForConversation(UUID sellerId, String phone, UUID conversationId,
+            String id, String role, String content, Instant createdAt, String clientSideCorrelationId,
+            String deliveryStatus, AiReplyMetadata metadata, InstagramSourceMetadata sourceMetadata) {
         try {
             RealtimeDiagnostics.mark("persisted_at", sellerId, id);
             Map<String, Object> messagePayload = Map.of(
                     "conversationId", conversationId,
-                    "message", new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt, clientSideCorrelationId)
+                    "message", new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt,
+                            clientSideCorrelationId, deliveryStatus, metadata.generationOutcome(), metadata.failureCategory(),
+                            sourceMetadata == null ? null : sourceMetadata.kind().name(),
+                            sourceMetadata == null ? null : sourceMetadata.subtype().name(),
+                            sourceMetadata == null ? null : sourceMetadata.attachmentCount())
             );
             String json = objectMapper.writeValueAsString(messagePayload);
             Map<String, String> event = new HashMap<>();
@@ -712,8 +1149,17 @@ public class ConversationService {
             Map<String, String> pubSubEvent = new HashMap<>(event);
             if (recordId != null) pubSubEvent.put("id", recordId.getValue());
             redisTemplate.convertAndSend(PUB_CHANNEL_PREFIX + sellerId, objectMapper.writeValueAsString(pubSubEvent));
+            if (deliveryStatus != null) {
+                log.info("INSTAGRAM_REALTIME_PUBLISHED request_id={} timestamp={} result=PUBLISHED",
+                        clientSideCorrelationId, Instant.now());
+            }
         } catch (Exception e) {
-            log.warn("Failed to publish message event for sellerId={} phone={}", sellerId, phone, e);
+            if (deliveryStatus != null) {
+                log.warn("INSTAGRAM_REALTIME_PUBLISHED request_id={} timestamp={} result=FAILED",
+                        clientSideCorrelationId, Instant.now());
+            } else {
+                log.warn("Failed to publish message event for sellerId={} phone={}", sellerId, phone, e);
+            }
         }
     }
 
@@ -1007,6 +1453,10 @@ public class ConversationService {
         Conversation conversation = conversationRepository.findBySellerIdAndId(sellerId, id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
 
+        if (conversation.isInstagram() && rawPhone != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "INSTAGRAM_PHONE_EDIT_UNSUPPORTED");
+        }
+
         if (name != null) {
             conversation.setCustomerName(StringUtils.hasText(name) ? truncate(name.trim(), 100) : null);
         }
@@ -1038,8 +1488,10 @@ public class ConversationService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
         conversationRepository.delete(conversation);
 
-        String key = historyKey(sellerId, normalizePhone(conversation.getCustomerPhone()));
-        redisTemplate.delete(key);
+        if (!conversation.isInstagram()) {
+            String key = historyKey(sellerId, normalizePhone(conversation.getCustomerPhone()));
+            redisTemplate.delete(key);
+        }
         runAfterCommit(() -> invalidateDashboardOverviewCache(sellerId));
     }
 

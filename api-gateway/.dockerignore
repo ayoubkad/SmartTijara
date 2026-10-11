@@ -2,3 +2,8 @@ target/
 .idea/
 *.iml
 .DS_Store
+.env
+.env.*
+.m2/
+.m2-repository/
+logs/

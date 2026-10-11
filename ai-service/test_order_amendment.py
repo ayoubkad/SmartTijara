@@ -20,10 +20,11 @@ async def test_submit_order_duplicate_same_quantity():
     
     mock_resp = MagicMock()
     mock_resp.status_code = 200
-    mock_resp.content = b'{"duplicate": true, "orderNumber": "CMD-000004", "existingQuantity": 2}'
+    mock_resp.content = b"synthetic-json"
     mock_resp.json.return_value = {
         "duplicate": True,
         "orderNumber": "CMD-000004",
+        "id": "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10", "sellerId": "dfc1efb4-28b9-42b0-804d-9971f96ec441", "conversationId": "44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df", "status": "CONFIRMED",
         "existingQuantity": 2
     }
 
@@ -32,7 +33,7 @@ async def test_submit_order_duplicate_same_quantity():
         
         reply = await submit_order_to_gateway(
             seller_id=seller_id,
-            conversation_id="conv-1",
+            conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
             user_id="212612345678",
             delivery_name="Ahmed",
             delivery_phone="0612345678",
@@ -86,10 +87,11 @@ async def test_creation_retry_never_claims_amendment():
     
     mock_resp = MagicMock()
     mock_resp.status_code = 200
-    mock_resp.content = b'{"duplicate": true, "orderNumber": "CMD-000004", "existingQuantity": 1, "amendmentNotificationSent": true}'
+    mock_resp.content = b"synthetic-json"
     mock_resp.json.return_value = {
         "duplicate": True,
         "orderNumber": "CMD-000004",
+        "id": "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10", "sellerId": "dfc1efb4-28b9-42b0-804d-9971f96ec441", "conversationId": "44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df", "status": "CONFIRMED",
         "existingQuantity": 1,
         "amendmentNotificationSent": True
     }
@@ -99,7 +101,7 @@ async def test_creation_retry_never_claims_amendment():
         
         reply = await submit_order_to_gateway(
             seller_id=seller_id,
-            conversation_id="conv-1",
+            conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
             user_id="212612345678",
             delivery_name="Fatima",
             delivery_phone="0658957078",
@@ -121,11 +123,11 @@ async def test_submit_order_multi_item_cart():
     seller_id = "dfc1efb4-28b9-42b0-804d-9971f96ec441"
     
     mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.content = b'{"duplicate": false, "orderNumber": "CMD-000008"}'
+    mock_resp.status_code = 201
+    mock_resp.content = b"synthetic-json"
     mock_resp.json.return_value = {
         "duplicate": False,
-        "orderNumber": "CMD-000008"
+        "orderNumber": "CMD-000008", "id": "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10", "sellerId": "dfc1efb4-28b9-42b0-804d-9971f96ec441", "conversationId": "44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df", "status": "CONFIRMED"
     }
 
     pc_items = [
@@ -141,7 +143,7 @@ async def test_submit_order_multi_item_cart():
         
         reply = await submit_order_to_gateway(
             seller_id=seller_id,
-            conversation_id="conv-pc",
+            conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
             user_id="212670112233",
             delivery_name="Radouane",
             delivery_phone="0670112233",
@@ -157,7 +159,7 @@ async def test_submit_order_multi_item_cart():
         called_args, called_kwargs = mock_post.call_args
         sent_payload = called_kwargs["json"]
         assert sent_payload["sellerId"] == seller_id
-        assert sent_payload["conversationId"] == "conv-pc"
+        assert sent_payload["conversationId"] == "44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df"
         assert sent_payload["deliveryName"] == "Radouane"
         assert sent_payload["deliveryPhone"] == "0670112233"
         assert "customerId" not in sent_payload
@@ -199,9 +201,9 @@ async def test_submit_order_409_insufficient_stock():
         )
         
         # Must give honest out of stock message, specifying the product and 0 available
-        assert "MSI RTX 3060" in reply
-        assert "المتوفر حالياً: 0 فقط" in reply
-        assert "تعديل الكمية أو حذفه من السلة" in reply
+        assert reply.outcome == "BUSINESS_REJECTION"
+        assert reply.rejection_code == "INSUFFICIENT_STOCK"
+        assert "الكمية المطلوبة ما متوفراش" in reply
         # MUST NEVER use the in-progress re-check path on stockouts
         assert "طلبك قيد المعالجة" not in reply
         mock_get.assert_not_called()
@@ -221,6 +223,7 @@ async def test_submit_order_409_recheck_success():
     mock_get_resp.json.return_value = [
         {
             "orderNumber": "CMD-000004",
+        "id": "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10", "sellerId": "dfc1efb4-28b9-42b0-804d-9971f96ec441", "conversationId": "44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df", "status": "CONFIRMED",
             "items": [{"productId": "prod-1", "productName": "MacBook Air M4", "quantity": 1}],
             "totalAmount": 12500.0,
             "status": "CONFIRMED"
@@ -236,7 +239,7 @@ async def test_submit_order_409_recheck_success():
         
         reply = await submit_order_to_gateway(
             seller_id=seller_id,
-            conversation_id="conv-1",
+            conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
             user_id="212612345678",
             delivery_name="Youssef",
             delivery_phone="0612345678",
@@ -250,7 +253,8 @@ async def test_submit_order_409_recheck_success():
         )
         
         mock_get.assert_not_awaited()
-        assert "طلبك قيد المعالجة" in reply
+        assert reply.outcome == "TRANSIENT_FAILURE"
+        assert "طلبك قيد المعالجة" not in reply
 
 
 @pytest.mark.asyncio
@@ -275,7 +279,7 @@ async def test_submit_order_409_fallback_not_found():
         
         reply = await submit_order_to_gateway(
             seller_id=seller_id,
-            conversation_id="conv-1",
+            conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
             user_id="212612345678",
             delivery_name="Youssef",
             delivery_phone="0612345678",
@@ -289,7 +293,8 @@ async def test_submit_order_409_fallback_not_found():
         )
         
         mock_get.assert_not_awaited()
-        assert "طلبك قيد المعالجة حالياً" in reply
+        assert reply.outcome == "TRANSIENT_FAILURE"
+        assert "طلبك قيد المعالجة" not in reply
 
 
 @pytest.mark.asyncio
@@ -322,7 +327,7 @@ async def test_submit_order_409_signature_mismatch_returns_in_progress():
         
         reply = await submit_order_to_gateway(
             seller_id=seller_id,
-            conversation_id="conv-1",
+            conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
             user_id="212612345678",
             delivery_name="Youssef",
             delivery_phone="0612345678",
@@ -336,7 +341,8 @@ async def test_submit_order_409_signature_mismatch_returns_in_progress():
         
         # Mismatch must return in-progress, NOT confirm CMD-000001
         assert "CMD-000001" not in reply
-        assert "طلبك قيد المعالجة حالياً" in reply
+        assert reply.outcome == "TRANSIENT_FAILURE"
+        assert "طلبك قيد المعالجة" not in reply
 
 
 def test_items_signature_match_logic():
@@ -418,13 +424,13 @@ def test_canonical_idempotency_key_aggregation_and_ordering():
 @pytest.mark.asyncio
 async def test_idempotency_key_msg_id_scoping():
     seller_id = "dfc1efb4-28b9-42b0-804d-9971f96ec441"
-    conv_id = "conv-1"
+    conv_id = "44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df"
     cart = [{"product_id": "prod-1", "product_name": "Item 1", "quantity": 2}]
 
     mock_resp = MagicMock()
     mock_resp.status_code = 201
-    mock_resp.content = b'{"duplicate": false, "orderNumber": "CMD-000100"}'
-    mock_resp.json.return_value = {"duplicate": False, "orderNumber": "CMD-000100"}
+    mock_resp.content = b"synthetic-json"
+    mock_resp.json.return_value = {"duplicate": False, "orderNumber": "CMD-000100", "id": "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10", "sellerId": seller_id, "conversationId": conv_id, "status": "CONFIRMED"}
 
     async def submit(message_id):
         await submit_order_to_gateway(

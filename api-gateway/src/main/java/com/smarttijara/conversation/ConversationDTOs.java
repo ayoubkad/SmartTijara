@@ -1,6 +1,7 @@
 package com.smarttijara.conversation;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.smarttijara.instagram.InstagramSourceMetadata;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -23,20 +24,40 @@ public final class ConversationDTOs {
             String status,
             int priorityScore,
             int unreadCount,
-            Instant lastActivity
+            Instant lastActivity,
+            String channel,
+            String providerExternalId,
+            UUID integrationId,
+            Instant lastCustomerMessageAt
     ) {
+        /** Compatibility constructor for existing WhatsApp callers. */
+        public ConversationSummary(UUID id, String customerPhone, String customerName, String lastMessage,
+                String lastMessageRole, String lastMessageId, String status, int priorityScore,
+                int unreadCount, Instant lastActivity) {
+            this(id, customerPhone, customerName, lastMessage, lastMessageRole, lastMessageId,
+                    status, priorityScore, unreadCount, lastActivity, "WHATSAPP", null, null, null);
+        }
+
         public static ConversationSummary fromEntity(Conversation conversation, int unreadCount) {
+            String displayedLastMessage = conversation.isInstagram()
+                    && InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER.equals(conversation.getLastMessage())
+                    ? InstagramSourceMetadata.fromStored(null, null, null, conversation.getLastMessage()).displayLabel()
+                    : conversation.getLastMessage();
             return new ConversationSummary(
                     conversation.getId(),
                     conversation.getCustomerPhone(),
                     conversation.getCustomerName(),
-                    conversation.getLastMessage(),
+                    displayedLastMessage,
                     conversation.getLastMessageRole(),
                     conversation.getLastMessageId(),
                     conversation.getStatus(),
                     conversation.getPriorityScore() != null ? conversation.getPriorityScore() : 0,
                     unreadCount,
-                    conversation.getLastActivity()
+                    conversation.getLastActivity(),
+                    conversation.getChannel(),
+                    conversation.getProviderExternalId(),
+                    conversation.getIntegrationId(),
+                    conversation.getLastCustomerMessageAt()
             );
         }
     }
@@ -47,8 +68,27 @@ public final class ConversationDTOs {
             String role,
             String content,
             Instant createdAt,
-            String clientSideCorrelationId
+            String clientSideCorrelationId,
+            String deliveryStatus,
+            String generationOutcome,
+            String failureCategory,
+            String sourceKind,
+            String sourceSubtype,
+            Integer attachmentCount
     ) {
+        public ChatMessage(String id, String role, String content, Instant createdAt,
+                String clientSideCorrelationId, String deliveryStatus, String generationOutcome, String failureCategory) {
+            this(id, role, content, createdAt, clientSideCorrelationId, deliveryStatus, generationOutcome, failureCategory,
+                    null, null, null);
+        }
+        public ChatMessage(String id, String role, String content, Instant createdAt,
+                String clientSideCorrelationId, String deliveryStatus) {
+            this(id, role, content, createdAt, clientSideCorrelationId, deliveryStatus, null, null);
+        }
+        public ChatMessage(String id, String role, String content, Instant createdAt,
+                String clientSideCorrelationId) {
+            this(id, role, content, createdAt, clientSideCorrelationId, null);
+        }
     }
 
     public record ConversationDetail(

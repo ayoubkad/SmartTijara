@@ -70,7 +70,8 @@ public class SecurityConfig {
                                 "/error",
                                 "/api/chat/webhook/**",
                                 "/api/internal/**",
-                                "/api/webhook/notify-seller"
+                                "/api/webhook/notify-seller",
+                                "/api/integrations/instagram/webhook"
                         ))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)

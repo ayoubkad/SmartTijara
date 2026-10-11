@@ -21,12 +21,19 @@ const sharedStreams = new Map<string, SharedStreamEntry>();
 let nextSubId = 0;
 
 function dispatchEvent(entry: SharedStreamEntry, name: string, event: MessageEvent) {
-  if (event?.lastEventId) entry.lastEventId = event.lastEventId;
+  if (event?.lastEventId) {
+    const incoming = event.lastEventId.match(/^(\d+)-(\d+)$/);
+    const previous = entry.lastEventId?.match(/^(\d+)-(\d+)$/);
+    // A replay may interleave with live delivery. Preserve the furthest cursor
+    // when recreating EventSource, while still allowing message reconciliation.
+    if (!previous || !incoming || BigInt(incoming[1]) > BigInt(previous[1])
+      || (BigInt(incoming[1]) === BigInt(previous[1]) && BigInt(incoming[2]) >= BigInt(previous[2]))) entry.lastEventId = event.lastEventId;
+  }
   for (const sub of Array.from(entry.subscribers.values())) {
     try {
       sub.events[name]?.(event);
-    } catch (err) {
-      console.error(`[SSE] Error in subscriber handler for event '${name}':`, err);
+    } catch {
+      console.warn('[SSE] Subscriber event ignored: handler failed.');
     }
   }
 }

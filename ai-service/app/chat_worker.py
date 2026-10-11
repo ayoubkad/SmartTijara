@@ -10,6 +10,7 @@ import httpx
 import datetime
 import uuid
 import socket
+import hashlib
 from typing import Dict, List, Optional, Tuple, cast
 
 import redis.asyncio as aioredis
@@ -32,9 +33,10 @@ BATCH_SIZE = int(os.getenv("CHAT_BATCH_SIZE", "10"))
 MAX_RETRIES = 3
 DEDUP_TTL_SECONDS = 3600
 
-# 🟢 تمديد الـ Window لـ تجميع أضمن للـ رسائل المتلاحقة
+# One shared quiet window for both transports, measured from the last unique source.
 MESSAGE_DEBOUNCE_SECONDS = int(os.getenv("MESSAGE_DEBOUNCE_SECONDS", "7"))
 MESSAGE_BUFFER_MAX_SIZE = int(os.getenv("MESSAGE_BUFFER_MAX_SIZE", "5"))
+AI_BATCH_MAX_SOURCE_MESSAGES = 50
 CHAT_LOCK_TIMEOUT_SECONDS = int(os.getenv("CHAT_LOCK_TIMEOUT_SECONDS", "90"))
 AI_INFERENCE_TIMEOUT_SECONDS = float(os.getenv("AI_INFERENCE_TIMEOUT_SECONDS", "75"))
 AI_INFERENCE_DEADLINE_SECONDS = float(os.getenv("AI_INFERENCE_DEADLINE_SECONDS", "70"))
@@ -48,7 +50,7 @@ GUARDIAN_SCAN_COUNT = int(os.getenv("GUARDIAN_SCAN_COUNT", "200"))
 GUARDIAN_MAX_KEYS_PER_TICK = int(os.getenv("GUARDIAN_MAX_KEYS_PER_TICK", "500"))
 HTTP_MAX_CONNECTIONS = int(os.getenv("AI_WORKER_HTTP_MAX_CONNECTIONS", "200"))
 HTTP_MAX_KEEPALIVE_CONNECTIONS = int(os.getenv("AI_WORKER_HTTP_MAX_KEEPALIVE_CONNECTIONS", "50"))
-BUFFER_TTL = MESSAGE_DEBOUNCE_SECONDS * 10
+BUFFER_TTL = max(70, MESSAGE_DEBOUNCE_SECONDS * 10)
 TIMER_TTL = MESSAGE_DEBOUNCE_SECONDS * 2
 GUARDIAN_INTERVAL = MESSAGE_DEBOUNCE_SECONDS * 2
 GUARDIAN_SET = "smarttijara:active_buffers"
@@ -84,11 +86,17 @@ LUA_BUFFER_ADD = """
 -- KEYS[2] = dedup_key        "chat:processed:{message_id}"
 -- KEYS[3] = guardian_set     "smarttijara:active_buffers"
 -- KEYS[4] = timer_key (sliding debounce generation)
+-- KEYS[5] = optional WhatsApp conversation epoch key
 -- ARGV[4] = timer generation; ARGV[5] = timer TTL
 -- ARGV[1] = message_json     serialized BufferedMessage
 -- ARGV[2] = buffer_ttl       string(int): BUFFER_TTL
 -- ARGV[3] = dedup_ttl        "3600"
 -- Returns: -1 if duplicate, otherwise LLEN after push
+
+if KEYS[5] ~= '' and ARGV[6] ~= '' then
+    local epoch = redis.call('GET', KEYS[5]) or '0'
+    if epoch ~= ARGV[6] then return -2 end
+end
 
 local existing = redis.call('GET', KEYS[2])
 if existing then return -1 end
@@ -394,17 +402,59 @@ class ChatWorker:
                 await self._process_single_message(msg_id, data)
                 success_count += 1
             except Exception as e:
-                log.error(f"Error processing chat message {msg_id}: {e}")
-                await self._handle_failure(msg_id, data, str(e))
+                if data.get("channel") == "INSTAGRAM":
+                    self._trace_instagram(data.get("requestId"), "AI_DISPATCH", "FAILED")
+                    await self._handle_failure(msg_id, data, "AI_DISPATCH_FAILED")
+                else:
+                    log.error(f"Error processing chat message {msg_id}: {e}")
+                    await self._handle_failure(msg_id, data, str(e))
 
         if success_count > 0:
             self.consecutive_failures = 0
 
     async def _process_single_message(self, msg_id: str, data: Dict[str, str]):
+        channel = self._stream_value(data, "channel", "channel") or "WHATSAPP"
         seller_id = self._stream_value(data, "seller_id", "sellerId")
         sender_phone = self._stream_value(data, "sender_phone", "senderPhone")
         message_type = self._stream_value(data, "message_type", "messageType") or "text"
         message_text = self._stream_value(data, "message_text", "messageText") or ""
+        conversation_id = integration_id = participant_id = request_id = None
+        source_kind = None
+        if channel == "INSTAGRAM":
+            try:
+                seller_id = str(uuid.UUID(seller_id))
+                conversation_id = uuid.UUID(self._stream_value(data, "conversation_id", "conversationId"))
+                integration_id = uuid.UUID(self._stream_value(data, "integration_id", "integrationId"))
+                request_id = uuid.UUID(self._stream_value(data, "request_id", "requestId"))
+                participant_id = self._stream_value(data, "external_participant_id", "externalParticipantId")
+                if not participant_id or not participant_id.isascii() or not participant_id.isdigit() or len(participant_id) > 80:
+                    raise ValueError("Invalid participant identifier")
+                # Reuse the existing debounce/guardian/lock machinery with a
+                # channel + conversation lane, never a fabricated phone number.
+                sender_phone = f"INSTAGRAM:{conversation_id}"
+                message_text = data.get("text", message_text)
+                from app.instagram_source_policy import KINDS
+                supplied_kind = self._stream_value(data, "source_kind", "sourceKind")
+                if supplied_kind:
+                    source_kind = supplied_kind if supplied_kind in KINDS else "UNKNOWN_EVENT"
+                if message_type != "text":
+                    message_type = "unsupported"
+            except (ValueError, TypeError, AttributeError):
+                log.warning("event=instagram_ai_dispatch result=INVALID_ENVELOPE")
+                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                return
+        elif channel != "WHATSAPP":
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            return
+        else:
+            raw_conversation = self._stream_value(data, "conversation_id", "conversationId")
+            if raw_conversation:
+                try:
+                    conversation_id = uuid.UUID(raw_conversation)
+                except (ValueError, TypeError, AttributeError):
+                    log.warning("event=chat_dispatch result=INVALID_CONVERSATION")
+                    await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+                    return
 
         if not seller_id or not sender_phone:
             log.warning(f"Invalid chat message msg_id={msg_id}, missing fields.")
@@ -416,14 +466,25 @@ class ChatWorker:
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
-        if message_type not in {"text", "audio", "image"}:
+        allowed_types = {"text", "audio", "image", "unsupported"} if channel == "INSTAGRAM" else {"text", "audio", "image"}
+        if message_type not in allowed_types:
             log.warning(f"Unsupported message_type={message_type} msg_id={msg_id}")
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
         try:
-            timestamp_ms = int(msg_id.split("-")[0])
-            timestamp = timestamp_ms / 1000.0
+            if channel == "INSTAGRAM":
+                source_timestamp = data.get("timestamp", msg_id.split("-")[0])
+                if isinstance(source_timestamp, str) and "T" in source_timestamp:
+                    occurred_at = datetime.datetime.fromisoformat(source_timestamp.replace("Z", "+00:00"))
+                    if occurred_at.tzinfo is None:
+                        occurred_at = occurred_at.replace(tzinfo=datetime.timezone.utc)
+                    timestamp = occurred_at.timestamp()
+                else:
+                    numeric_timestamp = float(source_timestamp)
+                    timestamp = numeric_timestamp / 1000.0 if numeric_timestamp > 100000000000 else numeric_timestamp
+            else:
+                timestamp = int(msg_id.split("-")[0]) / 1000.0
         except Exception:
             timestamp = time.time()
 
@@ -443,46 +504,60 @@ class ChatWorker:
             mimetype=self._stream_value(data, "mimetype", "mimetype"),
             media_key=self._stream_value(data, "media_key", "mediaKey"),
             message_json=self._stream_value(data, "message_json", "messageJson"),
-            customer_name=self._stream_value(data, "customer_name", "customerName")
+            customer_name=self._stream_value(data, "customer_name", "customerName"),
+            channel=channel,
+            conversation_id=conversation_id,
+            integration_id=integration_id,
+            external_participant_id=participant_id,
+            request_id=request_id,
+            ai_epoch=self._parse_ai_epoch(data) if channel == "WHATSAPP" else None,
+            source_kind=source_kind,
         )
 
-        dedup_key = f"chat:processed:{message_id}"
-        buffer_key = f"buffer:{seller_id}:{sender_phone}"
-        timer_key = f"timer:{seller_id}:{sender_phone}"
+        if channel == "INSTAGRAM" and not await self._admit_instagram_source(buffered_msg):
+            await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
+            return
+
+        lane = self._conversation_lane(channel, conversation_id, sender_phone)
+        digest = hashlib.sha256(message_id.encode("utf-8")).hexdigest()
+        dedup_key = f"chat:processed:WHATSAPP:{seller_id}:{digest}"
+        if channel == "INSTAGRAM":
+            dedup_key = f"chat:processed:INSTAGRAM:{seller_id}:{conversation_id}:{digest}"
+        buffer_key = f"buffer:{seller_id}:{lane}"
+        timer_key = f"timer:{seller_id}:{lane}"
 
         timer_generation = str(uuid.uuid4())
+        epoch_key = f"chat:epoch:{seller_id}:WHATSAPP:{conversation_id}" if channel == "WHATSAPP" and conversation_id else ""
         try:
             llen = await self.redis.eval(
                 LUA_BUFFER_ADD,
-                4,
+                5,
                 buffer_key,
                 dedup_key,
                 GUARDIAN_SET,
                 timer_key,
+                epoch_key,
                 buffered_msg.model_dump_json(),
                 str(BUFFER_TTL),
                 str(DEDUP_TTL_SECONDS),
                 timer_generation,
                 str(TIMER_TTL),
+                str(buffered_msg.ai_epoch) if buffered_msg.ai_epoch is not None else "",
             )
         except Exception as e:
-            log.error(f"Redis error during LUA_BUFFER_ADD for msg_id={msg_id}: {e}. Falling back to single processing.")
-            try:
-                await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
-            except Exception as ack_error:
-                log.error(f"Failed to XACK after Redis fallback msg_id={msg_id}: {ack_error}")
+            if channel == "INSTAGRAM":
+                self._trace_instagram(request_id, "AI_DISPATCH", "BUFFER_UNAVAILABLE")
+            else:
+                self._trace_debounce(seller_id, lane, "BUFFER_UNAVAILABLE")
+            # Redis admission owns deduplication and the quiet window. Bypassing
+            # it would send immediately and could duplicate another worker.
+            raise RuntimeError("BUFFER_UNAVAILABLE") from None
 
-            await self._run_locked_pipeline(
-                seller_id=seller_id,
-                user_id=sender_phone,
-                expected_ts="",
-                force_msgs=[buffered_msg.model_dump_json()]
-            )
-            return
-
-        if llen == -1:
-            log.info(
-                f"Duplicate WhatsApp message detected: message_id={message_id or msg_id}. Performing instant ACK and skipping.")
+        if llen in (-1, -2):
+            if channel == "INSTAGRAM":
+                self._trace_instagram(request_id, "AI_DISPATCH", "DUPLICATE")
+            else:
+                self._trace_debounce(seller_id, lane, "DUPLICATE" if llen == -1 else "STALE_AI_EPOCH")
             await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
             return
 
@@ -492,12 +567,61 @@ class ChatWorker:
             log.error(f"Failed to XACK buffered chat message msg_id={msg_id}: {e}. Dedup key remains for safe retry.")
             return
 
-        if llen >= MESSAGE_BUFFER_MAX_SIZE:
-            log.info(f"Buffer size {llen} >= max size {MESSAGE_BUFFER_MAX_SIZE}. Force flushing.")
-            await self._run_locked_pipeline(seller_id, sender_phone, "")
-            return
+        self._trace_debounce(seller_id, lane, "DEBOUNCE_STARTED" if llen == 1 else "DEBOUNCE_EXTENDED", llen)
+        self._spawn_debounce_task(seller_id, lane, timer_generation)
 
-        self._spawn_debounce_task(seller_id, sender_phone, timer_generation)
+    @staticmethod
+    def _conversation_lane(channel: str, conversation_id, sender_phone: str) -> str:
+        if conversation_id is not None:
+            return f"{channel}:{conversation_id}"
+        # Old WhatsApp stream envelopes remain readable without placing a phone
+        # in routing keys. New gateway events always provide their conversation.
+        digest = hashlib.sha256(sender_phone.encode("utf-8")).hexdigest()
+        return f"{channel}:LEGACY:{digest}"
+
+    @staticmethod
+    def _parse_ai_epoch(data) -> Optional[int]:
+        value = data.get("ai_epoch", data.get("aiEpoch"))
+        if value is None:
+            return None
+        if isinstance(value, bool) or not str(value).isascii() or not str(value).isdigit():
+            raise ValueError("INVALID_AI_EPOCH")
+        return int(value)
+
+    @staticmethod
+    def _trace_debounce(seller_id: str, lane: str, stage: str, count: int = 0):
+        lane_hash = hashlib.sha256(f"{seller_id}|{lane}".encode("utf-8")).hexdigest()[:20]
+        log.info("event=chat_debounce lane_hash=%s stage=%s timestamp_ms=%d source_count=%d",
+                 lane_hash, stage, int(time.time() * 1000), count)
+
+    async def _admit_instagram_source(self, message) -> bool:
+        response = await self._post(f"{self._gateway_base_url()}/api/internal/conversations/ai-turn/admit",
+                                    json={"sellerId": message.seller_id,
+                                          "conversationId": str(message.conversation_id),
+                                          "integrationId": str(message.integration_id),
+                                          "sourceMessageId": message.message_id,
+                                          "requestId": str(message.request_id)},
+                                    timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        admitted = response.json().get("eligible") is True
+        self._trace_instagram(message.request_id, "SOURCE_ADMISSION", "ELIGIBLE" if admitted else "SKIPPED")
+        return admitted
+
+    async def _whatsapp_epoch_current(self, messages) -> bool:
+        captured = {message.ai_epoch for message in messages}
+        if captured == {None}:
+            return True  # compatibility for old envelopes only
+        first = messages[0]
+        if len(captured) != 1 or None in captured or first.conversation_id is None:
+            return False
+        epoch = await self.redis.get(f"chat:epoch:{first.seller_id}:WHATSAPP:{first.conversation_id}")
+        if isinstance(epoch, bytes):
+            epoch = epoch.decode("ascii")
+        return str(epoch or "0") == str(first.ai_epoch)
+
+    @staticmethod
+    def _whatsapp_epoch_payload(message) -> dict:
+        return {"conversationId": str(message.conversation_id), "aiEpoch": message.ai_epoch} if message.ai_epoch is not None else {}
 
     async def _debounce_task(self, seller_id: str, user_id: str, ts: str):
         try:
@@ -622,7 +746,7 @@ class ChatWorker:
                         )
 
                     if flushed_msgs:
-                        log.info(f"Processing batch of {len(flushed_msgs)} messages for {lock_key}")
+                        self._trace_debounce(seller_id, user_id, "BATCH_FINALIZED", len(flushed_msgs))
                         await self._execute_batch(cast(List[str], flushed_msgs), deadline=deadline)
                     else:
                         log.info(f"Nothing to process for {lock_key} (already flushed or ts mismatch)")
@@ -656,7 +780,7 @@ class ChatWorker:
             GeminiMaxQuotaExhaustedError,
             GeminiDailyQuotaExceededError,
             GeminiServerUnavailableError,
-            DAILY_QUOTA_EXHAUSTED_REPLY,
+            ProviderGenerationError,
             InferenceEngineError,
             chat_with_agent,
             chat_with_agent_batch,
@@ -669,14 +793,29 @@ class ChatWorker:
                 if isinstance(raw_msg, bytes):
                     raw_msg = raw_msg.decode("utf-8")
                 messages.append(BufferedMessage.model_validate_json(raw_msg))
-            except Exception as e:
-                log.error(f"Error deserializing buffered message: {e}")
+            except Exception:
+                log.error("event=chat_buffer_deserialization result=INVALID_ENVELOPE")
 
         if not messages:
             return
 
         from app.conversation_intent import message_order_key
         messages.sort(key=message_order_key)
+
+        bindings = {(message.seller_id, self._conversation_lane(message.channel, message.conversation_id,
+                                                               message.sender_phone)) for message in messages}
+        if len(bindings) != 1:
+            log.error("event=chat_batch result=MIXED_CONVERSATION_BINDING")
+            return
+
+        if any(message.channel == "INSTAGRAM" for message in messages):
+            # Finalize only after the common quiet window. Very large bursts use
+            # bounded groups; every source keeps its own durable gateway row.
+            for offset in range(0, len(messages), AI_BATCH_MAX_SOURCE_MESSAGES):
+                turn_deadline = time.time() + min(AI_INFERENCE_DEADLINE_SECONDS,
+                                                  max(1.0, CHAT_LOCK_TIMEOUT_SECONDS - 5.0))
+                await self._execute_instagram_batch(messages[offset:offset + AI_BATCH_MAX_SOURCE_MESSAGES], turn_deadline)
+            return
 
         seller_id = messages[0].seller_id
         sender_phone = messages[0].sender_phone
@@ -724,7 +863,8 @@ class ChatWorker:
             if msg.type in {"audio", "image"}:
                 if not msg.message_json:
                     log.warning(f"{msg.type.title()} message missing media keys in batch")
-                    await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id)
+                    await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id,
+                                                     **({"source_message": msg} if msg.ai_epoch is not None else {}))
                     skipped_indices.add(i)
                     continue
                 try:
@@ -757,7 +897,8 @@ class ChatWorker:
                     else:
                         log.error(
                             f"Failed to download {msg.type} for batch processing (HTTP {status_code}): {http_err}")
-                        await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id)
+                        await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id,
+                                                     **({"source_message": msg} if msg.ai_epoch is not None else {}))
                         skipped_indices.add(i)
 
                 except Exception as e:
@@ -770,7 +911,8 @@ class ChatWorker:
                         messages[i] = msg.model_copy(update={"audio_base64": None, "image_base64": None})
                     else:
                         log.error(f"Failed to download {msg.type} for batch processing: {e}")
-                        await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id)
+                        await self._send_fallback_reply(seller_id, sender_phone, msg.type, msg.message_id,
+                                                     **({"source_message": msg} if msg.ai_epoch is not None else {}))
                         skipped_indices.add(i)
 
         non_skipped_msgs = [messages[i] for i in range(len(messages)) if i not in skipped_indices]
@@ -826,7 +968,7 @@ class ChatWorker:
                 log.info(f"Seller was deleted; skipping AI batch seller={seller_id} user={sender_phone}")
                 return
 
-            if conversation.get("status") in ("HUMAN_TAKEN", "REQUIRES_ATTENTION"):
+            if conversation.get("status") in ("HUMAN_TAKEN", "REQUIRES_ATTENTION", "RESOLVED"):
                 log.info(
                     f"Conversation status is {conversation.get('status')}; aborting batch AI call for seller={seller_id}, user={sender_phone}")
                 return
@@ -840,6 +982,12 @@ class ChatWorker:
 
             custom_prompt = await self._fetch_custom_prompt(seller_id)
             conv_id = str(conversation.get("id")) if (conversation and conversation.get("id")) else None
+            from app.customer_context import build_customer_context
+            customer_context = build_customer_context(seller_id, conv_id, "WHATSAPP", conversation)
+
+            if not await self._whatsapp_epoch_current(non_skipped_msgs):
+                self._trace_debounce(seller_id, self._conversation_lane("WHATSAPP", last_msg.conversation_id, sender_phone), "STALE_AI_EPOCH")
+                return
 
             if len(non_skipped_msgs) == 1:
                 msg = non_skipped_msgs[0]
@@ -855,6 +1003,8 @@ class ChatWorker:
                     persist_history=True,
                     conversation_id=conv_id,
                     message_id=last_effective_msg_id,
+                    customer_context=customer_context,
+                    ai_epoch=msg.ai_epoch,
                 )
                 ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline),
                                                  timeout=AI_INFERENCE_TIMEOUT_SECONDS)
@@ -867,6 +1017,7 @@ class ChatWorker:
                         custom_prompt=custom_prompt,
                         deadline=deadline,
                         conversation_id=conv_id,
+                        customer_context=customer_context,
                     ),
                     timeout=AI_INFERENCE_TIMEOUT_SECONDS
                 )
@@ -905,7 +1056,9 @@ class ChatWorker:
 
 
             TAKEOVER_PHRASE = "سمح ليا، غادي نحولك لواحد من فريقنا باش يخدمك بشكل أفضل. لحظة من فضلك."
+            escalation_notice = ai_data.get("escalation_notice") is True
             if TAKEOVER_PHRASE in agent_reply:
+                escalation_notice = True
                 log.info(
                     f"🚨 AI Agent triggered textual human handoff for user={sender_phone}. Overriding status to REQUIRES_ATTENTION.")
                 try:
@@ -934,66 +1087,54 @@ class ChatWorker:
                 "mediaUrl": media_url,
                 "mediaType": media_type,
                 "sourceMessageId": last_effective_msg_id,
+                "escalationNotice": escalation_notice,
+                "generationOutcome": ai_data.get("generation_outcome", "SUCCESS"),
+                "failureCategory": ai_data.get("failure_category") if ai_data.get("generation_outcome") == "DEGRADED" else None,
+                **self._whatsapp_epoch_payload(last_msg),
             }
-            log.info(f"Sending batch reply to Spring Boot for user={sender_phone}")
+            degraded = ai_data.get("generation_outcome") == "DEGRADED"
+            if degraded:
+                self._trace_fallback_dispatch(ai_data.get("request_id"), "WHATSAPP", "STARTED", ai_data.get("failure_category"))
+            else:
+                log.info("Sending batch reply to Spring Boot")
             try:
                 sb_resp = await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
                 sb_resp.raise_for_status()
+                if degraded:
+                    self._trace_fallback_dispatch(ai_data.get("request_id"), "WHATSAPP",
+                        self._fallback_dispatch_result(sb_resp), ai_data.get("failure_category"))
             except httpx.HTTPStatusError as http_err:
+                if degraded:
+                    self._trace_fallback_dispatch(ai_data.get("request_id"), "WHATSAPP", "FAILED", ai_data.get("failure_category"))
+                    await self._sync_terminal_failure(seller_id, sender_phone)
+                    return
                 log.error(
                     f"🚨 [Delivery Desync Panic] Failed to dispatch AI message to WhatsApp. Status: {http_err.response.status_code}. Correlation ID: {uuid.uuid4().hex[:8]}")
-                await self._send_managed_error_reply(seller_id, sender_phone)
+                await self._send_managed_error_reply(seller_id, sender_phone, last_effective_msg_id, last_msg)
                 return
             except Exception as net_err:
+                if degraded:
+                    # The gateway may have queued or sent this response before
+                    # its acknowledgement was lost. Never enqueue another text.
+                    self._trace_fallback_dispatch(ai_data.get("request_id"), "WHATSAPP", "UNKNOWN", ai_data.get("failure_category"))
+                    return
                 log.error(
                     f"🚨 [Delivery Desync Panic] Network error dispatching AI message to Gateway. Error: {net_err}. Correlation ID: {uuid.uuid4().hex[:8]}")
-                await self._send_managed_error_reply(seller_id, sender_phone)
+                await self._send_managed_error_reply(seller_id, sender_phone, last_effective_msg_id, last_msg)
                 return
 
-        except GeminiDailyQuotaExceededError as e:
-            log.warning(f"⚠️ [Daily Quota Fallback] Daily RPD quota limit reached for {seller_id}/{sender_phone}: {e}")
-            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
-            reply_payload = {
-                "sellerId": seller_id,
-                "phone": sender_phone,
-                "agentReply": DAILY_QUOTA_EXHAUSTED_REPLY,
-                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
-            }
-            try:
-                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
-            except Exception as sb_err:
-                log.error(f"Failed to send daily quota fallback reply: {sb_err}")
+        except ProviderGenerationError:
+            # A permanent shared-engine failure must not enter legacy transient
+            # fallbacks simply because its compatibility base class is upstream.
+            await self._sync_terminal_failure(seller_id, sender_phone)
             return
 
-        except GeminiMaxQuotaExhaustedError as e:
-            log.error(f"⚠️ [Managed Fallback] Quota boundary hit for {seller_id}/{sender_phone}: {e}")
-            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
-            reply_payload = {
-                "sellerId": seller_id,
-                "phone": sender_phone,
-                "agentReply": "عذراً، ضغط العناية بالطلبات مرتفع حالياً، سأجيبك بعد لحظات قليلة آلياً.",
-                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
-            }
-            try:
-                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
-            except Exception as sb_err:
-                log.error(f"Failed to send fallback reply: {sb_err}")
-            return
-
-        except GeminiServerUnavailableError as e:
-            log.error(
-                f"🚨 [Upstream Congestion Fallback] Upstream 503 capacity breach for {seller_id}/{sender_phone}: {e}")
-            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
-            reply_payload = {
-                "sellerId": seller_id,
-                "phone": sender_phone,
-                "agentReply": "عذراً، النظام يواجه ضغطاً مؤقتاً. سنقوم بمعالجة طلبك قريباً.",
-                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
-            }
-            try:
-                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
-            except Exception as sb_err:
-                log.error(f"Failed to send fallback reply: {sb_err}")
+        except (GeminiDailyQuotaExceededError, GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError):
+            # Only the shared engine may create a classified DEGRADED response.
+            # An untyped legacy exception must not bypass that contract with a
+            # second, channel-specific generic message or an invented cause.
+            log.warning("AI_LEGACY_PROVIDER_FAILURE channel=WHATSAPP result=FAILED reason=UNTYPED_PROVIDER_EXCEPTION")
+            await self._sync_terminal_failure(seller_id, sender_phone)
             return
 
         except InferenceEngineError as e:
@@ -1017,33 +1158,23 @@ class ChatWorker:
 
             await self._sync_terminal_failure(seller_id, sender_phone)
 
-        except (asyncio.TimeoutError, TimeoutError) as e:
-            log.error(f"⚠️ [Timeout Fallback] Inference or download timed out for {seller_id}/{sender_phone}: {e}")
-            spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
-            reply_payload = {
-                "sellerId": seller_id,
-                "phone": sender_phone,
-                "agentReply": "عذراً، تأخر الرد بسبب الضغط على النظام. سيتم التواصل معك قريباً.",
-                "sourceMessageId": last_effective_msg_id if "last_effective_msg_id" in locals() else None,
-            }
-            try:
-                await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
-            except Exception as sb_err:
-                log.error(f"Failed to send timeout fallback reply: {sb_err}")
-
+        except (asyncio.TimeoutError, TimeoutError):
+            # Provider timeouts arrive as typed outcomes from the shared engine.
+            # A whole-worker/context timeout has no safe completed outcome and
+            # must never manufacture a separate customer notice.
+            log.error("AI_WORKER_FAILURE channel=WHATSAPP result=FAILED reason=WORKER_DEADLINE_EXCEEDED")
             dlq_payload = {
                 "seller_id": seller_id,
                 "sender_phone": sender_phone,
                 "batch_size": str(len(raw_messages)),
                 "raw_messages": json.dumps(raw_messages),
-                "final_error": "Inference or download timed out",
+                "final_error": "WORKER_DEADLINE_EXCEEDED",
                 "failed_at": str(asyncio.get_event_loop().time())
             }
             try:
                 await self.redis.xadd(DEAD_LETTER_KEY, dlq_payload, maxlen=10000, approximate=True)
-            except Exception as dlq_err:
-                log.error(f"Failed to write timeout failure to DLQ: {dlq_err}")
-
+            except Exception:
+                log.error("AI_WORKER_DLQ_FAILED channel=WHATSAPP reason=DLQ_UNAVAILABLE")
             await self._sync_terminal_failure(seller_id, sender_phone)
 
         except Exception as e:
@@ -1062,6 +1193,233 @@ class ChatWorker:
                 log.error(f"Failed to write batch failure to DLQ: {dlq_err}")
 
             await self._sync_terminal_failure(seller_id, sender_phone)
+
+    @staticmethod
+    def _trace_instagram(request_id, stage: str, result: str, duration_ms: Optional[int] = None):
+        # Only generated UUIDs, stage/result enums and timing metadata are logged.
+        try:
+            safe_request = str(uuid.UUID(str(request_id)))
+        except (ValueError, TypeError, AttributeError):
+            safe_request = "UNAVAILABLE"
+        log.info("event=instagram_ai_trace request_id=%s stage=%s result=%s timestamp_ms=%d duration_ms=%d",
+                 safe_request, stage, result, int(time.time() * 1000), duration_ms or 0,
+                 extra={"safe_ai_trace": True})
+
+    @staticmethod
+    def _fallback_dispatch_result(response):
+        result = response.headers.get("X-SmartTijara-Reply-Outcome", "UNKNOWN")
+        return result if result in {"SENT", "QUEUED", "SKIPPED", "FAILED", "UNKNOWN"} else "UNKNOWN"
+
+    @staticmethod
+    def _trace_fallback_dispatch(request_id, channel, result, category):
+        try:
+            safe_request = str(uuid.UUID(str(request_id)))
+        except (ValueError, TypeError, AttributeError):
+            safe_request = "UNAVAILABLE"
+        stage = {"STARTED": "AI_FALLBACK_SEND_STARTED", "SENT": "AI_FALLBACK_SEND_SUCCEEDED",
+                 "FAILED": "AI_FALLBACK_SEND_FAILED"}.get(result, "AI_FALLBACK_DISPATCH_"+result)
+        safe_category = category if category in {"QUOTA_OR_RATE_LIMIT", "TEMPORARY_PROVIDER_ERROR", "TIMEOUT"} else "UNKNOWN"
+        log.info("event=ai_fallback_send request_id=%s channel=%s stage=%s result=%s failure_category=%s timestamp_ms=%d",
+                 safe_request, channel, stage, result, safe_category, int(time.time()*1000),
+                 extra={"safe_ai_trace": True})
+
+    async def _fail_instagram_turn(self, message, request_id, reason: str):
+        try:
+            response = await self._post(f"{self._gateway_base_url()}/api/internal/conversations/ai-turn/fail",
+                                       json={"sellerId": message.seller_id,
+                                             "conversationId": str(message.conversation_id),
+                                             "sourceMessageId": message.message_id,
+                                             "requestId": str(request_id), "reason": reason},
+                                       timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            self._trace_instagram(request_id, "AI_RESPONSE_GENERATION", reason)
+        except Exception:
+            self._trace_instagram(request_id, "AI_FAILURE_PERSISTENCE", "FAILED")
+
+    async def _execute_instagram_turn(self, message, deadline: Optional[float]):
+        await self._execute_instagram_batch([message], deadline)
+
+    async def _execute_instagram_batch(self, messages, deadline: Optional[float]):
+        from app.main import ChatRequest, ChatMessageFragment, chat_with_agent
+        from app.instagram_source_policy import partition_sources, media_dependent_question, safe_clarification, LEGACY_ATTACHMENT
+
+        message = messages[0]
+        request_id = message.request_id
+        claim_started = time.monotonic()
+        claimed = False
+        dispatch_started = False
+        try:
+            is_batch = len(messages) > 1
+            source_ids = list(dict.fromkeys(item.message_id for item in messages))
+            classification = "AI_HANDLING"
+            for item in messages:
+                if item.source_kind not in (None, "SUPPORTED_TEXT"):
+                    continue
+                current = classify_message(item.content)
+                if current == "REQUIRES_ATTENTION":
+                    classification = current
+                    break
+                if current == "HOT_LEAD":
+                    classification = current
+            claim_payload = {"sellerId": message.seller_id,
+                             "conversationId": str(message.conversation_id),
+                             "classification": classification}
+            claim_payload["sourceMessageIds" if is_batch else "sourceMessageId"] = source_ids if is_batch else source_ids[0]
+            self._trace_instagram(request_id, "AI_BATCH_CLAIM_STARTED", "STARTED")
+            response = await self._post(f"{self._gateway_base_url()}/api/internal/conversations/ai-turn/" + ("claim-batch" if is_batch else "claim"),
+                                       json=claim_payload,
+                                       timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            turn = response.json()
+            self._trace_instagram(turn.get("requestId", request_id), "AI_BATCH_CLAIM_COMPLETED",
+                                  "CLAIMED" if turn.get("result") == "CLAIMED" else "SKIPPED",
+                                  int((time.monotonic()-claim_started)*1000))
+            if turn.get("result") != "CLAIMED":
+                self._trace_instagram(request_id, "AI_ELIGIBILITY", "SKIPPED",
+                                      int((time.monotonic() - claim_started) * 1000))
+                return
+            request_id = uuid.UUID(turn["requestId"])
+            claimed = True
+            conversation = turn["conversation"]
+            sources = turn["messages"] if is_batch else [turn["message"]]
+            authoritative_ids = [source["id"] for source in sources]
+            if (conversation.get("channel") != "INSTAGRAM"
+                    or conversation.get("id") != str(message.conversation_id)
+                    or conversation.get("integrationId") != str(message.integration_id)
+                    or conversation.get("providerExternalId") != message.external_participant_id
+                    or not authoritative_ids or len(authoritative_ids) != len(set(authoritative_ids))
+                    or not set(authoritative_ids).issubset(source_ids)):
+                raise ValueError("Invalid authoritative conversation binding")
+            canonical_id = turn.get("sourceMessageId", authoritative_ids[0])
+            # The durable reply anchor follows SQL source identity; the prompt
+            # follows event chronology. A delayed event can put the anchor later.
+            if canonical_id not in authoritative_ids:
+                raise ValueError("Invalid authoritative batch anchor")
+            message = next(item for item in messages if item.message_id == canonical_id)
+            self._trace_instagram(request_id, "AI_ELIGIBILITY", "ELIGIBLE")
+            batch = partition_sources(sources)
+            log.info("event=INSTAGRAM_BATCH_CLASSIFIED request_id=%s total_source_count=%d semantic_text_count=%d supported_media_count=%d unsupported_media_count=%d auxiliary_count=%d unknown_count=%d ignored_count=%d timestamp_ms=%d",
+                     str(request_id), len(sources), len(batch.text_sources), batch.counts["SUPPORTED_MEDIA"],
+                     batch.counts["UNSUPPORTED_MEDIA"], batch.counts["AUXILIARY_EVENT"],
+                     batch.counts["UNKNOWN_EVENT"], batch.counts["IGNORED_EVENT"], int(time.time()*1000))
+            if not batch.text_sources and not batch.uninterpreted_source_count:
+                # Normally excluded during gateway admission. Terminalize a
+                # claimed legacy nonsemantic group without sending/escalating.
+                dispatch_started = True
+                completed = await self._post(f"{self._gateway_base_url()}/api/internal/conversations/ai-turn/complete",
+                                            json={"sellerId": message.seller_id,
+                                                  "conversationId": str(message.conversation_id),
+                                                  "sourceMessageId": message.message_id,
+                                                  "requestId": str(request_id), "reason": "NON_SEMANTIC_ONLY"},
+                                            timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
+                completed.raise_for_status()
+                self._trace_instagram(request_id, "AUXILIARY_EVENT_HANDLED", "IGNORED_SEMANTICALLY")
+                return
+            history = [item for item in turn.get("history", []) if item.get("id") not in authoritative_ids
+                       and item.get("content") != LEGACY_ATTACHMENT
+                       and item.get("sourceKind") in (None, "SUPPORTED_TEXT")]
+            # Older intake facts supplement, rather than duplicate, the normal
+            # twenty-message history. Both lists were scoped/cut off by Java.
+            recent = {(row.get("role"), row.get("content"), row.get("createdAt")) for row in history[-20:]}
+            intake_history = [row for row in (turn.get("checkoutIntakeHistory") or [])
+                              if isinstance(row, dict) and row.get("role") == "CUSTOMER"
+                              and (row.get("role"), row.get("content"), row.get("createdAt")) not in recent]
+            prompt_started = time.monotonic()
+            prompt = await self._fetch_custom_prompt(message.seller_id)
+            self._trace_instagram(request_id, "AI_CONTEXT_SELLER_PROMPT", "COMPLETED",
+                                  int((time.monotonic()-prompt_started)*1000))
+            # Use the authoritative fragment path for one source too: the
+            # legacy message field is capped at 4,000 characters for WhatsApp.
+            fragments = [ChatMessageFragment(message_id=source["id"], content=source["content"],
+                                            timestamp=datetime.datetime.fromisoformat(source["createdAt"].replace("Z", "+00:00")).timestamp())
+                         for source in batch.text_sources]
+            generation_started = time.monotonic()
+            semantic_text = " ".join(source["content"] for source in batch.text_sources)
+            clarify = not fragments or (batch.uninterpreted_source_count and media_dependent_question(semantic_text))
+            if clarify:
+                result = {"agent_reply": safe_clarification(batch.text_sources, history, prompt),
+                          "generation_outcome": "SUCCESS", "failure_category": None}
+                handled_stage = "UNSUPPORTED_MEDIA_HANDLED" if batch.counts["UNSUPPORTED_MEDIA"] else "UNKNOWN_EVENT_HANDLED"
+                self._trace_instagram(request_id, handled_stage, "SAFE_CLARIFICATION")
+            else:
+                from app.customer_context import build_customer_context
+                request = ChatRequest(seller_id=message.seller_id, user_id=conversation["providerExternalId"],
+                                      channel="INSTAGRAM", conversation_id=str(message.conversation_id),
+                                      integration_id=message.integration_id,
+                                      message_id=message.message_id, message=batch.text_sources[0]["content"], message_fragments=fragments,
+                                      history=history[-20:], custom_prompt=prompt, request_id=request_id,
+                                      instagram_uninterpreted_source_count=batch.uninterpreted_source_count,
+                                      checkout_context=turn.get("checkoutContext"),
+                                      customer_context=build_customer_context(message.seller_id,
+                                          str(message.conversation_id), "INSTAGRAM", conversation),
+                                      checkout_intake_history=intake_history)
+                if batch.uninterpreted_source_count:
+                    handled_stage = "UNSUPPORTED_MEDIA_HANDLED" if batch.counts["UNSUPPORTED_MEDIA"] else "UNKNOWN_EVENT_HANDLED"
+                    self._trace_instagram(request_id, handled_stage, "CONTINUED_WITH_TEXT")
+                self._trace_instagram(request_id, "AI_RESPONSE_GENERATION", "STARTED")
+                result = await asyncio.wait_for(chat_with_agent(request, deadline=deadline), timeout=AI_INFERENCE_TIMEOUT_SECONDS)
+            reply = result.get("agent_reply")
+            if not isinstance(reply, str) or not reply.strip():
+                raise ValueError("Empty generated response")
+            if "غادي نحولك لواحد من فريقنا" in reply:
+                await self._fail_instagram_turn(message, request_id, "AI_HANDOFF")
+                return
+            # One provider text send. A codepoint is never split at the 1000-byte
+            # boundary, and excess text never creates additional Meta messages.
+            reply = sanitize_customer_message(reply)
+            presentation_truncated = len(reply.encode("utf-8")) > 1000
+            reply = reply.encode("utf-8")[:1000].decode("utf-8", errors="ignore").strip()
+            if not reply:
+                raise ValueError("Empty bounded generated response")
+            self._trace_instagram(request_id, "AI_RESPONSE_GENERATION",
+                                  "DEGRADED" if result.get("generation_outcome") == "DEGRADED" else "SUCCESS",
+                                  int((time.monotonic() - generation_started) * 1000))
+            dispatch_started = True
+            degraded = result.get("generation_outcome") == "DEGRADED"
+            if degraded:
+                self._trace_fallback_dispatch(request_id, "INSTAGRAM", "STARTED", result.get("failure_category"))
+            send_response = await self._post(f"{self._gateway_base_url()}/api/internal/chat/send-reply",
+                                            json={"sellerId": message.seller_id, "channel": "INSTAGRAM",
+                                                  "conversationId": str(message.conversation_id),
+                                                  "sourceMessageId": message.message_id,
+                                                  "requestId": str(request_id), "agentReply": reply,
+                                                  "generationOutcome": result.get("generation_outcome", "SUCCESS"),
+                                                  "failureCategory": result.get("failure_category") if degraded else None},
+                                            timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
+            send_response.raise_for_status()
+            if degraded:
+                self._trace_fallback_dispatch(request_id, "INSTAGRAM", self._fallback_dispatch_result(send_response),
+                                             result.get("failure_category"))
+            self._trace_instagram(request_id, "OUTBOUND_GATEWAY", self._fallback_dispatch_result(send_response))
+            if (not degraded and self._fallback_dispatch_result(send_response) == "SENT"
+                    and "product_reference" in result):
+                from app.main import remember_presented_product
+                await remember_presented_product(request,
+                    None if presentation_truncated else result["product_reference"], reply)
+        except (asyncio.TimeoutError, TimeoutError):
+            if dispatch_started:
+                # The gateway owns durable send outcome. Its HTTP response may
+                # time out after Meta accepted; never resubmit or overwrite it.
+                self._trace_instagram(request_id, "OUTBOUND_GATEWAY", "UNKNOWN")
+                if locals().get("degraded"):
+                    self._trace_fallback_dispatch(request_id, "INSTAGRAM", "UNKNOWN", result.get("failure_category"))
+            elif claimed:
+                await self._fail_instagram_turn(message, request_id, "AI_TIMEOUT")
+            else:
+                self._trace_instagram(request_id, "AI_ELIGIBILITY", "FAILED")
+        except Exception as error:
+            from app.main import _model_failure_diagnostic
+            category, status = _model_failure_diagnostic(error)
+            self._trace_instagram(request_id, "AI_FAILURE_"+category, "FAILED")
+            if dispatch_started:
+                self._trace_instagram(request_id, "OUTBOUND_GATEWAY", "FAILED")
+                if locals().get("degraded"):
+                    self._trace_fallback_dispatch(request_id, "INSTAGRAM", "FAILED", result.get("failure_category"))
+            elif claimed:
+                await self._fail_instagram_turn(message, request_id,
+                    "AI_TIMEOUT" if category in {"TIMEOUT", "DEADLINE_EXCEEDED"} else "AI_GENERATION_FAILED")
+            else:
+                self._trace_instagram(request_id, "AI_ELIGIBILITY", "FAILED")
 
     async def _handle_failure(self, msg_id: str, data: Dict[str, str], error_msg: str):
         try:
@@ -1116,51 +1474,34 @@ class ChatWorker:
         response = await self._post(log_url, json=payload, timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
         response.raise_for_status()
 
-    async def _send_managed_error_reply(self, seller_id: str, sender_phone: str):
+    async def _send_managed_error_reply(self, seller_id: str, sender_phone: str,
+                                       source_message_id: Optional[str] = None, source_message=None):
+        await self._sync_terminal_failure(seller_id, sender_phone)
         spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
         fallback_text = "سمح ليا بزاف، وقع مشكل تقني فهاد اللحظة. حاول مرة أخرى من بعد شوية."
 
         reply_payload = {
             "sellerId": seller_id,
             "phone": sender_phone,
-            "agentReply": fallback_text
+            "agentReply": fallback_text,
+            "sourceMessageId": source_message_id,
+            "escalationNotice": True,
+            **(self._whatsapp_epoch_payload(source_message) if source_message is not None else {}),
         }
         try:
-            await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
+            response = await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
+            response.raise_for_status()
         except Exception as sb_err:
-            log.error(f"Failed to send managed error reply to WhatsApp/Dashboard: {sb_err}")
-
-            log_url = f"{self._gateway_base_url()}/api/internal/chat/log-message"
-            payload = {
-                "sellerId": seller_id,
-                "phone": sender_phone,
-                "role": "AI",
-                "content": fallback_text,
-                "messageId": str(uuid.uuid4()),
-                "createdAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
-            }
-            try:
-                await self._post(log_url, json=payload, timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
-                await self._upsert_conversation(
-                    seller_id=seller_id,
-                    sender_phone=sender_phone,
-                    customer_name=None,
-                    last_message=fallback_text,
-                    status="AI_HANDLING",
-                    delta=0,
-                    record_history=False,
-                    message_id=payload["messageId"],
-                    created_at=payload["createdAt"]
-                )
-            except Exception as e:
-                log.error(f"Failed to update conversation last_message for managed error reply: {e}")
+            # A failed/ambiguous dispatch is not a sent AI history entry.
+            log.error("event=whatsapp_managed_notice_dispatch result=FAILED error_type=%s", type(sb_err).__name__)
 
     async def _send_fallback_reply(
             self,
             seller_id: str,
             sender_phone: str,
             message_type: str = "audio",
-            source_message_id: Optional[str] = None
+            source_message_id: Optional[str] = None,
+            source_message=None,
     ):
         spring_boot_url = f"{self._gateway_base_url()}/api/internal/chat/send-reply"
         fallback_text = (
@@ -1173,6 +1514,7 @@ class ChatWorker:
             "phone": sender_phone,
             "agentReply": fallback_text,
             "sourceMessageId": source_message_id,
+            **(self._whatsapp_epoch_payload(source_message) if source_message is not None else {}),
         }
         try:
             await self._post(spring_boot_url, json=reply_payload, timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
@@ -1346,8 +1688,8 @@ class ChatWorker:
             response = await self._get(prompt_url, timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
             response.raise_for_status()
             data = response.json()
-        except Exception as e:
-            log.warning(f"Could not fetch custom prompt for seller={seller_id}: {e}")
+        except Exception:
+            log.warning("event=seller_prompt_fetch result=FAILED")
             return ""
 
         custom_prompt = data.get("customPrompt", "")

@@ -2,6 +2,7 @@ package com.smarttijara.order;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.auth.PhoneNumberUtils;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.product.ProductRepository;
 import java.math.BigDecimal;
@@ -73,6 +74,7 @@ public class OrderAmendmentService {
         Order order = orders.lockBySellerIdAndId(req.sellerId(), target)
                 .orElseThrow(() -> error(OrderDTOs.OrderErrorCode.NO_AMENDABLE_ORDER));
         if (!req.conversationId().equals(order.getConversationId())) throw error(OrderDTOs.OrderErrorCode.NO_AMENDABLE_ORDER);
+        validateInstagramDeliveryPhone(req, patch);
         String key = hash(Arrays.asList(req.sellerId().toString(), target.toString(), req.messageId(),
                 desired == null ? "PRESERVE_CART" : desired, patch));
         if (Boolean.TRUE.equals(jdbc.queryForObject(
@@ -184,6 +186,23 @@ public class OrderAmendmentService {
             }
         });
         return new Result(OrderDTOs.OrderResponse.fromEntity(order, false), false, true);
+    }
+
+    private void validateInstagramDeliveryPhone(AmendOrderRequest req, Map<String, String> patch) {
+        if (!patch.containsKey("deliveryPhone")) return;
+        // Apply the existing checkout identity rule to delivery-contact changes too.
+        // The scoped participant ID remains routing data, never a delivery phone.
+        List<String> participants = jdbc.query("""
+                SELECT provider_external_id FROM conversations
+                WHERE id = ? AND seller_id = ? AND channel = 'INSTAGRAM'
+                """, (rs, index) -> rs.getString("provider_external_id"), req.conversationId(), req.sellerId());
+        if (!participants.isEmpty()) {
+            String phone = patch.get("deliveryPhone");
+            if (!PhoneNumberUtils.isValid(phone) || phone.equals(PhoneNumberUtils.normalize(participants.get(0)))) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, "INSTAGRAM_CHECKOUT_PHONE_REQUIRED");
+            }
+        }
     }
 
     private static OrderItem pricedItem(UUID id, String name, BigDecimal catalog, BigDecimal agreed, int quantity) {

@@ -88,6 +88,7 @@ services:
     env_file: .env
     environment:
       ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
+      MESSAGE_DEBOUNCE_SECONDS: ${MESSAGE_DEBOUNCE_SECONDS:-7}
       AI_SERVICE_ROLE: api
       UVICORN_WORKERS: ${AI_API_WORKERS:-1}
       AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-4}
@@ -149,6 +150,7 @@ services:
     env_file: .env
     environment:
       ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
+      MESSAGE_DEBOUNCE_SECONDS: ${MESSAGE_DEBOUNCE_SECONDS:-7}
       AI_SERVICE_ROLE: workers
       UVICORN_WORKERS: 1
       AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-4}
@@ -207,7 +209,6 @@ services:
     build:
       context: ./api-gateway
       dockerfile: Dockerfile
-      network: host
     container_name: smarttijara_api_gateway
     restart: unless-stopped
     env_file: .env
@@ -232,6 +233,16 @@ services:
       SMARTTIJARA_SECURITY_JWT_ISSUER: ${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      IG_ENABLED: ${IG_ENABLED:-false}
+      IG_STORIES_ENABLED: ${IG_STORIES_ENABLED:-false}
+      IG_APP_ID: ${IG_APP_ID:-}
+      IG_APP_SECRET: ${IG_APP_SECRET:-}
+      IG_GRAPH_API_VERSION: ${IG_GRAPH_API_VERSION:-}
+      IG_REDIRECT_URI: ${IG_REDIRECT_URI:-}
+      IG_SETTINGS_URI: ${IG_SETTINGS_URI:-http://localhost:3000/dashboard/settings}
+      IG_WEBHOOK_VERIFY_TOKEN: ${IG_WEBHOOK_VERIFY_TOKEN:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      IG_ENCRYPTION_KEY: ${IG_ENCRYPTION_KEY:-}
       SMARTTIJARA_FRONTEND_URL: ${SMARTTIJARA_FRONTEND_URL:-http://localhost:3000}
       SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:-smarttijara-internal-service-secret-at-least-32-chars-2026!}
       SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
@@ -275,7 +286,6 @@ services:
   web-widget:
     build:
       context: ./web-widget
-      network: host
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
     container_name: smarttijara_web_widget

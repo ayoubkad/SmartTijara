@@ -54,7 +54,8 @@ if os.getenv("ENVIRONMENT") == "local":
     except (ImportError, Exception):
         pass
 
-model = SentenceTransformer("intfloat/multilingual-e5-base", device=device)
+model = SentenceTransformer("intfloat/multilingual-e5-base", device=device,
+                            revision=os.getenv("EMBEDDING_MODEL_REVISION") or None)
 
 
 async def encode_passage(text: str) -> List[float]:
@@ -115,8 +116,12 @@ class RedisStore:
             history = []
             for entry in raw:
                 data = json.loads(entry)
-                raw_role = data.get("role", "")
-                role_map = {"CUSTOMER": "user", "HUMAN": "user", "USER": "user", "AI": "model", "MERCHANT": "user", "assistant": "model"}
+                raw_role = str(data.get("role") or "").strip().upper()
+                # Human merchant replies and AI replies are the same seller side
+                # of a conversation, including after a takeover is released.
+                role_map = {"CUSTOMER": "user", "USER": "user", "HUMAN": "model",
+                            "MERCHANT": "model", "SELLER": "model", "AI": "model",
+                            "ASSISTANT": "model", "MODEL": "model"}
                 role = role_map.get(raw_role, "user")
                 history.append(types.Content(
                     role=role,
@@ -209,7 +214,7 @@ class PostgresDB:
         except Exception as e:
             log.warning("pgvector codec registration failed: %s", sanitize_log_value(e))
 
-    async def get_products_by_ids(self, product_ids: List[str], seller_id: str) -> List[Dict[str, Any]]:
+    async def get_products_by_ids(self, product_ids: List[str], seller_id: str, *, strict: bool = False) -> List[Dict[str, Any]]:
         if not product_ids or not seller_id:
             return []
 
@@ -232,7 +237,9 @@ class PostgresDB:
 
         await self._ensure_pool()
         if self.pool is None:
-            log.error("Postgres pool is unavailable, returning empty product list.")
+            log.error("product_lookup_pool_unavailable")
+            if strict:
+                raise CatalogSearchUnavailable("Catalog lookup unavailable")
             return []
 
         try:
@@ -254,7 +261,9 @@ class PostgresDB:
                 )
                 return [dict(r) for r in rows]
         except Exception as e:
-            log.error("Error fetching products from Postgres: %s", sanitize_log_value(e))
+            log.error("product_lookup_failed error_class=%s", type(e).__name__)
+            if strict:
+                raise CatalogSearchUnavailable("Catalog lookup unavailable") from None
             return []
 
 
@@ -278,10 +287,12 @@ class PostgresDB:
             log.warning("Error fetching seller categories: %s", sanitize_log_value(e))
             return []
 
-    async def get_seller_products(self, seller_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+    async def get_seller_products(self, seller_id: str, limit: int = 100, offset: int = 0, *, strict: bool = False) -> List[Dict[str, Any]]:
         await self._ensure_pool()
         if self.pool is None:
-            log.error("Postgres pool is unavailable, returning empty seller product list.")
+            log.error("seller_product_lookup_pool_unavailable")
+            if strict:
+                raise CatalogSearchUnavailable("Catalog lookup unavailable")
             return []
 
         try:
@@ -297,14 +308,17 @@ class PostgresDB:
                               COALESCE(cover_image_url, '') AS image_url
                        FROM products
                        WHERE seller_id = $1::uuid
-                       ORDER BY name ASC
-                       LIMIT $2""",
+                       ORDER BY name ASC, id ASC
+                       LIMIT $2 OFFSET $3""",
                     seller_id,
                     limit,
+                    offset,
                 )
                 return [dict(r) for r in rows]
         except Exception as e:
-            log.error("Error fetching seller products from Postgres: %s", sanitize_log_value(e))
+            log.error("seller_product_lookup_failed error_class=%s", type(e).__name__)
+            if strict:
+                raise CatalogSearchUnavailable("Catalog lookup unavailable") from None
             return []
 
     async def close(self):

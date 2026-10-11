@@ -29,16 +29,18 @@ public class ConversationController {
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
             @RequestParam(defaultValue = "ALL") String status,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String channel
     ) {
-        return conversationService.list(requireSellerId(authenticatedSeller), status, page, size);
+        return conversationService.list(requireSellerId(authenticatedSeller), status, page, size, channel);
     }
 
     @GetMapping("/counts")
     public ConversationDTOs.ConversationCounts counts(
-            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @RequestParam(required = false) String channel
     ) {
-        return conversationService.counts(requireSellerId(authenticatedSeller));
+        return conversationService.counts(requireSellerId(authenticatedSeller), channel);
     }
 
     @GetMapping("/{conversationId}")

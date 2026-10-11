@@ -3,7 +3,7 @@ import { Zap } from 'lucide-react';
 import { ConversationSummary } from '@/lib/api';
 import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
 import { RelativeTime } from './RelativeTime';
-import { maskPhone } from '@/lib/phone';
+import { conversationDisplayName, isInstagramConversation } from '../utils/conversationIdentity';
 import { CustomerAvatar } from './CustomerAvatar';
 import { ContextMenu } from './ContextMenu';
 import styles from './conversation-components.module.css';
@@ -37,11 +37,11 @@ export const ConversationRow = memo(function ConversationRow({
         aria-current={isSelected ? 'true' : undefined}
         className={`commerce-conversation ${styles.rowSelect}`}
       >
-        <CustomerAvatar name={conversation.customerName} phone={conversation.customerPhone} size="md" />
+        <CustomerAvatar name={conversation.customerName} phone={isInstagramConversation(conversation) ? null : conversation.customerPhone} size="md" />
         <div className={styles.rowContent}>
           <div className={styles.rowHeading}>
             <span className={styles.rowName} dir="auto">
-              {conversation.customerName || maskPhone(conversation.customerPhone)}
+              {conversationDisplayName(conversation)}
             </span>
             <span className={styles.rowActivity}>
               <RelativeTime value={conversation.lastActivity} />
@@ -58,6 +58,7 @@ export const ConversationRow = memo(function ConversationRow({
             )}
           </div>
           <div className={styles.rowMetadata}>
+            {isInstagramConversation(conversation) && <span className="text-xs font-medium text-muted-foreground">Instagram</span>}
             <ConversationStatusBadge status={conversation.status} />
             <span className={styles.rowIndicators}>
               {conversation.priorityScore > 0 && (
@@ -78,14 +79,14 @@ export const ConversationRow = memo(function ConversationRow({
           </div>
         </div>
       </button>
-      <div className={styles.rowMenu}>
+      {!isInstagramConversation(conversation) && conversation.customerPhone && <div className={styles.rowMenu}>
         <ContextMenu
           phone={conversation.customerPhone}
           customerName={conversation.customerName}
           onEditCustomer={onEditCustomer ? () => onEditCustomer(conversation) : undefined}
           onDeleteCustomer={onDeleteCustomer ? () => onDeleteCustomer(conversation) : undefined}
         />
-      </div>
+      </div>}
     </div>
   );
 });

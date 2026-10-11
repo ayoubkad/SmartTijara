@@ -110,6 +110,17 @@ resilience4j:
 # 🚨 SECURITY WARNING: /actuator/prometheus is public for local Prometheus scraping.
 # IN PRODUCTION, this endpoint MUST be locked down via Firewall, VPC, or Basic Auth.
 smarttijara:
+  instagram:
+    enabled: ${IG_ENABLED:false}
+    stories-enabled: ${IG_STORIES_ENABLED:false}
+    client-id: ${IG_APP_ID:}
+    client-secret: ${IG_APP_SECRET:}
+    api-version: ${IG_GRAPH_API_VERSION:}
+    redirect-uri: ${IG_REDIRECT_URI:}
+    settings-uri: ${IG_SETTINGS_URI:http://localhost:3000/dashboard/settings}
+    webhook-verify-token: ${IG_WEBHOOK_VERIFY_TOKEN:}
+    webhook-app-secret: ${IG_APP_SECRET:}
+    encryption-key: ${IG_ENCRYPTION_KEY:}
   oauth:
     google:
       client-id: ${GOOGLE_CLIENT_ID:}
@@ -130,12 +141,20 @@ smarttijara:
       - GET:/api/internal/seller/*/prompt
       - PUT:/api/internal/conversations/upsert
       - POST:/api/internal/conversations/escalate
+      - POST:/api/internal/conversations/ai-turn/claim
+      - POST:/api/internal/conversations/ai-turn/claim-batch
+      - POST:/api/internal/conversations/ai-turn/admit
+      - POST:/api/internal/conversations/ai-turn/fail
+      - POST:/api/internal/conversations/ai-turn/complete
       - POST:/api/internal/orders
       - GET:/api/internal/orders/active
       - POST:/api/auth/register
       - POST:/api/auth/login
       - GET:/oauth2/authorization/google
       - GET:/login/oauth2/code/google
+      - GET:/api/integrations/instagram/callback
+      - GET:/api/integrations/instagram/webhook
+      - POST:/api/integrations/instagram/webhook
     tenant-header-name: X-Tenant-ID
     seller-header-name: X-Seller-ID
     request-id-header-name: X-Request-ID

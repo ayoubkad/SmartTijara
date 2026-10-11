@@ -2,15 +2,15 @@
 
 import { Tab } from '@/components/ui/commerce';
 import React, { memo, useId, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, Zap } from 'lucide-react';
-import { ConversationSummary, getCustomerOrders, OrderDTO } from '@/lib/api';
+import { ConversationSummary, OrderDTO } from '@/lib/api';
 import { CustomerSummaryChips } from './CustomerSummaryChips';
 import { OrdersTab } from './OrdersTab';
 import { CustomerInfoTab } from './CustomerInfoTab';
 import { OrderStatusBadge } from './CompactOrderCard';
 import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
 import { CustomerPhoneNumbers } from './CustomerPhoneNumbers';
+import { useCustomerOrders } from '../hooks/useCustomerOrders';
 
 const EMPTY_ORDERS: OrderDTO[] = [];
 const TABS = [
@@ -31,19 +31,14 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
   const [activeTab, setActiveTab] =
     useState<(typeof TABS)[number]['id']>('overview');
   const id = useId();
+  const isInstagram = conversation.channel === 'INSTAGRAM';
   // One observer stays mounted across tab changes; SSE invalidates this same key.
   const {
     data = EMPTY_ORDERS,
     isLoading,
     isError,
     refetch,
-  } = useQuery({
-    queryKey: ['customer-orders', conversation.id],
-    queryFn: () => getCustomerOrders({ conversationId: conversation.id }),
-    enabled: !!conversation.id,
-    staleTime: 5_000,
-    refetchInterval: 10_000,
-  });
+  } = useCustomerOrders(conversation.id);
   const orders = useMemo(
     () =>
       [...data].sort(
@@ -118,6 +113,7 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
             {tab.id === 'overview' && (
               <div className="space-y-4">
                 <CustomerPhoneNumbers
+                  channel={isInstagram ? 'INSTAGRAM' : 'WHATSAPP'}
                   whatsappPhone={conversation.customerPhone}
                   deliveryOrder={latestOrder}
                   isLoading={isLoading}

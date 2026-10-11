@@ -117,6 +117,22 @@ class EvolutionApiServiceTest {
         verify(failureCounter, times(1)).increment();
     }
 
+    @Test void degradedSingleAttemptTextDoesNotRunSpringRetryAfterAmbiguousTimeout() {
+        mockRestClientFailure(new ResourceAccessException("Synthetic lost acknowledgment"));
+        assertThatThrownBy(() -> evolutionApiService.sendTextMessageOnce(UUID.randomUUID(), "212600000000", "Safe fallback"))
+                .isInstanceOf(ResourceAccessException.class);
+        verify(restClient, times(1)).post();
+        verify(failureCounter, never()).increment();
+    }
+
+    @Test void degradedSingleAttemptTextDoesNotRunSpringRetryAfterProviderError() {
+        mockRestClientFailure(new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, "Synthetic provider error"));
+        assertThatThrownBy(() -> evolutionApiService.sendTextMessageOnce(UUID.randomUUID(), "212600000000", "Safe fallback"))
+                .isInstanceOf(EvolutionApiException.class);
+        verify(restClient, times(1)).post();
+        verify(failureCounter, never()).increment();
+    }
+
     @Test
     void sendTextMessageRetriesAndRecoversOnEvolutionApiException() {
         mockRestClientFailure(new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, "External server error"));
@@ -157,7 +173,7 @@ class EvolutionApiServiceTest {
         // Throws exception first, then returns bodiless entity
         when(responseSpec.body(JsonNode.class))
                 .thenThrow(new ResourceAccessException("Timeout"))
-                .thenReturn(null);
+                .thenReturn(new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().set("key", new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("id", "synthetic-accepted")));
 
         UUID sellerId = UUID.randomUUID();
         String phone = "212600000000";
@@ -182,11 +198,12 @@ class EvolutionApiServiceTest {
         when(bodySpec.body(any(Object.class))).thenReturn(bodySpec);
         when(bodySpec.retrieve()).thenReturn(responseSpec);
         when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
-        when(responseSpec.body(JsonNode.class)).thenReturn(null);
+        when(responseSpec.body(JsonNode.class)).thenReturn(new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().set("key", new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("id", "synthetic-accepted")));
 
         UUID sellerId = UUID.randomUUID();
         String phone = "212600000000";
-        String mediaUrl = "https://images.unsplash.com/photo-123.jpg";
+        // Synthetic public IP avoids external DNS; HTTP remains mocked.
+        String mediaUrl = "https://8.8.8.8/photo-123.jpg";
         String caption = "Here is your product photo";
 
         evolutionApiService.sendMediaMessage(sellerId, phone, mediaUrl, "image", caption);
@@ -208,7 +225,7 @@ class EvolutionApiServiceTest {
         when(bodySpec.body(any(Object.class))).thenReturn(bodySpec);
         when(bodySpec.retrieve()).thenReturn(responseSpec);
         when(responseSpec.onStatus(any(), any())).thenReturn(responseSpec);
-        when(responseSpec.body(JsonNode.class)).thenReturn(null);
+        when(responseSpec.body(JsonNode.class)).thenReturn(new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().set("key", new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("id", "synthetic-accepted")));
 
         UUID sellerId = UUID.randomUUID();
         String phone = "212600000000";
@@ -245,11 +262,11 @@ class EvolutionApiServiceTest {
         when(bodySpecText.body(any(Object.class))).thenReturn(bodySpecText);
         when(bodySpecText.retrieve()).thenReturn(responseSpecText);
         when(responseSpecText.onStatus(any(), any())).thenReturn(responseSpecText);
-        when(responseSpecText.body(JsonNode.class)).thenReturn(null);
+        when(responseSpecText.body(JsonNode.class)).thenReturn(new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().set("key", new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("id", "synthetic-accepted")));
 
         UUID sellerId = UUID.randomUUID();
         String phone = "212600000000";
-        String mediaUrl = "https://images.unsplash.com/photo-broken.jpg";
+        String mediaUrl = "https://8.8.8.8/photo-broken.jpg";
         String caption = "Fallback caption";
 
         evolutionApiService.sendMediaMessage(sellerId, phone, mediaUrl, "image", caption);
@@ -334,6 +351,98 @@ class EvolutionApiServiceTest {
         evolutionApiService.deleteInstance("   ");
 
         verify(restClient, never()).delete();
+    }
+
+    @Test
+    void notificationAttemptDoesNotRetryAmbiguousTimeout() {
+        mockRestClientFailure(new ResourceAccessException("Synthetic timeout"));
+        assertThatThrownBy(() -> evolutionApiService.sendTextMessageOnce(UUID.randomUUID(),
+                "test-instance", "212600000001", "Synthetic notification"))
+                .isInstanceOf(ResourceAccessException.class);
+        verify(restClient, times(1)).post();
+    }
+
+    @Test
+    void notificationAttemptRequiresProviderMessageIdentifier() throws Exception {
+        mockTextResponse(new com.fasterxml.jackson.databind.ObjectMapper().readTree("{\"key\":{\"id\":\"synthetic-provider-id\"}}"));
+        assertThat(evolutionApiService.sendTextMessageOnce(UUID.randomUUID(), "test-instance",
+                "212600000001", "Synthetic notification")).isTrue();
+        verify(restClient, times(1)).post();
+    }
+
+    @Test
+    void normalTextDispatchReturnsTrueOnlyForProviderAcceptance() throws Exception {
+        mockTextResponse(new com.fasterxml.jackson.databind.ObjectMapper().readTree("{\"key\":{\"id\":\"synthetic-accepted\"}}"));
+        assertThat(evolutionApiService.sendTextMessage(UUID.randomUUID(), "212600000001", "Reply")).isTrue();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"null", "{}", "{\"status\":\"error\"}", "{\"error\":\"synthetic failure\"}"})
+    void normalTextDispatchRejectsUnconfirmedHttp200(String json) throws Exception {
+        mockTextResponse("null".equals(json) ? null : new com.fasterxml.jackson.databind.ObjectMapper().readTree(json));
+        assertThatThrownBy(() -> evolutionApiService.sendTextMessage(UUID.randomUUID(), "212600000001", "Reply"))
+                .isInstanceOf(EvolutionApiException.class);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"null", "{}", "{\"status\":\"error\"}", "{\"error\":\"synthetic failure\"}"})
+    void notificationAttemptRejectsUnconfirmedOrErrorHttp200(String json) throws Exception {
+        mockTextResponse("null".equals(json) ? null : new com.fasterxml.jackson.databind.ObjectMapper().readTree(json));
+        assertThatThrownBy(() -> evolutionApiService.sendTextMessageOnce(UUID.randomUUID(),
+                "test-instance", "212600000001", "Synthetic notification"))
+                .isInstanceOf(EvolutionApiException.class);
+        verify(restClient, times(1)).post();
+    }
+
+    @Test
+    void notificationRejectsChangedInstanceBeforeProviderSend() {
+        assertThatThrownBy(() -> evolutionApiService.sendTextMessageOnce(UUID.randomUUID(),
+                "foreign-instance", "212600000001", "Synthetic notification"))
+                .isInstanceOf(EvolutionApiException.class);
+        verify(restClient, never()).post();
+    }
+
+    @Test
+    void ownerLookupAcceptsOnlyConnectedExpectedInstancePhoneJid() throws Exception {
+        mockOwnerResponse("[{\"name\":\"foreign-instance\",\"connectionStatus\":\"open\",\"ownerJid\":\"212600000003@s.whatsapp.net\"},"
+                + "{\"name\":\"test-instance\",\"connectionStatus\":\"open\",\"ownerJid\":\"212600000002:4@s.whatsapp.net\"}]");
+        assertThat(evolutionApiService.getConnectedSenderNumber(UUID.randomUUID(), "test-instance"))
+                .contains("212600000002");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "[]", "{}",
+            "[{\"name\":\"foreign-instance\",\"connectionStatus\":\"open\",\"ownerJid\":\"212600000002@s.whatsapp.net\"}]",
+            "[{\"name\":\"test-instance\",\"connectionStatus\":\"close\",\"ownerJid\":\"212600000002@s.whatsapp.net\"}]",
+            "[{\"name\":\"test-instance\",\"connectionStatus\":\"open\",\"ownerJid\":\"17841400000123456@lid\"}]"
+    })
+    void ownerLookupNeverFabricatesMissingUnknownOrDisconnectedNumber(String json) throws Exception {
+        mockOwnerResponse(json);
+        assertThat(evolutionApiService.getConnectedSenderNumber(UUID.randomUUID(), "test-instance")).isEmpty();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void mockOwnerResponse(String json) throws Exception {
+        RestClient.RequestHeadersUriSpec getSpec = mock(RestClient.RequestHeadersUriSpec.class);
+        RestClient.ResponseSpec response = mock(RestClient.ResponseSpec.class);
+        when(restClient.get()).thenReturn(getSpec);
+        when(getSpec.uri(any(java.util.function.Function.class))).thenReturn(getSpec);
+        when(getSpec.retrieve()).thenReturn(response);
+        when(response.body(JsonNode.class)).thenReturn(new com.fasterxml.jackson.databind.ObjectMapper().readTree(json));
+    }
+
+    private void mockTextResponse(JsonNode json) {
+        RestClient.RequestBodyUriSpec postSpec = mock(RestClient.RequestBodyUriSpec.class);
+        RestClient.RequestBodySpec body = mock(RestClient.RequestBodySpec.class);
+        RestClient.ResponseSpec response = mock(RestClient.ResponseSpec.class);
+        when(restClient.post()).thenReturn(postSpec);
+        when(postSpec.uri(anyString(), anyString())).thenReturn(body);
+        when(body.contentType(any(MediaType.class))).thenReturn(body);
+        when(body.body(any(Object.class))).thenReturn(body);
+        when(body.retrieve()).thenReturn(response);
+        when(response.onStatus(any(), any())).thenReturn(response);
+        when(response.body(JsonNode.class)).thenReturn(json);
     }
 
     @SuppressWarnings("unchecked")

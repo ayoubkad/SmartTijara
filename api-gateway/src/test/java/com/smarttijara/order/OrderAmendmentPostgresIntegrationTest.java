@@ -244,6 +244,55 @@ class OrderAmendmentPostgresIntegrationTest {
         assertThatThrownBy(() -> orderService.createOrder(request("denied",List.of(denied)))).isInstanceOf(DiscountNotAllowedException.class);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"17841400000123456", "212600000099", "not-a-phone", "123"})
+    void instagramDeliveryPatchRejectsScopedIdentityAndInvalidPhoneWithoutSideEffects(String phone) {
+        var order=createOrder();
+        markInstagramConversation();
+        var req=new AmendOrderRequest(sellerId,conversationId,"invalid-ig-phone",order.orderNumber(),
+                mapper.valueToTree(cart(2)),null,mapper.valueToTree(phone),null,null);
+        assertThatThrownBy(() -> amendments.amend(req))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("INSTAGRAM_CHECKOUT_PHONE_REQUIRED");
+        assertThat(logs()).isZero();
+        assertThat(quantity(order.id())).isEqualTo(1);
+        assertThat(stock(productId)).isEqualTo(9);
+        assertThat(jdbcTemplate.queryForObject("SELECT delivery_phone FROM orders WHERE id=?",String.class,order.id()))
+                .isEqualTo("212600000001");
+        assertThat(jdbcTemplate.queryForObject("SELECT version FROM orders WHERE id=?",Long.class,order.id())).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT customer_phone FROM conversations WHERE id=?",String.class,conversationId)).isNull();
+    }
+
+    @Test void instagramAmendmentWithCollectedDeliveryPhonePreservesNullCustomerPhoneAndOneConfirmation() {
+        var order=createOrder();
+        markInstagramConversation();
+        var req=new AmendOrderRequest(sellerId,conversationId,"valid-ig-phone",order.orderNumber(),null,null,
+                mapper.valueToTree("0600000005"),null,null);
+        assertThat(amendments.amend(req).order().deliveryPhone()).isEqualTo("212600000005");
+        assertThat(amendments.amend(req).duplicate()).isTrue();
+        assertThat(logs()).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("SELECT customer_phone FROM conversations WHERE id=?",String.class,conversationId)).isNull();
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM seller_order_notifications WHERE order_id=?",Integer.class,order.id())).isEqualTo(1);
+    }
+
+    @Test void instagramCartAmendmentDoesNotRequireAParticipantPhoneOrReconfirm() {
+        var order=createOrder();
+        markInstagramConversation();
+        assertThat(amendments.amend(amendRequest("ig-cart",order.orderNumber(),cart(2),null)).amended()).isTrue();
+        assertThat(quantity(order.id())).isEqualTo(2);
+        assertThat(stock(productId)).isEqualTo(8);
+        assertThat(jdbcTemplate.queryForObject("SELECT customer_phone FROM conversations WHERE id=?",String.class,conversationId)).isNull();
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM seller_order_notifications WHERE order_id=?",Integer.class,order.id())).isEqualTo(1);
+    }
+
+    private void markInstagramConversation() {
+        UUID integration=UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO seller_integrations(id,seller_id,provider,provider_account_id,status) VALUES (?,?,'INSTAGRAM',?,'CONNECTED')",
+                integration,sellerId,integration.toString());
+        jdbcTemplate.update("UPDATE conversations SET channel='INSTAGRAM',integration_id=?,provider_external_id='212600000099',customer_phone=NULL WHERE id=? AND seller_id=?",
+                integration,conversationId,sellerId);
+    }
+
     @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Test void afterCommitOnlyAndAuditReservationRollsBackWithOuterTransaction() {
         var order=createOrder();

@@ -114,7 +114,8 @@ def test_prompt_marks_order_ids_as_internal_without_discarding_tool_context():
 
 @pytest.mark.parametrize("duplicate", [False, True])
 async def test_creation_response_keeps_internal_id_but_no_longer_formats_it_for_customer(duplicate):
-    data = {"orderNumber": ORDER, "duplicate": duplicate, "id": "internal-uuid"}
+    data = {"orderNumber": ORDER, "duplicate": duplicate, "id": "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10",
+            "sellerId": SELLER, "conversationId": CONVERSATION, "status": "CONFIRMED"}
     response = MagicMock(status_code=200 if duplicate else 201, content=b"json")
     response.json.return_value = data
     with patch("app.main.http_post", new_callable=AsyncMock, return_value=response) as post:
@@ -123,8 +124,9 @@ async def test_creation_response_keeps_internal_id_but_no_longer_formats_it_for_
             delivery_name="Client", delivery_phone="212712345678", city="Casa", address="Centre",
             items=[{"product_id": PRODUCT, "product_name": "ASUS ROG Zephyrus G14", "quantity": 1, "agreed_unit_price": 18700}],
         )
+    assert result.outcome == "SUCCESS"
     assert "CMD-" not in result
-    assert data["orderNumber"] == ORDER and data["id"] == "internal-uuid"
+    assert data["orderNumber"] == ORDER and data["id"] == "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10"
     payload = post.call_args.kwargs["json"]
     assert payload["conversationId"] == CONVERSATION
     assert payload["deliveryPhone"] == "212712345678"
@@ -200,6 +202,7 @@ async def test_single_and_batch_tool_calls_keep_id_while_final_response_hides_it
     args = {"order_number": ORDER, "desired_items": [{"product_id": PRODUCT, "quantity": 2}]} if tool == "amend_order" else {
         "delivery_name": "Client", "delivery_phone": "212712345678", "city": "Casa", "address": "Centre",
         "items": [{"product_id": PRODUCT, "product_name": "ASUS ROG Zephyrus G14", "quantity": 1}],
+        "confirmation": dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False),
     }
     raw_reply = json.dumps({"reply_text": f"تم تعديل الطلب ديالك {ORDER} بنجاح. المجموع: 18 700 MAD"})
     with ExitStack() as stack:
@@ -215,7 +218,7 @@ async def test_single_and_batch_tool_calls_keep_id_while_final_response_hides_it
         mock("redis_store.get_history", return_value=[])
         mock("redis_store.get_value", return_value=None)
         mock("redis_store.set_value")
-        mock("postgres_db.get_seller_products", return_value=[{"id": PRODUCT, "name": "ASUS ROG Zephyrus G14", "price": 18700}])
+        mock("postgres_db.get_products_by_ids", return_value=[{"id": PRODUCT, "name": "ASUS ROG Zephyrus G14", "price": 18700}])
         submit = mock("submit_order_to_gateway", return_value="تم تسجيل طلبك بنجاح.")
         amend = mock("amend_order_to_gateway", return_value=json.dumps({"orderNumber": ORDER, "amended": True}))
         if batch:

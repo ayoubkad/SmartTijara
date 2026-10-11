@@ -21,9 +21,13 @@ import jakarta.annotation.PreDestroy;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -57,7 +61,7 @@ public class MessageProcessingService {
     private static final Duration WHATSAPP_QRCODE_TTL = Duration.ofSeconds(60);
     private static final Duration WHATSAPP_QRCODE_ALERT_TTL = Duration.ofMinutes(30);
     private static final String SELLER_NAME_KEY_PREFIX = "smarttijara:seller:name:";
-    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v6:";
     private static final String WHATSAPP_STATUS_KEY_PREFIX = "smarttijara:wa:status:";
     private static final String WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX = "smarttijara:whatsapp:status:";
     private static final String WHATSAPP_QRCODE_KEY_PREFIX = "smarttijara:wa:qr:";
@@ -266,13 +270,14 @@ public class MessageProcessingService {
                     }
                 }
 
-                String processedKey = "smarttijara:webhook:processed:" + effectiveMessageId;
+                String webhookMessageScope = webhookMessageScope(sellerId, effectiveMessageId);
+                String processedKey = "smarttijara:webhook:processed:" + webhookMessageScope;
                 if (Boolean.TRUE.equals(redisTemplate.hasKey(processedKey))) {
                     log.debug("🔍 DEBUG WEBHOOK: Message already processed messageId={}", logSafe(effectiveMessageId));
                     continue;
                 }
 
-                String processingKey = "smarttijara:webhook:processing:" + effectiveMessageId;
+                String processingKey = "smarttijara:webhook:processing:" + webhookMessageScope;
                 String processingToken = UUID.randomUUID().toString();
 
                 try {
@@ -354,9 +359,11 @@ public class MessageProcessingService {
 
                         // Historical UI delivery must not wait for the AI worker's quiet window.
                         // Priority scoring remains in the existing worker batch (exactly once).
-                        conversationHistoryService.recordIncomingMessage(sellerId, senderPhone,
+                        var inboundRouting = conversationHistoryService.recordIncomingMessage(sellerId, senderPhone,
                                 streamData.get("customerName"), messageTextForClassification,
                                 conversationStatus, effectiveMessageId);
+                        streamData.put("conversationId", inboundRouting.conversationId().toString());
+                        streamData.put("aiEpoch", Long.toString(inboundRouting.aiEpoch()));
                         redisTemplate.opsForStream().add("chat:events", streamData);
                         invalidateDashboardOverviewCache(sellerId);
 
@@ -370,7 +377,7 @@ public class MessageProcessingService {
                             );
                         } catch (Exception exception) {
                             log.error("Failed to reopen conversation if resolved sellerId={} phone={} error={}",
-                                    sellerId, senderPhone, logSafe(exception.getMessage()));
+                                    sellerId, maskPhone(senderPhone), logSafe(exception.getMessage()));
                         }
 
                         redisTemplate.opsForValue().set(processedKey, "1", WEBHOOK_IDEMPOTENCE_TTL);
@@ -418,6 +425,17 @@ public class MessageProcessingService {
             redisTemplate.execute(RELEASE_PROCESSING_LOCK_SCRIPT, List.of(processingKey), processingToken);
         } catch (Exception exception) {
             log.warn("Failed to release webhook processing lease");
+        }
+    }
+
+    /** Provider IDs are opaque and only unique within the seller's WhatsApp integration. */
+    private static String webhookMessageScope(UUID sellerId, String messageId) {
+        try {
+            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(messageId.getBytes(StandardCharsets.UTF_8)));
+            return sellerId + ":WHATSAPP:" + digest;
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
         }
     }
 

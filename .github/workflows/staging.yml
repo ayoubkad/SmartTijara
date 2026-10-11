@@ -1,0 +1,120 @@
+name: Staging release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Full commit SHA that passed CI
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: smarttijara-staging
+  cancel-in-progress: false
+
+jobs:
+  release-check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      registry: ${{ steps.release.outputs.registry }}
+    steps:
+      - name: Verify immutable release and successful CI
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          STAGING_PUBLIC_ORIGIN: ${{ vars.STAGING_PUBLIC_ORIGIN }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'A full lowercase commit SHA is required.' >&2; exit 1; }
+          python3 -c 'import os,urllib.parse; u=urllib.parse.urlsplit(os.environ["STAGING_PUBLIC_ORIGIN"]); assert u.scheme=="https" and u.hostname and "staging" in u.hostname and not u.username and not u.password and u.path in {"","/"} and not u.query and not u.fragment, "Set STAGING_PUBLIC_ORIGIN to the stable staging HTTPS origin"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$RELEASE_SHA&status=success" > ci-runs.json
+          python3 -c 'import json,os; runs=json.load(open("ci-runs.json"))["workflow_runs"]; assert any(r["head_sha"]==os.environ["RELEASE_SHA"] and r["conclusion"]=="success" and r["head_repository"]["full_name"]==os.environ["GITHUB_REPOSITORY"] for r in runs), "This exact commit must pass the existing CI workflow first"'
+          printf 'sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          printf 'registry=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: release-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: api-gateway
+            context: api-gateway
+          - service: ai-service
+            context: ai-service
+          - service: web-widget
+            context: web-widget
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-check.outputs.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.context }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ needs.release-check.outputs.registry }}/${{ matrix.service }}:${{ needs.release-check.outputs.sha }}
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.STAGING_PUBLIC_ORIGIN }}
+          cache-from: type=gha,scope=staging-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=staging-${{ matrix.service }}
+
+  deploy:
+    needs: [release-check, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-check.outputs.sha }}
+      - name: Prepare pinned SSH connection and release bundle
+        env:
+          STAGING_SSH_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          STAGING_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          STAGING_SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          STAGING_SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$STAGING_SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ && "$STAGING_SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo 'Configure the staging SSH host and user.' >&2; exit 1; }
+          [[ -n "$STAGING_SSH_KEY" && -n "$STAGING_KNOWN_HOSTS" ]] || { echo 'Configure the private SSH key and pinned host key.' >&2; exit 1; }
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$STAGING_SSH_KEY" > "$HOME/.ssh/staging_key"
+          printf '%s\n' "$STAGING_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          tar -czf staging-release.tgz docker-compose.staging.yml infrastructure/staging scripts/staging scripts/db postgres-init monitoring/prometheus/rules monitoring/prometheus/alerts monitoring/grafana/provisioning monitoring/grafana/dashboards
+      - name: Deploy isolated staging and run internal readiness checks
+        env:
+          RELEASE_SHA: ${{ needs.release-check.outputs.sha }}
+          IMAGE_REGISTRY: ${{ needs.release-check.outputs.registry }}
+          STAGING_SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          STAGING_SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+        run: |
+          set -euo pipefail
+          remote="$STAGING_SSH_USER@$STAGING_SSH_HOST"
+          ssh_opts=(-i "$HOME/.ssh/staging_key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
+          release_dir="/opt/smarttijara-staging/releases/$RELEASE_SHA"
+          ssh "${ssh_opts[@]}" "$remote" "mkdir -p '$release_dir'"
+          scp "${ssh_opts[@]}" staging-release.tgz "$remote:$release_dir/release.tgz"
+          ssh "${ssh_opts[@]}" "$remote" "cd '$release_dir' && tar -xzf release.tgz && chmod 700 scripts/staging/*.sh && STAGING_ENV_FILE=/etc/smarttijara/staging.env STAGING_STATE_DIR=/opt/smarttijara-staging/state bash scripts/staging/staging.sh deploy '$IMAGE_REGISTRY/api-gateway:$RELEASE_SHA' '$IMAGE_REGISTRY/ai-service:$RELEASE_SHA' '$IMAGE_REGISTRY/web-widget:$RELEASE_SHA'"
+      - name: Remove runner SSH credentials
+        if: always()
+        run: |
+          unlink "$HOME/.ssh/staging_key" 2>/dev/null || true

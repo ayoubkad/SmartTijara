@@ -1,0 +1,48 @@
+{
+  "label": "VERIFIED",
+  "scope": "existing local containers; point-in-time observation, no workload benchmark",
+  "observed_at_utc": "2026-10-08T14:59:11.864762+00:00",
+  "services": [
+    {
+      "Name": "smarttijara_fastapi",
+      "MemUsage": "663.4MiB / 7.748GiB",
+      "CPUPerc": "0.22%"
+    },
+    {
+      "Name": "smarttijara_fastapi_worker",
+      "MemUsage": "700.5MiB / 7.748GiB",
+      "CPUPerc": "0.24%"
+    },
+    {
+      "Name": "smarttijara_api_gateway",
+      "MemUsage": "643.9MiB / 7.748GiB",
+      "CPUPerc": "0.50%"
+    },
+    {
+      "Name": "smarttijara_postgres",
+      "MemUsage": "67.91MiB / 4GiB",
+      "CPUPerc": "0.24%"
+    },
+    {
+      "Name": "smarttijara_web_widget",
+      "MemUsage": "69.48MiB / 7.748GiB",
+      "CPUPerc": "0.00%"
+    },
+    {
+      "Name": "smarttijara_evolution",
+      "MemUsage": "487.7MiB / 1GiB",
+      "CPUPerc": "1.53%"
+    },
+    {
+      "Name": "smarttijara_redis",
+      "MemUsage": "18.16MiB / 7.748GiB",
+      "CPUPerc": "0.67%"
+    }
+  ],
+  "engine_cpu_count": 10,
+  "engine_memory_bytes": 8319504384,
+  "engine_architecture": "aarch64",
+  "staging_core_memory_limits_gib": 11.75,
+  "optional_monitoring_limits_gib": 0.875,
+  "staging_deployed": false
+}

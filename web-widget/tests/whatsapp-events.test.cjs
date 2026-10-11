@@ -43,6 +43,7 @@ function setup() {
   const { useWhatsAppEventStream } = loadTypescript('hooks/useWhatsAppEventStream.ts', {
     '@tanstack/react-query': { useQueryClient: () => client },
     '@/lib/api': api,
+    '@/lib/aiApi': loadTypescript('lib/aiApi.ts'),
     '@/hooks/useAuthSession': authHook,
     '@/lib/refreshQueue': refreshQueue,
     '@/lib/sellerProfile': {

@@ -1,0 +1,38 @@
+{
+    servers :8765 {
+        # cloudflared connects locally; preserve its HTTPS forwarding headers.
+        trusted_proxies static 127.0.0.1/32 ::1/128
+        trusted_proxies_strict
+    }
+}
+
+:8765 {
+
+    # Dashboard AI reads use their own same-origin namespace.
+    @aiDashboard {
+        method GET
+        path /ai-api/api/v1/settings/whatsapp-status /ai-api/api/v1/dashboard/overview /ai-api/api/v1/settings/whatsapp-events
+    }
+
+    handle @aiDashboard {
+        uri strip_prefix /ai-api
+        reverse_proxy 127.0.0.1:8001
+    }
+
+    # Keep unrelated FastAPI endpoints outside the public dashboard proxy.
+    handle /ai-api/* {
+        respond 404
+    }
+
+    # Backend Spring Boot
+    @backend path /health /api/* /actuator/* /oauth2/* /login/oauth2/*
+
+    handle @backend {
+        reverse_proxy 127.0.0.1:8080
+    }
+
+    # Tout le reste → Next.js
+    handle {
+        reverse_proxy 127.0.0.1:3000
+    }
+}

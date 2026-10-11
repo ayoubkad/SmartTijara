@@ -10,9 +10,12 @@ import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.ConversationAiTurnService;
+import com.smarttijara.conversation.AiReplyMetadata;
 import com.smarttijara.conversation.FailedAgentReplyService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.time.Duration;
@@ -23,6 +26,7 @@ import java.util.concurrent.RejectedExecutionException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -52,21 +56,60 @@ public class InternalChatController {
     @Qualifier("aiCallExecutor")
     private final ThreadPoolTaskExecutor aiCallExecutor;
 
+    private ConversationAiTurnService providerAiTurns;
+
+    @Autowired(required = false)
+    public void setProviderAiTurns(ConversationAiTurnService providerAiTurns) {
+        this.providerAiTurns = providerAiTurns;
+    }
+
     public record SendReplyRequest(
             @NotNull UUID sellerId,
-            @NotBlank @Size(max = 32) String phone,
+            @Size(max = 32) String phone,
             @NotBlank @Size(max = 8_000) String agentReply,
             @Size(max = 2_000) String mediaUrl,
             @Size(max = 64) String mediaType,
-            @Size(max = 256) String sourceMessageId,
-            @Size(max = 256) String clientMessageId
+            @Size(max = 512) String sourceMessageId,
+            @Size(max = 256) String clientMessageId,
+            @Size(max = 20) String channel,
+            UUID conversationId,
+            UUID requestId,
+            Boolean escalationNotice,
+            @Min(0) Long aiEpoch,
+            @Size(max = 20) String generationOutcome,
+            @Size(max = 40) String failureCategory
     ) {
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
+                String mediaType, String sourceMessageId, String clientMessageId, String channel,
+                UUID conversationId, UUID requestId, Boolean escalationNotice, Long aiEpoch) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, clientMessageId,
+                    channel, conversationId, requestId, escalationNotice, aiEpoch, null, null);
+        }
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
+                String mediaType, String sourceMessageId, String clientMessageId, String channel,
+                UUID conversationId, UUID requestId, Boolean escalationNotice) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, clientMessageId,
+                    channel, conversationId, requestId, escalationNotice, null);
+        }
         public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl, String mediaType) {
-            this(sellerId, phone, agentReply, mediaUrl, mediaType, null, null);
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, null, null, null, null, null, null);
         }
 
         public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl, String mediaType, String sourceMessageId) {
-            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, null);
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, null, null, null, null, null);
+        }
+
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
+                String mediaType, String sourceMessageId, String clientMessageId) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, clientMessageId,
+                    null, null, null, null);
+        }
+
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
+                String mediaType, String sourceMessageId, String clientMessageId, String channel,
+                UUID conversationId, UUID requestId) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, clientMessageId,
+                    channel, conversationId, requestId, null);
         }
 
         public String resolvedSourceMessageId() {
@@ -100,22 +143,62 @@ public class InternalChatController {
 
     @PostMapping("/api/internal/chat/send-reply")
     public ResponseEntity<Void> sendReply(@Valid @RequestBody SendReplyRequest request) {
+        AiReplyMetadata metadata = AiReplyMetadata.from(request.generationOutcome(), request.failureCategory());
+        if (metadata.degraded() && (Boolean.TRUE.equals(request.escalationNotice())
+                || StringUtils.hasText(request.mediaUrl()) || StringUtils.hasText(request.mediaType())))
+            throw badRequest("Invalid degraded reply request.");
+        if ("INSTAGRAM".equals(request.channel())) {
+            if (request.conversationId() == null || request.requestId() == null
+                    || !StringUtils.hasText(request.sourceMessageId())
+                    || StringUtils.hasText(request.phone()) || StringUtils.hasText(request.mediaUrl())
+                    || StringUtils.hasText(request.mediaType()) || Boolean.TRUE.equals(request.escalationNotice())
+                    || request.aiEpoch() != null) {
+                throw badRequest("Invalid provider reply request.");
+            }
+            if (providerAiTurns == null) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI_PROVIDER_UNAVAILABLE");
+            }
+            String outcome;
+            if (metadata.legacy()) {
+                providerAiTurns.sendReply(request.sellerId(), request.conversationId(), request.sourceMessageId(),
+                        request.requestId(), CustomerMessageSanitizer.forCustomer(request.agentReply()));
+                outcome = "UNKNOWN";
+            } else {
+                outcome = providerAiTurns.sendReply(request.sellerId(), request.conversationId(), request.sourceMessageId(),
+                        request.requestId(), CustomerMessageSanitizer.forCustomer(request.agentReply()), metadata);
+            }
+            return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", outcome).build();
+        }
+        if ((StringUtils.hasText(request.channel()) && !"WHATSAPP".equals(request.channel()))
+                || !StringUtils.hasText(request.phone()) || request.requestId() != null
+                || (request.conversationId() == null) != (request.aiEpoch() == null)) {
+            throw badRequest("Invalid WhatsApp reply request.");
+        }
         conversationService.requireWhatsAppAvailable(request.sellerId());
         String customerReply = CustomerMessageSanitizer.forCustomer(request.agentReply());
         log.info("📩 Internal request to send reply: sellerId={}, phone={}",
                 request.sellerId(), LogSanitizer.maskPhone(request.phone()));
 
         String sourceMsgId = request.resolvedSourceMessageId();
+        if (metadata.degraded() && !StringUtils.hasText(sourceMsgId))
+            throw badRequest("Degraded reply requires a source message.");
         if (StringUtils.hasText(sourceMsgId)) {
             String dedupReplyKey = "smarttijara:dedup:reply:" + request.sellerId() + ":" + sourceMsgId;
             try {
-                Boolean isNewReply = redisTemplate.opsForValue().setIfAbsent(dedupReplyKey, "1", Duration.ofSeconds(60));
+                Boolean isNewReply = redisTemplate.opsForValue().setIfAbsent(dedupReplyKey, "1",
+                        metadata.degraded() ? Duration.ofDays(30) : Duration.ofSeconds(60));
+                if (metadata.degraded() && isNewReply == null)
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "DEGRADED_REPLY_RESERVATION_UNAVAILABLE");
                 if (Boolean.FALSE.equals(isNewReply)) {
                     log.info("⏩ [Reply Deduplication] Skipping duplicate outgoing reply dispatch sellerId={}, phone={}, sourceMessageId={}",
                             request.sellerId(), LogSanitizer.maskPhone(request.phone()), sourceMsgId);
-                    return ResponseEntity.ok().build();
+                    return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", "SKIPPED").build();
                 }
             } catch (Exception e) {
+                if (metadata.degraded()) {
+                    log.warn("WHATSAPP_AI_REPLY_SKIPPED sellerId={} reason=DEGRADED_REPLY_RESERVATION_UNAVAILABLE", request.sellerId());
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "DEGRADED_REPLY_RESERVATION_UNAVAILABLE");
+                }
                 log.warn("⚠️ [Reply Deduplication Fail-Open] Redis error during reply deduplication check for sellerId={}, sourceMessageId={}: {}. Proceeding with dispatch.",
                         request.sellerId(), sourceMsgId, e.getMessage());
             }
@@ -123,51 +206,44 @@ public class InternalChatController {
         
         try {
             CompletableFuture.runAsync(() -> {
-            // Phase 1: Local DB Persistence (Deterministic)
             try {
-                conversationService.requireWhatsAppAvailable(request.sellerId());
-                conversationService.recordAiReply(request.sellerId(), request.phone(), customerReply);
-            } catch (Exception dbEx) {
-                log.error("🚨 [Critical DB Failure] AI reply could not be recorded in history for phone={}. Aborting to prevent split-state: {}", 
-                        LogSanitizer.maskPhone(request.phone()), dbEx.getClass().getSimpleName());
-                // The database is likely unavailable or a severe integrity issue occurred.
-                // We abort early so we don't dispatch an orphaned message to WhatsApp.
-                return;
-            }
-
-            // Phase 2: External Network Dispatch (Strictly for DLQ routing)
-            try {
-                String remoteJid = request.phone().contains("@") ? request.phone() : request.phone() + "@s.whatsapp.net";
-                if (StringUtils.hasText(request.mediaUrl())) {
-                    evolutionApiService.sendMediaMessage(
-                            request.sellerId(),
-                            remoteJid,
-                            request.mediaUrl().trim(),
-                            request.mediaType(),
-                            customerReply
-                    );
+                if (!metadata.legacy()) {
+                    conversationService.dispatchWhatsAppAiReply(request.sellerId(), request.phone(), customerReply,
+                            request.mediaUrl(), request.mediaType(), Boolean.TRUE.equals(request.escalationNotice()),
+                            request.conversationId(), request.aiEpoch(), metadata);
+                } else if (request.aiEpoch() == null) {
+                    conversationService.dispatchWhatsAppAiReply(request.sellerId(), request.phone(), customerReply,
+                            request.mediaUrl(), request.mediaType(), Boolean.TRUE.equals(request.escalationNotice()));
                 } else {
-                    evolutionApiService.sendTextMessage(request.sellerId(), remoteJid, customerReply);
+                    conversationService.dispatchWhatsAppAiReply(request.sellerId(), request.phone(), customerReply,
+                            request.mediaUrl(), request.mediaType(), Boolean.TRUE.equals(request.escalationNotice()),
+                            request.conversationId(), request.aiEpoch());
                 }
-            } catch (Exception netEx) {
-                log.warn("⚠️ [Network Delivery Failure] WhatsApp dispatch failed, routing to DB Dead-Letter Queue for phone={}", 
-                        LogSanitizer.maskPhone(request.phone()));
-                
-                // Truncation protection for DB bounds
-                String safeErrorMessage = netEx.getMessage() != null ? netEx.getMessage() : "Unknown Network Error";
-                if (safeErrorMessage.length() > 500) {
-                    safeErrorMessage = safeErrorMessage.substring(0, 500);
+            } catch (Exception dispatchError) {
+                if (dispatchError instanceof ResponseStatusException status
+                        && "WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED".equals(status.getReason())) {
+                    log.error("WHATSAPP_AI_REPLY_HISTORY_FAILED sellerId={} reason=PROVIDER_ALREADY_ACCEPTED",
+                            request.sellerId());
+                    return;
                 }
-
+                log.warn("WHATSAPP_AI_REPLY_FAILED sellerId={} reason={}",
+                        request.sellerId(), dispatchError.getClass().getSimpleName());
                 try {
-                    failedAgentReplyService.saveFailedReply(
-                            request.sellerId(), 
-                            request.phone(), 
-                            customerReply,
-                            safeErrorMessage
-                    );
+                    if (!metadata.legacy()) {
+                        failedAgentReplyService.saveFailedReply(request.sellerId(), request.phone(), customerReply,
+                                dispatchError.getClass().getSimpleName(), Boolean.TRUE.equals(request.escalationNotice()),
+                                request.conversationId(), request.aiEpoch(), metadata);
+                    } else if (request.aiEpoch() == null) {
+                        failedAgentReplyService.saveFailedReply(request.sellerId(), request.phone(), customerReply,
+                                dispatchError.getClass().getSimpleName(), Boolean.TRUE.equals(request.escalationNotice()));
+                    } else {
+                        failedAgentReplyService.saveFailedReply(request.sellerId(), request.phone(), customerReply,
+                                dispatchError.getClass().getSimpleName(), Boolean.TRUE.equals(request.escalationNotice()),
+                                request.conversationId(), request.aiEpoch());
+                    }
                 } catch (Exception dlqEx) {
-                    log.error("🛑 [DLQ Failure] Could not write to Dead-Letter Queue: {}", dlqEx.getMessage(), dlqEx);
+                    log.error("WHATSAPP_AI_REPLY_DLQ_FAILED sellerId={} reason={}",
+                            request.sellerId(), dlqEx.getClass().getSimpleName());
                 }
             }
             }, aiCallExecutor);
@@ -176,7 +252,7 @@ public class InternalChatController {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
         
-        return ResponseEntity.ok().build();
+        return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", "QUEUED").build();
     }
 
     @PostMapping("/api/internal/chat/log-message")

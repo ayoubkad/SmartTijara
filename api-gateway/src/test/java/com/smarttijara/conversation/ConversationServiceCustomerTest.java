@@ -91,6 +91,36 @@ class ConversationServiceCustomerTest {
     }
 
     @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void degradedClassificationSurvivesExistingRedisHistorySseAndDashboardReload() throws Exception {
+        UUID conversationId = UUID.randomUUID();
+        var metadata = AiReplyMetadata.from("DEGRADED", "QUOTA_OR_RATE_LIMIT");
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(1L);
+        when(redisTemplate.opsForStream()).thenReturn(streamOperations);
+        when(streamOperations.add(anyString(), anyMap())).thenReturn(RecordId.of("1-0"));
+        conversationService.appendHistory(sellerId, "212600000000", "AI", "Safe fallback", "synthetic-fallback",
+                Instant.EPOCH, conversationId, null, metadata);
+        var stored = ArgumentCaptor.forClass(String.class);
+        verify(redisTemplate).execute(any(RedisScript.class), anyList(), anyString(), anyString(), stored.capture());
+        var event = ArgumentCaptor.forClass(Map.class);
+        verify(streamOperations).add(anyString(), event.capture());
+        var eventMessage = objectMapper.readTree((String) event.getValue().get("data")).path("message");
+        assertThat(eventMessage.path("generationOutcome").asText()).isEqualTo("DEGRADED");
+        assertThat(eventMessage.path("failureCategory").asText()).isEqualTo("QUOTA_OR_RATE_LIMIT");
+        Conversation conversation = new Conversation();
+        conversation.setId(conversationId); conversation.setSellerId(sellerId); conversation.setCustomerPhone("212600000000");
+        conversation.setStatus("AI_HANDLING");
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
+        when(redisTemplate.opsForList()).thenReturn(listOperations);
+        when(listOperations.size(anyString())).thenReturn(1L);
+        when(listOperations.range(anyString(), anyLong(), anyLong())).thenReturn(List.of(stored.getValue()));
+        var loaded = conversationService.detail(sellerId, conversationId, null, 20).messages().getFirst();
+        assertThat(loaded.generationOutcome()).isEqualTo("DEGRADED");
+        assertThat(loaded.failureCategory()).isEqualTo("QUOTA_OR_RATE_LIMIT");
+        assertThat(loaded.content()).isEqualTo("Safe fallback");
+    }
+
+    @Test
     void createCustomerAllowsNullOrEmptyName() {
         String phone = "0658957078";
         String normalizedPhone = "212658957078";
@@ -118,7 +148,7 @@ class ConversationServiceCustomerTest {
         assertThat(summary.customerPhone()).isEqualTo(normalizedPhone);
         assertThat(summary.customerName()).isNull();
         verify(conversationRepository).save(any(Conversation.class));
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -212,12 +242,13 @@ class ConversationServiceCustomerTest {
     void resolveMarksConversationResolvedAndInvalidatesDashboardCache() {
         UUID conversationId = UUID.randomUUID();
         stubConversationPublish();
+        when(redisTemplate.execute(any(RedisScript.class), anyList())).thenReturn(1L);
         Conversation existing = conversation(conversationId, "212658957078");
         existing.setStatus(MessageClassifier.HOT_LEAD);
         existing.setPriorityScore(20);
         existing.setPreviousStatus(MessageClassifier.REQUIRES_ATTENTION);
 
-        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
+        when(conversationRepository.lockBySellerIdAndId(sellerId, conversationId))
                 .thenReturn(Optional.of(existing));
         when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -228,7 +259,7 @@ class ConversationServiceCustomerTest {
         assertThat(existing.getPreviousStatus()).isNull();
         assertThat(existing.getLastActivity()).isNotNull();
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -239,8 +270,9 @@ class ConversationServiceCustomerTest {
         existing.setStatus(MessageClassifier.RESOLVED);
         existing.setPriorityScore(0);
 
-        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
-                .thenReturn(Optional.of(existing));
+        when(conversationRepository.findOwnedWhatsAppIdByPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.of(conversationId));
+        when(conversationRepository.lockBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(existing));
         when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         ConversationDTOs.ConversationSummary result = conversationService.upsert(
@@ -261,7 +293,7 @@ class ConversationServiceCustomerTest {
         assertThat(result.lastMessageRole()).isEqualTo("CUSTOMER");
         assertThat(result.lastMessageId()).isEqualTo("wa-new-message");
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -272,8 +304,9 @@ class ConversationServiceCustomerTest {
         existing.setStatus(MessageClassifier.HOT_LEAD);
         existing.setPriorityScore(20);
 
-        when(conversationRepository.findBySellerIdAndCustomerPhone(sellerId, "212658957078"))
-                .thenReturn(Optional.of(existing));
+        when(conversationRepository.findOwnedWhatsAppIdByPhone(sellerId, "212658957078"))
+                .thenReturn(Optional.of(conversationId));
+        when(conversationRepository.lockBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(existing));
         when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         ConversationDTOs.ConversationSummary result = conversationService.upsert(
@@ -321,7 +354,7 @@ class ConversationServiceCustomerTest {
         assertThat(existing.getLastMessageId()).isEqualTo("wa-reopen-msg");
         assertThat(existing.getPreviousStatus()).isNull();
         verify(conversationRepository).save(existing);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -361,7 +394,7 @@ class ConversationServiceCustomerTest {
 
         verify(conversationRepository).delete(existing);
         verify(redisTemplate).delete(startsWith("session:")); // historyKey cleanup
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test

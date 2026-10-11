@@ -52,6 +52,7 @@ class ConversationConnectivityTest {
         conversation.setLastMessageRole("CUSTOMER");
         conversation.setLastMessageId("history-1");
         when(conversations.findBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
+        when(conversations.lockBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
     }
 
     @ParameterizedTest

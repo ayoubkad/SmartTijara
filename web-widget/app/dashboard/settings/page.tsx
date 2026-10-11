@@ -7,6 +7,7 @@ import { fetchSellerProfile } from '@/lib/sellerProfile';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { AxiosError } from 'axios';
 import { WhatsAppSettingsControls } from '@/components/WhatsAppDegradedMode';
+import { InstagramSettingsControls } from '@/components/InstagramSettingsControls';
 import {
   User,
   Mail,
@@ -117,8 +118,9 @@ export default function SettingsPage() {
 
   return (
     <div className="ui-page mx-auto w-full max-w-6xl">
-      <PageHeader title="Paramètres" description="Gérez votre profil et consultez votre abonnement." />
+      <PageHeader title="Paramètres" description="Gérez vos connexions, votre profil et votre abonnement." />
       <WhatsAppSettingsControls />
+      <InstagramSettingsControls />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
         <nav className="space-y-2 lg:sticky lg:top-6 lg:self-start" aria-label="Sections des paramètres">

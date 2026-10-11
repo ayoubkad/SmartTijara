@@ -8,10 +8,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -21,6 +26,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.connection.Message;
 import org.springframework.data.redis.connection.MessageListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
@@ -100,6 +108,32 @@ class ConversationSseBrokerTest {
         }
     }
 
+    @Test
+    void malformedPubSubDoesNotLogPrivatePayloadOrParserException() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ConversationSseBroker.class);
+        ListAppender<ILoggingEvent> captured = new ListAppender<>();
+        captured.start();
+        logger.addAppender(captured);
+        try (var emitters = mockConstruction(SseEmitter.class, (emitter, context) -> captureCallbacks(emitter))) {
+            broker.register(UUID.randomUUID());
+            ArgumentCaptor<MessageListener> subscriber = ArgumentCaptor.forClass(MessageListener.class);
+            verify(listeners).addMessageListener(subscriber.capture(), any(ChannelTopic.class));
+            Message malformed = mock(Message.class);
+            when(malformed.getBody()).thenReturn("{\"payload\":syntheticPrivateCustomerMarker}".getBytes(StandardCharsets.UTF_8));
+            subscriber.getValue().onMessage(malformed, null);
+
+            assertThat(captured.list).hasSize(1);
+            assertThat(captured.list.getFirst().getFormattedMessage())
+                    .contains("errorType=JsonParseException")
+                    .doesNotContain("syntheticPrivateCustomerMarker", "payload");
+            assertThat(captured.list.getFirst().getThrowableProxy()).isNull();
+            assertThat(active()).isEqualTo(1); // Invalid input does not drop a healthy subscriber.
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
+        }
+    }
+
     private void captureCallbacks(SseEmitter emitter) {
         Callbacks captured = new Callbacks();
         callbacks.add(captured);
@@ -114,7 +148,7 @@ class ConversationSseBrokerTest {
     private double active() { return meters.get("gateway.sse.active").gauge().value(); }
     private double closed(String reason) { return meters.get("gateway.sse.closed").tag("reason", reason).counter().count(); }
 
-    private static final class Callbacks {
+    static final class Callbacks {
         private Runnable completion;
         private Runnable timeout;
         private Consumer<Throwable> error;

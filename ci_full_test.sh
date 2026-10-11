@@ -309,13 +309,15 @@ fi
 echo "  Submitting order notification for sellerA..."
 NOTIFY_CODE=$($CURL -s -o /dev/null -w "%{http_code}" -X POST "${API_GATEWAY_URL}/api/webhook/notify-seller" \
   -H 'Content-Type: application/json' \
-  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
+  -H "${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}: ${SMARTTIJARA_INTERNAL_API_SECRET:?Configure the CI internal service secret}" \
+  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"customerPhone\":\"212658957078\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"quantity\":1,\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
 [[ "$NOTIFY_CODE" == "200" ]] && _pass "notify-seller endpoint accepts valid order" || _fail "notify-seller returned ${NOTIFY_CODE}"
 
 echo "  Verifying idempotency (duplicate order)..."
 DUP_CODE=$($CURL -s -o /dev/null -w "%{http_code}" -X POST "${API_GATEWAY_URL}/api/webhook/notify-seller" \
   -H 'Content-Type: application/json' \
-  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
+  -H "${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}: ${SMARTTIJARA_INTERNAL_API_SECRET:?Configure the CI internal service secret}" \
+  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"customerPhone\":\"212658957078\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"quantity\":1,\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
 [[ "$DUP_CODE" == "200" ]] && _pass "duplicate order suppressed (idempotent)" || _fail "duplicate order not idempotent (code=${DUP_CODE})"
 echo ""
 

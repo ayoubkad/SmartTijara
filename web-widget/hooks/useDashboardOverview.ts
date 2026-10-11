@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api, { authStorage, conversationStreamUrl } from '@/lib/api';
+import { AI_API_BASE_URL } from '@/lib/aiApi';
 import type { WhatsAppConnectivityState } from '@/lib/whatsappConnectivity';
 import { subscribeToEventStream } from '@/lib/eventStream';
 import { useAuthSession } from '@/hooks/useAuthSession';
@@ -28,8 +29,10 @@ export interface DailyPoint {
 
 export interface UrgentConversation {
   id: string;
+  channel: 'WHATSAPP' | 'INSTAGRAM';
+  providerExternalId: string | null;
   customerName: string;
-  phone: string;
+  phone: string | null;
   lastMessageContent: string;
   classification: string;
   updatedAt: string;
@@ -93,19 +96,19 @@ interface DashboardOverviewApiResponse {
   customers_count?: number;
   urgent_conversations?: Array<{
     id: string;
+    channel?: 'WHATSAPP' | 'INSTAGRAM';
+    provider_external_id?: string | null;
     customer_name: string | null;
-    phone: string;
+    phone: string | null;
     last_message_content: string | null;
     classification: string;
     updated_at: string;
   }>;
 }
 
-const AI_API_BASE = process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001';
-
 async function fetchDashboardOverview(merchantId: string, signal: AbortSignal): Promise<DashboardOverview> {
   const response = await api.get<DashboardOverviewApiResponse>('/api/v1/dashboard/overview', {
-    baseURL: AI_API_BASE,
+    baseURL: AI_API_BASE_URL,
     params: { merchant_id: merchantId },
     signal,
   });
@@ -167,8 +170,10 @@ async function fetchDashboardOverview(merchantId: string, signal: AbortSignal): 
     customers_count: Number(data.customers_count ?? 0),
     urgent_conversations: (data.urgent_conversations ?? []).map((c) => ({
       id: c.id,
-      customerName: c.customer_name || c.phone || 'Client Inconnu',
-      phone: c.phone,
+      channel: c.channel ?? 'WHATSAPP',
+      providerExternalId: c.provider_external_id ?? null,
+      customerName: c.customer_name?.trim() || (c.channel === 'INSTAGRAM' ? 'Client Instagram' : c.phone || 'Client Inconnu'),
+      phone: c.channel === 'INSTAGRAM' ? null : c.phone,
       lastMessageContent: c.last_message_content || '',
       classification: c.classification,
       updatedAt: c.updated_at,
@@ -201,6 +206,8 @@ export function useDashboardRealtime(sellerId: string | null, generation?: numbe
 
     const stopConversations = subscribeToEventStream(conversationStreamUrl(), {
       gracePeriodMs: 0,
+      // Redis replay is bounded; every connection reconciles authoritative data.
+      onOpen: invalidate,
       events: {
         'order.created': invalidate,
         'order.updated': invalidate,

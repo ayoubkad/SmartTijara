@@ -16,6 +16,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.SellerService;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.ConversationAiTurnService;
+import com.smarttijara.conversation.AiReplyMetadata;
 import com.smarttijara.conversation.FailedAgentReplyService;
 import java.time.Duration;
 import java.time.Instant;
@@ -60,6 +62,8 @@ class InternalChatControllerTest {
     private ValueOperations<String, String> valueOperations;
     @Mock
     private ThreadPoolTaskExecutor aiCallExecutor;
+    @Mock
+    private ConversationAiTurnService providerAiTurns;
 
     private InternalChatController internalChatController;
 
@@ -86,6 +90,126 @@ class InternalChatControllerTest {
                 redisTemplate,
                 aiCallExecutor
         );
+        internalChatController.setProviderAiTurns(providerAiTurns);
+    }
+
+    @Test
+    void instagramReplyUsesOwnedProviderTurnWithoutWhatsAppAvailabilityOrSender() {
+        UUID sellerId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
+        var response = internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                sellerId, null, "Reply", null, null, "mid.source", null, "INSTAGRAM", conversationId, requestId));
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(providerAiTurns).sendReply(sellerId, conversationId, "mid.source", requestId, "Reply");
+        org.mockito.Mockito.verifyNoInteractions(evolutionApiService, conversationService,
+                failedAgentReplyService, aiCallExecutor);
+    }
+
+    @Test void instagramDegradedReplyReportsActualSynchronousProviderAcceptance() {
+        UUID seller = UUID.randomUUID(), conversation = UUID.randomUUID(), request = UUID.randomUUID();
+        var metadata = AiReplyMetadata.from("DEGRADED", "QUOTA_OR_RATE_LIMIT");
+        when(providerAiTurns.sendReply(seller, conversation, "synthetic-source", request, "Safe fallback", metadata)).thenReturn("SENT");
+        var result = internalChatController.sendReply(new InternalChatController.SendReplyRequest(seller, null,
+                "Safe fallback", null, null, "synthetic-source", null, "INSTAGRAM", conversation, request,
+                false, null, "DEGRADED", "QUOTA_OR_RATE_LIMIT"));
+        assertThat(result.getHeaders().getFirst("X-SmartTijara-Reply-Outcome")).isEqualTo("SENT");
+        verify(providerAiTurns).sendReply(seller, conversation, "synthetic-source", request, "Safe fallback", metadata);
+        org.mockito.Mockito.verifyNoInteractions(evolutionApiService, conversationService, failedAgentReplyService, aiCallExecutor);
+    }
+
+    @Test void whatsAppDegradedReplyAcknowledgesQueueAndRetainsEpochAndMetadata() {
+        UUID seller = UUID.randomUUID(), conversation = UUID.randomUUID();
+        var metadata = AiReplyMetadata.from("DEGRADED", "QUOTA_OR_RATE_LIMIT");
+        var result = internalChatController.sendReply(new InternalChatController.SendReplyRequest(seller, "212600000000",
+                "Safe fallback", null, null, "synthetic-source", null, "WHATSAPP", conversation, null,
+                false, 2L, "DEGRADED", "QUOTA_OR_RATE_LIMIT"));
+        assertThat(result.getHeaders().getFirst("X-SmartTijara-Reply-Outcome")).isEqualTo("QUEUED");
+        verify(valueOperations).setIfAbsent("smarttijara:dedup:reply:" + seller + ":synthetic-source", "1", Duration.ofDays(30));
+        verify(conversationService).dispatchWhatsAppAiReply(seller, "212600000000", "Safe fallback", null, null,
+                false, conversation, 2L, metadata);
+    }
+
+    @Test void whatsAppDegradedDuplicateNeverQueuesASecondFallback() {
+        UUID seller = UUID.randomUUID(), conversation = UUID.randomUUID();
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(false);
+        var result = internalChatController.sendReply(new InternalChatController.SendReplyRequest(seller, "212600000000",
+                "Safe fallback", null, null, "synthetic-source", null, "WHATSAPP", conversation, null,
+                false, 2L, "DEGRADED", "QUOTA_OR_RATE_LIMIT"));
+        assertThat(result.getHeaders().getFirst("X-SmartTijara-Reply-Outcome")).isEqualTo("SKIPPED");
+        org.mockito.Mockito.verifyNoInteractions(aiCallExecutor, evolutionApiService, failedAgentReplyService);
+    }
+
+    @Test void whatsAppDegradedReservationFailureFailsClosedInsteadOfDispatching() {
+        UUID seller = UUID.randomUUID(), conversation = UUID.randomUUID();
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenThrow(new RedisConnectionFailureException("Synthetic unavailable Redis"));
+        assertThatThrownBy(() -> internalChatController.sendReply(new InternalChatController.SendReplyRequest(seller, "212600000000",
+                "Safe fallback", null, null, "synthetic-source", null, "WHATSAPP", conversation, null,
+                false, 2L, "DEGRADED", "TIMEOUT"))).isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("DEGRADED_REPLY_RESERVATION_UNAVAILABLE");
+        org.mockito.Mockito.verifyNoInteractions(aiCallExecutor, evolutionApiService, failedAgentReplyService);
+    }
+
+    @Test void degradedWhatsAppTransportFailureRecordsMetadataWithoutASecondResponse() {
+        UUID seller = UUID.randomUUID(), conversation = UUID.randomUUID();
+        var metadata = AiReplyMetadata.from("DEGRADED", "TIMEOUT");
+        org.mockito.Mockito.doThrow(new org.springframework.web.client.ResourceAccessException("Synthetic lost acknowledgment"))
+                .when(conversationService).dispatchWhatsAppAiReply(seller, "212600000000", "Safe fallback", null, null,
+                        false, conversation, 2L, metadata);
+        internalChatController.sendReply(new InternalChatController.SendReplyRequest(seller, "212600000000",
+                "Safe fallback", null, null, "synthetic-source", null, "WHATSAPP", conversation, null,
+                false, 2L, "DEGRADED", "TIMEOUT"));
+        verify(failedAgentReplyService).saveFailedReply(seller, "212600000000", "Safe fallback", "ResourceAccessException",
+                false, conversation, 2L, metadata);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUTH_ERROR", "INVALID_REQUEST", "DEADLINE_EXCEEDED", "TOOL_FAILURE"})
+    void permanentAndUnsafeDegradedClassificationCannotDispatch(String category) {
+        assertThatThrownBy(() -> internalChatController.sendReply(new InternalChatController.SendReplyRequest(UUID.randomUUID(), null,
+                "Safe fallback", null, null, "synthetic-source", null, "INSTAGRAM", UUID.randomUUID(), UUID.randomUUID(),
+                false, null, "DEGRADED", category))).isInstanceOf(ResponseStatusException.class);
+        org.mockito.Mockito.verifyNoInteractions(providerAiTurns, conversationService, evolutionApiService, aiCallExecutor);
+    }
+
+    @Test
+    void instagramReplyRejectsCallerSuppliedPhoneAndUnownedAddressing() {
+        assertThatThrownBy(() -> internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                UUID.randomUUID(), "212600000000", "Reply", null, null, "mid.source", null,
+                "INSTAGRAM", UUID.randomUUID(), UUID.randomUUID())))
+                .isInstanceOf(ResponseStatusException.class);
+        org.mockito.Mockito.verifyNoInteractions(providerAiTurns, evolutionApiService, conversationService);
+    }
+
+    @Test
+    void missingWhatsAppPhoneStillRejectedWithoutProviderDispatch() {
+        assertThatThrownBy(() -> internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                UUID.randomUUID(), null, "Reply", null, null)))
+                .isInstanceOf(ResponseStatusException.class);
+        org.mockito.Mockito.verifyNoInteractions(providerAiTurns, evolutionApiService, conversationService);
+    }
+
+    @Test
+    void guardedWhatsAppReplyCarriesTheOriginalConversationAndEpochThroughDlq() {
+        UUID seller = UUID.randomUUID(), conversation = UUID.randomUUID();
+        org.mockito.Mockito.doThrow(new RuntimeException("Synthetic transport error"))
+                .when(conversationService).dispatchWhatsAppAiReply(seller, "212600000000", "Reply", null, null, false, conversation, 2L);
+        internalChatController.sendReply(new InternalChatController.SendReplyRequest(seller, "212600000000", "Reply", null,
+                null, "synthetic-source", null, "WHATSAPP", conversation, null, false, 2L));
+        verify(failedAgentReplyService).saveFailedReply(seller, "212600000000", "Reply", "RuntimeException", false, conversation, 2L);
+    }
+
+    @Test
+    void partialEpochTupleAndInstagramEpochAreRejected() {
+        assertThatThrownBy(() -> internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                UUID.randomUUID(), "212600000000", "Reply", null, null, null, null, "WHATSAPP", null, null, false, 2L)))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> internalChatController.sendReply(new InternalChatController.SendReplyRequest(
+                UUID.randomUUID(), null, "Reply", null, null, "synthetic-source", null, "INSTAGRAM", UUID.randomUUID(), UUID.randomUUID(), false, 2L)))
+                .isInstanceOf(ResponseStatusException.class);
+        org.mockito.Mockito.verifyNoInteractions(providerAiTurns, evolutionApiService, conversationService);
     }
 
     @Test
@@ -99,8 +223,7 @@ class InternalChatControllerTest {
         );
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
-        verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
-        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+        verify(conversationService).dispatchWhatsAppAiReply(sellerId, phone, agentReply, null, null, false);
     }
 
     @ParameterizedTest
@@ -121,9 +244,8 @@ class InternalChatControllerTest {
                 sellerId, phone, reply, null, null));
 
         ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
-        verify(evolutionApiService).sendTextMessage(eq(sellerId), eq(phone + "@s.whatsapp.net"), sent.capture());
+        verify(conversationService).dispatchWhatsAppAiReply(eq(sellerId), eq(phone), sent.capture(), isNull(), isNull(), eq(false));
         assertThat(sent.getValue()).doesNotContain("CMD-").doesNotContain("  ");
-        verify(conversationService).recordAiReply(sellerId, phone, sent.getValue());
     }
 
     @Test
@@ -134,9 +256,7 @@ class InternalChatControllerTest {
         internalChatController.sendReply(new InternalChatController.SendReplyRequest(
                 sellerId, phone, "Votre commande CMD-000069 est confirmée.", mediaUrl, "image"));
 
-        verify(evolutionApiService).sendMediaMessage(sellerId, phone + "@s.whatsapp.net",
-                mediaUrl, "image", "Votre commande est confirmée.");
-        verify(conversationService).recordAiReply(sellerId, phone, "Votre commande est confirmée.");
+        verify(conversationService).dispatchWhatsAppAiReply(sellerId, phone, "Votre commande est confirmée.", mediaUrl, "image", false);
     }
 
     @Test
@@ -145,13 +265,12 @@ class InternalChatControllerTest {
         String phone = "212600000000";
         String cleanReply = "Votre commande a été modifiée.";
         org.mockito.Mockito.doThrow(new RuntimeException("Network timeout"))
-                .when(evolutionApiService).sendTextMessage(sellerId, phone + "@s.whatsapp.net", cleanReply);
+                .when(conversationService).dispatchWhatsAppAiReply(sellerId, phone, cleanReply, null, null, false);
 
         internalChatController.sendReply(new InternalChatController.SendReplyRequest(
                 sellerId, phone, "Votre commande CMD-000069 a été modifiée.", null, null));
 
-        verify(conversationService).recordAiReply(sellerId, phone, cleanReply);
-        verify(failedAgentReplyService).saveFailedReply(sellerId, phone, cleanReply, "Network timeout");
+        verify(failedAgentReplyService).saveFailedReply(sellerId, phone, cleanReply, "RuntimeException", false);
     }
 
     @Test
@@ -207,8 +326,7 @@ class InternalChatControllerTest {
         );
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
-        verify(evolutionApiService).sendMediaMessage(sellerId, "212600000000@s.whatsapp.net", mediaUrl, mediaType, agentReply);
-        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+        verify(conversationService).dispatchWhatsAppAiReply(sellerId, phone, agentReply, mediaUrl, mediaType, false);
     }
 
     @Test
@@ -269,15 +387,14 @@ class InternalChatControllerTest {
 
         // Simulate DB success, but network failure
         org.mockito.Mockito.doThrow(new RuntimeException("Network timeout"))
-            .when(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
+            .when(conversationService).dispatchWhatsAppAiReply(sellerId, phone, agentReply, null, null, false);
 
         ResponseEntity<Void> response = internalChatController.sendReply(
                 new InternalChatController.SendReplyRequest(sellerId, phone, agentReply, null, null)
         );
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
-        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
-        verify(failedAgentReplyService).saveFailedReply(sellerId, phone, agentReply, "Network timeout");
+        verify(failedAgentReplyService).saveFailedReply(sellerId, phone, agentReply, "RuntimeException", false);
     }
 
     @Test
@@ -320,8 +437,7 @@ class InternalChatControllerTest {
         );
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
-        verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
-        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+        verify(conversationService).dispatchWhatsAppAiReply(sellerId, phone, agentReply, null, null, false);
     }
 
     @Test
@@ -339,7 +455,30 @@ class InternalChatControllerTest {
         );
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
-        verify(evolutionApiService).sendTextMessage(sellerId, "212600000000@s.whatsapp.net", agentReply);
-        verify(conversationService).recordAiReply(sellerId, phone, agentReply);
+        verify(conversationService).dispatchWhatsAppAiReply(sellerId, phone, agentReply, null, null, false);
+    }
+
+    @Test
+    void explicitNoticeUsesGuardAndPersistsIntentOnlyOnDispatchFailure() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        org.mockito.Mockito.doThrow(new RuntimeException("Synthetic failure"))
+                .when(conversationService).dispatchWhatsAppAiReply(sellerId, phone, "Notice", null, null, true);
+        internalChatController.sendReply(new InternalChatController.SendReplyRequest(sellerId, phone,
+                "Notice", null, null, "source-1", null, "WHATSAPP", null, null, true));
+        verify(failedAgentReplyService).saveFailedReply(sellerId, phone, "Notice", "RuntimeException", true);
+        org.mockito.Mockito.verifyNoInteractions(evolutionApiService);
+        verify(conversationService, org.mockito.Mockito.never()).recordAiReply(any(), any(), any());
+    }
+
+    @Test
+    void acceptedProviderReplyWithHistoryFailureIsNeverQueuedForAnotherSend() {
+        UUID sellerId = UUID.randomUUID();
+        String phone = "212600000000";
+        org.mockito.Mockito.doThrow(new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                "WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED"))
+                .when(conversationService).dispatchWhatsAppAiReply(sellerId, phone, "Reply", null, null, false);
+        internalChatController.sendReply(new InternalChatController.SendReplyRequest(sellerId, phone, "Reply", null, null));
+        org.mockito.Mockito.verifyNoInteractions(failedAgentReplyService, evolutionApiService);
     }
 }

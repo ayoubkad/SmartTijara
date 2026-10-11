@@ -4,17 +4,19 @@ import { getContactPhone, type ContactPhone } from '@/lib/customerContact';
 import { toastError, toastSuccess } from '@/lib/appToast';
 
 export function CustomerPhoneNumbers({
+  channel = 'WHATSAPP',
   whatsappPhone,
   deliveryOrder,
   isLoading = false,
   isError = false,
 }: {
+  channel?: 'WHATSAPP' | 'INSTAGRAM';
   whatsappPhone: string | null | undefined;
   deliveryOrder?: OrderDTO;
   isLoading?: boolean;
   isError?: boolean;
 }) {
-  const whatsapp = getContactPhone(whatsappPhone);
+  const whatsapp = channel === 'INSTAGRAM' ? null : getContactPhone(whatsappPhone);
   const delivery = getContactPhone(deliveryOrder?.deliveryPhone);
   const copyPhone = async (phone: ContactPhone) => {
     try {
@@ -25,7 +27,7 @@ export function CustomerPhoneNumbers({
     }
   };
   const rows = [
-    { label: 'Numéro WhatsApp', phone: whatsapp, missing: 'Non renseigné', busy: false },
+    ...(channel === 'INSTAGRAM' ? [] : [{ label: 'Numéro WhatsApp', phone: whatsapp, missing: 'Non renseigné', busy: false }]),
     {
       label: 'Téléphone de livraison',
       phone: delivery,

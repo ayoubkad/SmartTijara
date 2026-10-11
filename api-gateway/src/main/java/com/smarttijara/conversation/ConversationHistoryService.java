@@ -13,6 +13,7 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 import com.smarttijara.common.LogSanitizer;
@@ -53,13 +54,19 @@ public class ConversationHistoryService {
     private final StringRedisTemplate redisTemplate;
 
     /** Commits metadata first, then uses the existing ordered, ID-deduplicated history lane. */
-    public void recordIncomingMessage(UUID sellerId, String phone, String customerName,
+    @Transactional
+    public InboundRouting recordIncomingMessage(UUID sellerId, String phone, String customerName,
             String content, String status, String messageId) {
         ConversationDTOs.ConversationSummary summary = conversationService.upsert(
                 sellerId, phone, customerName, content, "CUSTOMER", status, 0, false,
                 messageId, null);
+        // Capture the generation while the upsert's conversation lock is still held.
+        long aiEpoch = conversationService.whatsAppAiEpoch(sellerId, summary.id());
         recordMessage(sellerId, phone, "CUSTOMER", content, messageId, null, summary.id());
+        return new InboundRouting(summary.id(), aiEpoch);
     }
+
+    public record InboundRouting(UUID conversationId, long aiEpoch) {}
 
     public String recordMessage(
             UUID sellerId,

@@ -2,14 +2,17 @@ FROM maven:3.9.9-eclipse-temurin-21 AS builder
 
 WORKDIR /workspace
 COPY pom.xml ./
-COPY .m2-repository /root/.m2/repository
 COPY src ./src
 
-RUN mvn -B -o clean package -DskipTests || mvn -B clean package -DskipTests
+RUN mvn -B -ntp clean package -DskipTests
 
 FROM eclipse-temurin:21-jre
 
 WORKDIR /app
+
+# Readiness probes must also work in a clean image, independently of the host.
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /workspace/target/api-gateway.jar app.jar
 EXPOSE 8080

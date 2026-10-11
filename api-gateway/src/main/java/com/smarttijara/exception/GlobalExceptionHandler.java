@@ -31,6 +31,19 @@ public class GlobalExceptionHandler {
 
     private final ApiProblemFactory apiProblemFactory;
 
+    private static final java.util.Set<String> INSTAGRAM_PUBLIC_CODES = java.util.Set.of(
+            "INSTAGRAM_REPLY_WINDOW_CLOSED", "INSTAGRAM_MESSAGE_TOO_LONG", "INSTAGRAM_RECONNECT_REQUIRED",
+            "INSTAGRAM_RATE_LIMITED", "INSTAGRAM_TEMPORARILY_UNAVAILABLE", "INSTAGRAM_NOT_CONFIGURED",
+            "INSTAGRAM_UNAVAILABLE", "INSTAGRAM_STORIES_NOT_VERIFIED",
+            "INSTAGRAM_AI_ORDER_UNSUPPORTED", "INSTAGRAM_CHECKOUT_PHONE_REQUIRED",
+            "CHECKOUT_NOT_READY", "CHECKOUT_SOURCE_UNAVAILABLE", "CHECKOUT_CONNECTION_CHANGED",
+            "CHECKOUT_NEW_PURCHASE_REQUIRED", "CHECKOUT_NAME_REQUIRED", "CHECKOUT_CITY_REQUIRED",
+            "CHECKOUT_ADDRESS_REQUIRED", "CHECKOUT_PHONE_NOT_PROVIDED", "CHECKOUT_CONFIRMATION_REQUIRED",
+            "CHECKOUT_EXPIRED", "CHECKOUT_RECEIPT_INVALID", "CHECKOUT_SUMMARY_TOO_LONG",
+            "CHECKOUT_SUMMARY_UNAVAILABLE", "CHECKOUT_PURCHASE_INTENT_REQUIRED", "CHECKOUT_SOURCE_SUPERSEDED",
+            "CHECKOUT_CANCELLED", "CHECKOUT_REVIEW_CHANGED", "CHECKOUT_STATE_CHANGED",
+            "INVALID_PRODUCT", "INVALID_QUANTITY", "OUT_OF_STOCK", "PRICE_CHANGED");
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ProblemDetail> handleValidationException(MethodArgumentNotValidException exception,
                                                                    HttpServletRequest request) {
@@ -69,6 +82,9 @@ public class GlobalExceptionHandler {
                 && EmailAlreadyExistsResponse.ERROR_CODE.equals(exception.getReason())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(EmailAlreadyExistsResponse.duplicateEmail());
         }
+        if (exception.getReason() != null && INSTAGRAM_PUBLIC_CODES.contains(exception.getReason())) {
+            return ResponseEntity.status(exception.getStatusCode()).body(Map.of("code", exception.getReason()));
+        }
         return ResponseEntity.status(exception.getStatusCode()).build();
     }
 
@@ -85,6 +101,11 @@ public class GlobalExceptionHandler {
                 exception.getFailedProductName(),
                 exception.getAvailableStock()
         ));
+    }
+
+    @ExceptionHandler(com.smarttijara.order.DiscountNotAllowedException.class)
+    public ResponseEntity<Map<String, String>> handleDiscountNotAllowed() {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("code", "DISCOUNT_NOT_ALLOWED"));
     }
 
     @ExceptionHandler(Exception.class)

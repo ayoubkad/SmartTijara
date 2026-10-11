@@ -82,6 +82,16 @@ class InternalServiceAuthenticationFilterTest {
     }
 
     @Test
+    void checkoutReviewRemainsInsideAuthenticatedInternalNamespace() throws Exception {
+        when(request.getRequestURI()).thenReturn("/api/internal/conversations/checkout/review");
+        org.assertj.core.api.Assertions.assertThat(filter.shouldNotFilter(request)).isFalse();
+        filter.doFilterInternal(request, response, filterChain);
+        verify(problemWriter).write(eq(request), eq(response), eq(HttpStatus.UNAUTHORIZED),
+                eq(ApiErrorCode.AUTH_INVALID_TOKEN), eq("Internal service authentication is required."));
+        verify(filterChain, never()).doFilter(any(), any());
+    }
+
+    @Test
     void onlyTargetsTheExplicitServiceEndpoints() {
         when(request.getRequestURI()).thenReturn("/api/products");
 

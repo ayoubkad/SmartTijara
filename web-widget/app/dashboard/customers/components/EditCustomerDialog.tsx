@@ -5,20 +5,24 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, Loader2, Edit2, X } from 'lucide-react';
 import { normalizePhone } from '@/lib/phone';
 import { GlassSurface } from '@/components/ui/commerce';
+import type { UpdateCustomerRequest } from '@/lib/api';
 
 export function EditCustomerDialog({
   initialName,
   initialPhone,
+  channel = 'WHATSAPP',
   onClose,
   onSubmit,
 }: {
   initialName: string | null;
-  initialPhone: string;
+  initialPhone: string | null;
+  channel?: 'WHATSAPP' | 'INSTAGRAM';
   onClose: () => void;
-  onSubmit: (payload: { name?: string | null; phone: string }) => Promise<void>;
+  onSubmit: (payload: UpdateCustomerRequest) => Promise<void>;
 }) {
   const [name, setName] = useState(initialName || '');
   const [phone, setPhone] = useState(initialPhone || '');
+  const isInstagram = channel === 'INSTAGRAM';
   useDialogFocus('edit-customer-title');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -35,19 +39,19 @@ export function EditCustomerDialog({
     event.preventDefault();
     const trimmedName = name.trim();
     const trimmedPhone = phone.trim();
-    if (!trimmedPhone) {
+    if (!isInstagram && !trimmedPhone) {
       setFormError('Le numéro de téléphone est requis.');
       return;
     }
     const normalizedPhone = normalizePhone(trimmedPhone);
-    if (normalizedPhone.length < 8 || normalizedPhone.length > 15) {
+    if (!isInstagram && (normalizedPhone.length < 8 || normalizedPhone.length > 15)) {
       setFormError('Saisissez un numéro de 8 à 15 chiffres.');
       return;
     }
     try {
       setIsSubmitting(true);
       setFormError(null);
-      await onSubmit({ name: trimmedName || null, phone: normalizedPhone });
+      await onSubmit(isInstagram ? { name: trimmedName || null } : { name: trimmedName || null, phone: normalizedPhone });
     } catch {
       setFormError('Modification impossible. Veuillez réessayer.');
     } finally {
@@ -65,7 +69,7 @@ export function EditCustomerDialog({
             </div>
             <div>
               <h3 id="edit-customer-title" className="text-base font-semibold text-foreground">Modifier le client</h3>
-              <p className="text-xs font-semibold text-muted-foreground">Modifiez les coordonnées du client.</p>
+              <p className="text-xs font-semibold text-muted-foreground">{isInstagram ? 'Modifiez le nom du client Instagram.' : 'Modifiez les coordonnées du client.'}</p>
             </div>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Fermer">
@@ -85,7 +89,7 @@ export function EditCustomerDialog({
               autoComplete="name"
             />
           </div>
-          <div>
+          {!isInstagram && <div>
             <label htmlFor="edit-customer-phone" className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Téléphone</label>
             <input
               id="edit-customer-phone"
@@ -100,7 +104,7 @@ export function EditCustomerDialog({
             <p className="mt-1 text-xs font-semibold text-muted-foreground">
               Format international : +212 suivi du numéro sans le zéro initial.
             </p>
-          </div>
+          </div>}
           {formError && (
             <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive" role="alert">
               <AlertCircle className="h-4 w-4 shrink-0" />

@@ -1,19 +1,21 @@
 package com.smarttijara.order;
 
-import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
-import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.auth.PhoneNumberUtils;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.conversation.Conversation;
 import com.smarttijara.conversation.ConversationRepository;
+import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.MessageClassifier;
 import com.smarttijara.product.Product;
 import com.smarttijara.product.ProductRepository;
+import com.smarttijara.order.OrderItemPreparationService.PreparedItem;
+import com.smarttijara.order.OrderItemPreparationService.PreparedOrder;
+import com.smarttijara.order.OrderItemPreparationService.CatalogRequirement;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,8 +43,7 @@ import static com.smarttijara.conversation.ConversationStreamConstants.PUB_CHANN
 @Service
 public class OrderService {
 
-    public static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
-    private static final BigDecimal MAX_DISCOUNT_PERCENTAGE = new BigDecimal("0.15"); // Canonical policy: ai-service discount regression tests
+    public static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v6:";
 
     private static final Set<OrderStatus> EXCLUDED_ACTIVE_STATUSES = Set.of(
             OrderStatus.CANCELLED,
@@ -68,10 +69,27 @@ public class OrderService {
     private final SellerRepository sellerRepository;
     private final ConversationRepository conversationRepository;
     private final StringRedisTemplate redisTemplate;
-    private final EvolutionApiService evolutionApiService;
     private final org.springframework.transaction.PlatformTransactionManager transactionManager;
     private final ObjectMapper objectMapper;
     private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
+    private SellerOrderNotificationService sellerOrderNotifications;
+    private CheckoutContextService checkoutContext;
+    private OrderItemPreparationService itemPreparation;
+
+    @Autowired
+    public void setItemPreparation(OrderItemPreparationService itemPreparation) {
+        this.itemPreparation = itemPreparation;
+    }
+
+    @Autowired
+    public void setCheckoutContext(CheckoutContextService checkoutContext) {
+        this.checkoutContext = checkoutContext;
+    }
+
+    @Autowired
+    public void setSellerOrderNotifications(SellerOrderNotificationService sellerOrderNotifications) {
+        this.sellerOrderNotifications = sellerOrderNotifications;
+    }
 
     @Autowired
     public OrderService(
@@ -88,10 +106,10 @@ public class OrderService {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.productRepository = productRepository;
+        this.itemPreparation = new OrderItemPreparationService(productRepository);
         this.sellerRepository = sellerRepository;
         this.conversationRepository = conversationRepository;
         this.redisTemplate = redisTemplate;
-        this.evolutionApiService = evolutionApiService;
         this.transactionManager = transactionManager;
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
     }
@@ -131,20 +149,33 @@ public class OrderService {
         return action.get();
     }
 
-    public record PreparedItem(
-            Product product,
-            UUID productId,
-            String productName,
-            int quantity,
-            BigDecimal catalogPrice,
-            BigDecimal agreedUnitPrice,
-            BigDecimal discountAmount,
-            BigDecimal subtotal,
-            BigDecimal total,
-            boolean catalogMatched
-    ) {}
-
     public OrderDTOs.OrderResponse createOrder(OrderDTOs.CreateOrderRequest req) {
+        if ("AI".equalsIgnoreCase(req.source()) && req.conversationId() != null) {
+            Conversation conversation = conversationRepository.findBySellerIdAndId(req.sellerId(), req.conversationId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Conversation not found for the current seller"));
+            if (conversation.isInstagram()) {
+                if (checkoutContext == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "CHECKOUT_NOT_READY");
+                // Quote authorization, stock/order writes and checkout consumption commit together.
+                // The conversation row is also the existing takeover/resolve serialization boundary.
+                return executeInTransaction(() -> {
+                    OrderDTOs.CreateOrderRequest canonical = checkoutContext.authorize(req);
+                    Order existing = orderRepository.findBySellerIdAndIdempotencyKey(canonical.sellerId(), canonical.idempotencyKey()).orElse(null);
+                    OrderDTOs.OrderResponse response = existing == null ? createValidatedOrder(canonical)
+                            : OrderDTOs.OrderResponse.fromEntity(existing, true);
+                    checkoutContext.consume(canonical, response);
+                    return response;
+                });
+            }
+            return createValidatedOrder(req, conversation);
+        }
+        return createValidatedOrder(req, null);
+    }
+
+    private OrderDTOs.OrderResponse createValidatedOrder(OrderDTOs.CreateOrderRequest req) {
+        return createValidatedOrder(req, null);
+    }
+
+    private OrderDTOs.OrderResponse createValidatedOrder(OrderDTOs.CreateOrderRequest req, Conversation ownedConversation) {
         log.info("Processing order creation for sellerId={} idempotencyKey={}",
                 req.sellerId(), req.idempotencyKey());
 
@@ -154,99 +185,27 @@ public class OrderService {
                     HttpStatus.BAD_REQUEST, "conversationId is required for AI-created orders");
         }
 
+        boolean instagramOrder = false;
         if (req.conversationId() != null) {
-            conversationRepository.findBySellerIdAndId(req.sellerId(), req.conversationId())
+            Conversation conversation = ownedConversation != null ? ownedConversation : conversationRepository.findBySellerIdAndId(req.sellerId(), req.conversationId())
                     .orElseThrow(() -> new ResponseStatusException(
                             HttpStatus.NOT_FOUND, "Conversation not found for the current seller"));
-        }
-
-        List<OrderDTOs.OrderItemRequest> rawItems = req.getEffectiveItems();
-        if (rawItems == null || rawItems.isEmpty()) {
-            throw new IllegalArgumentException("At least one order item is required");
-        }
-
-        List<PreparedItem> preparedItems = new ArrayList<>();
-        BigDecimal orderSubtotal = BigDecimal.ZERO;
-        BigDecimal orderDiscount = BigDecimal.ZERO;
-        BigDecimal orderTotal = BigDecimal.ZERO;
-
-        for (OrderDTOs.OrderItemRequest itemReq : rawItems) {
-            int quantity = itemReq.quantity() != null ? itemReq.quantity() : 1;
-            if (quantity < 1 || quantity > 99) {
-                throw new IllegalArgumentException("Quantity must be between 1 and 99, got: " + quantity);
-            }
-
-            Product product = null;
-            if (itemReq.productId() != null) {
-                product = productRepository.findBySellerIdAndId(req.sellerId(), itemReq.productId()).orElse(null);
-            }
-            if (product == null && StringUtils.hasText(itemReq.productName())) {
-                product = productRepository.findFirstBySellerIdAndNameIgnoreCase(req.sellerId(), itemReq.productName().trim()).orElse(null);
-            }
-
-            boolean catalogMatched = (product != null);
-            UUID productId = product != null ? product.getId() : itemReq.productId();
-            String productName = product != null ? product.getName() : itemReq.productName().trim();
-
-            if (aiOrder && !catalogMatched) {
-                log.warn("AI order rejected: item '{}' not matched in catalog for sellerId={}", itemReq.productName(), req.sellerId());
-                throw new UncatalogedItemException("AI order contains uncataloged product: " + productName, productName);
-            }
-
-            BigDecimal catalogPrice;
-            BigDecimal agreedUnitPrice;
-            BigDecimal unitDiscount;
-            BigDecimal itemDiscount;
-
-            if (catalogMatched) {
-                catalogPrice = product.getPrice();
-                agreedUnitPrice = itemReq.agreedUnitPrice() != null ? itemReq.agreedUnitPrice() : catalogPrice;
-                if (agreedUnitPrice.compareTo(catalogPrice) > 0) {
-                    throw new IllegalArgumentException("Agreed unit price cannot exceed catalog price (" + catalogPrice + " MAD) for product: " + productName);
+            instagramOrder = conversation.isInstagram();
+            if (instagramOrder) {
+                String checkoutPhone = PhoneNumberUtils.normalize(req.deliveryPhone());
+                if (!PhoneNumberUtils.isValid(checkoutPhone)
+                        || checkoutPhone.equals(conversation.getProviderExternalId())) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INSTAGRAM_CHECKOUT_PHONE_REQUIRED");
                 }
-                unitDiscount = catalogPrice.subtract(agreedUnitPrice);
-                if (catalogPrice.compareTo(BigDecimal.ZERO) > 0) {
-                    BigDecimal discountPct = unitDiscount.divide(catalogPrice, 4, RoundingMode.HALF_UP);
-                    if (unitDiscount.compareTo(catalogPrice.multiply(MAX_DISCOUNT_PERCENTAGE)) > 0) {
-                        log.warn("Order rejected: discount {}% exceeds seller cap {}% for sellerId={}",
-                                discountPct.multiply(BigDecimal.valueOf(100)),
-                                MAX_DISCOUNT_PERCENTAGE.multiply(BigDecimal.valueOf(100)),
-                                req.sellerId());
-                        throw new DiscountNotAllowedException(
-                                String.format("Discount percentage (%s%%) exceeds maximum permitted threshold (%s%%)",
-                                        discountPct.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString(),
-                                        MAX_DISCOUNT_PERCENTAGE.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString())
-                        );
-                    }
-                }
-                itemDiscount = unitDiscount.multiply(BigDecimal.valueOf(quantity));
-            } else {
-                catalogPrice = itemReq.agreedUnitPrice() != null ? itemReq.agreedUnitPrice() : BigDecimal.ZERO;
-                agreedUnitPrice = catalogPrice;
-                unitDiscount = BigDecimal.ZERO;
-                itemDiscount = BigDecimal.ZERO;
             }
-
-            BigDecimal itemSubtotal = catalogPrice.multiply(BigDecimal.valueOf(quantity));
-            BigDecimal itemTotal = itemSubtotal.subtract(itemDiscount);
-
-            orderSubtotal = orderSubtotal.add(itemSubtotal);
-            orderDiscount = orderDiscount.add(itemDiscount);
-            orderTotal = orderTotal.add(itemTotal);
-
-            preparedItems.add(new PreparedItem(
-                    product,
-                    productId,
-                    productName,
-                    quantity,
-                    catalogPrice,
-                    agreedUnitPrice,
-                    itemDiscount,
-                    itemSubtotal,
-                    itemTotal,
-                    catalogMatched
-            ));
         }
+
+        PreparedOrder prepared = itemPreparation.prepare(req.sellerId(), req.getEffectiveItems(),
+                aiOrder ? CatalogRequirement.REQUIRE_CATALOG : CatalogRequirement.ALLOW_CUSTOM);
+        List<PreparedItem> preparedItems = prepared.items();
+        BigDecimal orderSubtotal = prepared.subtotal();
+        BigDecimal orderDiscount = prepared.discount();
+        BigDecimal orderTotal = prepared.total();
 
         // Delivery contact belongs to this order. Buyer identity comes only from the seller-scoped conversation above.
         String deliveryPhone = PhoneNormalizer.normalizeMoroccan(req.deliveryPhone());
@@ -258,7 +217,9 @@ public class OrderService {
         String lockToken = UUID.randomUUID().toString();
         boolean lockAcquired = false;
 
-        if (redisTemplate != null && StringUtils.hasText(lockTarget)) {
+        // A confirmed quote already owns the durable conversation row lock. Reacquiring
+        // Redis here could invert the existing manual checkout lock order.
+        if (req.checkoutId() == null && redisTemplate != null && StringUtils.hasText(lockTarget)) {
             int attempts = 0;
             int maxAttempts = 15; // 15 x 100ms = 1.5s total wait
             while (attempts < maxAttempts) {
@@ -291,9 +252,10 @@ public class OrderService {
             final BigDecimal finalSubtotal = orderSubtotal;
             final BigDecimal finalDiscount = orderDiscount;
             final BigDecimal finalTotal = orderTotal;
+            final boolean requireAiEligibility = aiOrder && !instagramOrder;
             return executeInTransaction(() -> doCreateOrderUnderLock(
                     req, finalPreparedItems, finalSubtotal, finalDiscount, finalTotal,
-                    deliveryPhone, finalConversationId
+                    deliveryPhone, finalConversationId, prepared.stockDemands(), requireAiEligibility
             ));
         } finally {
             if (lockAcquired && redisTemplate != null) {
@@ -313,8 +275,24 @@ public class OrderService {
             BigDecimal orderDiscount,
             BigDecimal orderTotal,
             String deliveryPhone,
-            UUID conversationId
+            UUID conversationId,
+            List<OrderItemPreparationService.StockDemand> stockDemands,
+            boolean requireAiEligibility
     ) {
+        if (requireAiEligibility && conversationId != null) {
+            // Serialize the business commit with takeover/resolve, using their same row lock.
+            // Instagram quoted orders already hold this lock through authorize/proof.
+            Conversation current = conversationRepository.lockBySellerIdAndId(req.sellerId(), conversationId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                            "Conversation not found for the current seller"));
+            if (!(MessageClassifier.AI_HANDLING.equals(current.getStatus()) || MessageClassifier.HOT_LEAD.equals(current.getStatus()))
+                    || !currentWhatsAppAiEpoch(req)) {
+                // Returning a committed receipt is not a new autonomous business action.
+                Order existing = orderRepository.findBySellerIdAndIdempotencyKey(req.sellerId(), req.idempotencyKey()).orElse(null);
+                if (existing != null) return OrderDTOs.OrderResponse.fromEntity(existing, true);
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "CHECKOUT_STATE_CHANGED");
+            }
+        }
         // STEP 1 (Anti-TOCTOU): Idempotent Reservation via INSERT ON CONFLICT DO NOTHING
         UUID orderId = UUID.randomUUID();
         Instant now = Instant.now();
@@ -345,27 +323,17 @@ public class OrderService {
             return OrderDTOs.OrderResponse.fromEntity(existing, true);
         }
 
-        // STEP 2: Atomic NULL-safe Stock Decrement (All-or-Nothing inside Transaction)
-        for (PreparedItem pi : preparedItems) {
-            if (pi.catalogMatched() && pi.productId() != null) {
-                int stockDecremented = productRepository.decrementStockAtomically(
-                        pi.productId(),
-                        req.sellerId(),
-                        pi.quantity(),
-                        now
-                );
-
-                if (stockDecremented == 0) {
-                    log.warn("Insufficient stock for product id={} name={} requestedQty={}",
-                            pi.productId(), pi.productName(), pi.quantity());
-                    Product currentProd = productRepository.findBySellerIdAndId(req.sellerId(), pi.productId()).orElse(null);
-                    int availableStock = currentProd != null && currentProd.getStockQuantity() != null ? currentProd.getStockQuantity() : 0;
-                    throw new InsufficientStockException(
-                            "Insufficient stock for product: " + pi.productName(),
-                            pi.productName(),
-                            availableStock
-                    );
-                }
+        // Aggregate repeated products and acquire inventory rows in a stable order.
+        // Atomic NULL-safe decrements still happen only after the idempotent reservation.
+        for (OrderItemPreparationService.StockDemand demand : stockDemands) {
+            int stockDecremented = productRepository.decrementStockAtomically(
+                    demand.productId(), req.sellerId(), demand.quantity(), now);
+            if (stockDecremented == 0) {
+                log.warn("Insufficient stock for product id={} requestedQty={}", demand.productId(), demand.quantity());
+                Product currentProd = productRepository.findBySellerIdAndId(req.sellerId(), demand.productId()).orElse(null);
+                int availableStock = currentProd != null && currentProd.getStockQuantity() != null ? currentProd.getStockQuantity() : 0;
+                throw new InsufficientStockException("Insufficient stock for product: " + demand.productName(),
+                        demand.productName(), availableStock);
             }
         }
 
@@ -388,6 +356,12 @@ public class OrderService {
             managedOrder.getItems().add(item);
         }
 
+        // The durable notification reservation participates in the order transaction.
+        // Its dispatcher sees it only after commit; retries of the same order return above.
+        if (sellerOrderNotifications != null) {
+            sellerOrderNotifications.queueConfirmed(managedOrder.getSellerId(), managedOrder.getId());
+        }
+
         // STEP 4: After-Commit Hooks
         final Order finalOrder = managedOrder;
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -396,19 +370,29 @@ public class OrderService {
                 public void afterCommit() {
                     evictDashboardCache(req.sellerId());
                     publishOrderCreatedEvent(finalOrder);
-                    notifySellerWhatsApp(finalOrder);
                 }
             });
         } else {
             evictDashboardCache(req.sellerId());
             publishOrderCreatedEvent(finalOrder);
-            notifySellerWhatsApp(finalOrder);
         }
 
         log.info("Order successfully created orderId={} orderNumber={} totalAmount={} MAD itemsCount={}",
                 managedOrder.getId(), managedOrder.formattedOrderNumber(), managedOrder.getTotalAmount(), preparedItems.size());
 
         return OrderDTOs.OrderResponse.fromEntity(managedOrder, false);
+    }
+
+    private boolean currentWhatsAppAiEpoch(OrderDTOs.CreateOrderRequest request) {
+        if (request.aiEpoch() == null) return true; // Preserve callers predating the existing epoch contract.
+        if (request.aiEpoch() < 0 || redisTemplate == null) return false;
+        try {
+            String value = redisTemplate.opsForValue().get(ConversationService.whatsAppAiEpochKey(request.sellerId(), request.conversationId()));
+            long epoch = value == null ? 0 : Long.parseLong(value);
+            return epoch >= 0 && epoch == request.aiEpoch();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -469,6 +453,11 @@ public class OrderService {
         Instant now = Instant.now();
         order.setStatus(newStatus);
         order.setUpdatedAt(now);
+
+        if (newStatus == OrderStatus.CONFIRMED && sellerOrderNotifications != null) {
+            orderRepository.flush();
+            sellerOrderNotifications.queueConfirmed(sellerId, orderId);
+        }
 
         // 4. Side effects: restock and persist cancellation reason only on successful transition to CANCELLED
         if (newStatus == OrderStatus.CANCELLED) {
@@ -565,52 +554,4 @@ public class OrderService {
                 .toList();
     }
 
-    private void notifySellerWhatsApp(Order order) {
-        try {
-            Seller seller = sellerRepository.findById(order.getSellerId()).orElse(null);
-            if (seller == null || !StringUtils.hasText(seller.getPersonalPhone())) {
-                return;
-            }
-
-            String phone = seller.getPersonalPhone();
-            String phoneDisplay = PhoneNormalizer.toLocalMoroccanDisplay(order.getDeliveryPhone());
-            String orderNumDisplay = PhoneNormalizer.formatOrderNumberDisplay(order.formattedOrderNumber());
-            String discountText = order.getDiscountAmount().compareTo(BigDecimal.ZERO) > 0
-                    ? String.format("\n🏷️ *إجمالي التخفيض:* %s MAD", order.getDiscountAmount())
-                    : "";
-
-            StringBuilder itemsList = new StringBuilder();
-            int idx = 1;
-            List<OrderItem> items = order.getItems() != null ? order.getItems() : List.of();
-            for (OrderItem it : items) {
-                String warning = Boolean.FALSE.equals(it.getCatalogMatched()) ? " ⚠️ _[خارج الكتالوج — أكّد السعر]_" : "";
-                itemsList.append(String.format("%d️⃣ %s (الكمية: %d) — %s MAD%s\n",
-                        idx++,
-                        it.getProductName(),
-                        it.getQuantity(),
-                        it.getSubtotal(),
-                        warning
-                ));
-            }
-
-            String message = String.format(
-                    "🎉 *طلب جديد: %s* 🎉\n\n👤 *الزبون:* %s\n📞 *الهاتف:* %s\n📍 *المدينة:* %s\n🏠 *العنوان:* %s\n\n📦 *المنتجات المطلوبة (%d):*\n%s\n💰 *المبلغ الصافي الإجمالي:* %s MAD%s",
-                    orderNumDisplay,
-                    order.getDeliveryName() != null ? order.getDeliveryName() : "زبون",
-                    phoneDisplay,
-                    order.getShippingCity() != null ? order.getShippingCity() : "غير محدد",
-                    order.getShippingAddress() != null ? order.getShippingAddress() : "غير محدد",
-                    items.size(),
-                    itemsList.toString().trim(),
-                    order.getTotalAmount(),
-                    discountText
-            );
-
-            evolutionApiService.sendTextMessage(seller.getId(), phone, message);
-            log.info("Sent WhatsApp notification for order {} to seller {}",
-                    order.formattedOrderNumber(), LogSanitizer.maskPhone(phone));
-        } catch (Exception e) {
-            log.error("Failed to send WhatsApp notification for order id={}", order.getId(), e);
-        }
-    }
 }

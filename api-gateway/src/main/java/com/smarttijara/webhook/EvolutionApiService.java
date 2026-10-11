@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.Optional;
+import com.smarttijara.auth.PhoneNumberUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpRequest;
@@ -82,16 +84,90 @@ public class EvolutionApiService {
             maxAttempts = 2,
             backoff = @Backoff(delay = 500)
     )
-    public void sendTextMessage(UUID sellerId, String userId, String text) {
+    public boolean sendTextMessage(UUID sellerId, String userId, String text) {
         String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
         if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
             log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp dispatch sellerId={} phone={}",
                     sellerId, LogSanitizer.maskPhone(userId));
-            return;
+            return false;
         }
 
         String instanceName = resolveInstanceName(sellerId);
+        requireProviderAcceptance(sendTextSingleAttempt(instanceName, userId, text));
+        return true;
+    }
 
+    /**
+     * An outbox reservation allows one attempt only: timeout/unknown outcomes cannot be retried safely.
+     * Reuses the normal text request and credentials; MOCK mode never means provider acceptance.
+     */
+    public boolean sendTextMessageOnce(UUID sellerId, String expectedInstanceName, String userId, String text) {
+        if (isMockDelivery()) {
+            return false;
+        }
+        String instanceName = resolveInstanceName(sellerId);
+        if (!instanceName.equals(expectedInstanceName)) {
+            throw new EvolutionApiException(HttpStatus.CONFLICT, "INSTANCE_MAPPING_CHANGED");
+        }
+        JsonNode response = sendTextSingleAttempt(instanceName, userId, text);
+        requireProviderAcceptance(response);
+        return true;
+    }
+
+    /** Same text transport for a degraded AI reply whose lost acknowledgment must never trigger a retry. */
+    public boolean sendTextMessageOnce(UUID sellerId, String userId, String text) {
+        if (isMockDelivery()) return false;
+        return sendTextMessageOnce(sellerId, resolveInstanceName(sellerId), userId, text);
+    }
+
+    /** Read only, instance-scoped owner lookup. Raw provider credentials/metadata are never returned or logged. */
+    public Optional<String> getConnectedSenderNumber(UUID sellerId, String expectedInstanceName) {
+        if (isMockDelivery()) {
+            return Optional.empty();
+        }
+        String instanceName = resolveInstanceName(sellerId);
+        if (!instanceName.equals(expectedInstanceName)) {
+            return Optional.empty();
+        }
+        JsonNode response = restClient.get()
+                .uri(uri -> uri.path("/instance/fetchInstances").queryParam("instanceName", instanceName).build())
+                .retrieve()
+                .body(JsonNode.class);
+        if (response == null) {
+            return Optional.empty();
+        }
+        Iterable<JsonNode> candidates = response.isArray() ? response : java.util.List.of(response);
+        String owner = null;
+        for (JsonNode candidate : candidates) {
+            JsonNode instance = candidate.has("instance") ? candidate.path("instance") : candidate;
+            String name = instance.path("name").asText(instance.path("instanceName").asText(null));
+            String state = instance.path("connectionStatus").asText(instance.path("status").asText(null));
+            if (!instanceName.equals(name) || !"open".equalsIgnoreCase(state)) {
+                continue;
+            }
+            String jid = instance.path("ownerJid").asText(null);
+            if (jid == null || !jid.matches("[0-9]{10,15}(:[0-9]+)?@s\\.whatsapp\\.net")) {
+                continue;
+            }
+            String number = PhoneNumberUtils.normalize(jid.substring(0, jid.indexOf('@')).split(":", 2)[0]);
+            if (!PhoneNumberUtils.isValid(number) || (owner != null && !owner.equals(number))) {
+                return Optional.empty();
+            }
+            owner = number;
+        }
+        return Optional.ofNullable(owner);
+    }
+
+    public boolean isMockDeliveryMode() {
+        return isMockDelivery();
+    }
+
+    private static boolean isMockDelivery() {
+        String mode = System.getenv("MOCK_DELIVERY_MODE");
+        return "true".equalsIgnoreCase(mode) || "active".equalsIgnoreCase(mode);
+    }
+
+    private JsonNode sendTextSingleAttempt(String instanceName, String userId, String text) {
         JsonNode response = restClient.post()
                 .uri(SEND_TEXT_PATH, instanceName)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -125,22 +201,22 @@ public class EvolutionApiService {
             // Some versions of evolution API return an array with key {"key": {"remoteJid": "...", ...}} on success
             // If it returns {"error": ...}, we catch it above.
         }
+        return response;
     }
 
-    public void sendMediaMessage(UUID sellerId, String userId, String mediaUrl, String mediaType, String caption) {
+    public boolean sendMediaMessage(UUID sellerId, String userId, String mediaUrl, String mediaType, String caption) {
         String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
         if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
             log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp media dispatch sellerId={} phone={}",
                     sellerId, LogSanitizer.maskPhone(userId));
-            return;
+            return false;
         }
 
         // 1. SSRF Guard: Validate media URL is a safe public HTTPS endpoint
         if (!com.smarttijara.security.UrlSecurityValidator.isSafePublicHttpsUrl(mediaUrl)) {
             log.warn("🚨 [SSRF Guard] Rejected unsafe mediaUrl={} for sellerId={}, userId={}. Falling back to text message.",
                     LogSanitizer.sanitize(mediaUrl), sellerId, LogSanitizer.maskPhone(userId));
-            sendTextMessage(sellerId, userId, caption);
-            return;
+            return sendTextMessage(sellerId, userId, caption);
         }
 
         String resolvedMediaType = StringUtils.hasText(mediaType) ? mediaType.trim().toLowerCase(java.util.Locale.ROOT) : "image";
@@ -179,10 +255,18 @@ public class EvolutionApiService {
                     throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
                 }
             }
+            requireProviderAcceptance(response);
+            return true;
         } catch (Exception mediaEx) {
             log.warn("⚠️ [Media Delivery Failed - Fallback to Text] WhatsApp media dispatch failed for sellerId={}, userId={}: {}. Falling back to sendTextMessage.",
                     sellerId, LogSanitizer.maskPhone(userId), mediaEx.getMessage());
-            sendTextMessage(sellerId, userId, caption);
+            return sendTextMessage(sellerId, userId, caption);
+        }
+    }
+
+    private static void requireProviderAcceptance(JsonNode response) {
+        if (response == null || !StringUtils.hasText(response.path("key").path("id").asText(null))) {
+            throw new EvolutionApiException(HttpStatus.BAD_GATEWAY, "PROVIDER_ACCEPTANCE_UNCONFIRMED");
         }
     }
 
@@ -206,7 +290,7 @@ public class EvolutionApiService {
     }
 
     @SuppressWarnings("unused")
-    private void sendTextCircuitFallback(UUID sellerId, String userId, String text, Throwable cause) {
+    private boolean sendTextCircuitFallback(UUID sellerId, String userId, String text, Throwable cause) {
         meterRegistry.counter("gateway.evolution.circuit_open").increment();
         throw new EvolutionApiException(
                 HttpStatus.SERVICE_UNAVAILABLE,
@@ -215,7 +299,7 @@ public class EvolutionApiService {
     }
 
     @Recover
-    public void recoverSendText(Exception exception, UUID sellerId, String userId, String text) {
+    public boolean recoverSendText(Exception exception, UUID sellerId, String userId, String text) {
         meterRegistry.counter("gateway.evolution.send_failed").increment();
         if (exception instanceof EvolutionApiException evolutionException) {
             log.error(

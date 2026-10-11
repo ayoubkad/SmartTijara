@@ -1,0 +1,75 @@
+{
+  "date": "2026-10-08",
+  "label": "VERIFIED",
+  "ownership_verified": false,
+  "dns_mutated": false,
+  "records": {
+    "smarttijara.com NS": {
+      "status": 0,
+      "answer": [
+        {
+          "name": "smarttijara.com.",
+          "type": 2,
+          "TTL": 21600,
+          "data": "orbit.dns-parking.com."
+        },
+        {
+          "name": "smarttijara.com.",
+          "type": 2,
+          "TTL": 21600,
+          "data": "horizon.dns-parking.com."
+        }
+      ]
+    },
+    "smarttijara.com A": {
+      "status": 0,
+      "answer": [
+        {
+          "name": "smarttijara.com.",
+          "type": 1,
+          "TTL": 60,
+          "data": "147.79.116.211"
+        },
+        {
+          "name": "smarttijara.com.",
+          "type": 1,
+          "TTL": 60,
+          "data": "193.58.105.160"
+        }
+      ]
+    },
+    "smarttijara.com AAAA": {
+      "status": 0,
+      "answer": [
+        {
+          "name": "smarttijara.com.",
+          "type": 28,
+          "TTL": 60,
+          "data": "2a02:4780:37:ea8a:8ca6:5b2:997e:803b"
+        },
+        {
+          "name": "smarttijara.com.",
+          "type": 28,
+          "TTL": 60,
+          "data": "2a02:4780:29:69ad:f706:ccdc:287:2ca1"
+        }
+      ]
+    },
+    "smarttijara.com CAA": {
+      "status": 0,
+      "answer": []
+    },
+    "staging.smarttijara.com A": {
+      "status": 3,
+      "answer": []
+    },
+    "staging.smarttijara.com AAAA": {
+      "status": 3,
+      "answer": []
+    },
+    "staging.smarttijara.com CNAME": {
+      "status": 3,
+      "answer": []
+    }
+  }
+}

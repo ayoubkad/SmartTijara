@@ -144,3 +144,13 @@
 @media (prefers-reduced-motion: reduce) {
   .workspace *, .contextDialog { animation: none !important; transition: none !important; }
 }
+
+.channelTabs { display: flex; flex-shrink: 0; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--conversation-border); background: var(--conversation-surface); }
+.channelTab { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; min-width: 132px; padding: 8px 16px; border: 1px solid transparent; border-radius: 12px; font-size: 14px; font-weight: 600; color: var(--conversation-muted); }
+.channelTab:hover { background: var(--conversation-secondary); }
+.channelTab[aria-selected="true"] { border-color: var(--conversation-border); background: var(--conversation-secondary); color: var(--conversation-ink); }
+.channelTab:focus-visible { outline: 2px solid var(--conversation-primary); outline-offset: 2px; }
+.connectionNotice { display: flex; align-items: center; flex-shrink: 0; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--conversation-border); background: hsl(var(--dash-amber-soft)); font-size: 12px; }
+.connectionNotice span { flex: 1; }
+.connectionNotice a { display: inline-flex; align-items: center; min-height: 32px; font-weight: 600; text-decoration: underline; }
+@media (max-width: 640px) { .channelTabs { padding: 6px 12px; } .channelTab { flex: 1; min-width: 0; } .connectionNotice { flex-wrap: wrap; padding-inline: 12px; } .workspace[data-view="conversation"] .connectionNotice { display: none; } }

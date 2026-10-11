@@ -1,10 +1,14 @@
 'use client';
 
-import { markRealtime } from '@/lib/realtimeDiagnostics';
+import { markRealtime, markConversationRealtime } from '@/lib/realtimeDiagnostics';
 import { useWhatsAppStatus } from '@/hooks/useWhatsAppStatus';
+import { useInstagramIntegration } from '@/hooks/useInstagramIntegration';
+import { canReplyOnInstagram, instagramSendErrorMessage } from '@/lib/instagramIntegration';
+import Link from 'next/link';
 import { requestWhatsAppReconnect } from '@/lib/whatsappConnectivity';
 import { useAuthSession } from '@/hooks/useAuthSession';
-import { createRefreshQueue } from '@/lib/refreshQueue';
+import { customerOrderQueryKey } from '@/lib/customerOrders';
+import { refreshQueriesAfterCurrentFetch } from '@/lib/refreshQueue';
 
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -26,28 +30,29 @@ import {
 } from 'lucide-react';
 import {
   ChatMessage,
-  ConversationCounts,
   ConversationDetail,
-  ConversationStatusFilter,
   ConversationSummary,
   createCustomer,
   updateCustomer,
   deleteCustomer,
   getConversationDetail,
-  listConversationCounts,
-  listConversations,
   releaseConversation,
   resolveConversation,
   sendConversationMessage,
   takeoverConversation,
   authStorage,
+  type SessionSnapshot,
+  type UpdateCustomerRequest,
 } from '@/lib/api';
 
 import { TABS } from './types';
+import { useChannelConversations } from './hooks/useChannelConversations';
+import { useConversationDrafts } from './hooks/useConversationDrafts';
+import { ChannelTabs } from './components/ChannelTabs';
+import { conversationChannel, channelLabel } from './utils/channelNavigation';
 import { conversationIdKey } from './utils/conversationIdKey';
-import { mergeConversation, mergeConversationLists } from './utils/mergeConversation';
-import { sortConversations } from './utils/sortConversations';
 import { getMessagePresentation } from './utils/messagePresentation';
+import { upsertDeliveryMessage } from './utils/upsertDeliveryMessage';
 import { useConversationStream } from './hooks/useConversationStream';
 import { ConversationRow } from './components/ConversationRow';
 import { CustomerHeader } from './components/CustomerHeader';
@@ -59,44 +64,12 @@ import { EmptyState } from './components/EmptyState';
 import { NewCustomerDialog } from './components/NewCustomerDialog';
 import { EditCustomerDialog } from './components/EditCustomerDialog';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
-import { normalizePhone } from '@/lib/phone';
+import { isInstagramConversation } from './utils/conversationIdentity';
 import { Button, Select } from '@/components/ui/commerce';
 import { ComposerGlass } from './components/ComposerGlass';
 
-const PAGE_SIZE = 20;
 const MAX_MESSAGES_IN_MEMORY = 200;
 const UNKNOWN_MESSAGE_TIMESTAMP = Number.POSITIVE_INFINITY;
-
-function coerceConversationStatusFilter(value: string | null): ConversationStatusFilter | null {
-  return TABS.some((tab) => tab.value === value)
-      ? value as ConversationStatusFilter
-      : null;
-}
-
-function coerceConversationFilter(value: string | null): ConversationStatusFilter | null {
-  const normalized = value?.trim().toLowerCase();
-  if (!normalized) {
-    return null;
-  }
-
-  const aliases: Record<string, ConversationStatusFilter> = {
-    ai_handling: 'AI_HANDLING',
-    all: 'ALL',
-    hot_lead: 'HOT_LEAD',
-    hot_leads: 'HOT_LEAD',
-    human_taken: 'HUMAN_TAKEN',
-    requires_attention: 'REQUIRES_ATTENTION',
-    resolved: 'RESOLVED',
-  };
-
-  return aliases[normalized] ?? coerceConversationStatusFilter(value);
-}
-
-function readStatusFromQuery(): ConversationStatusFilter | null {
-  const searchParams = new URLSearchParams(window.location.search);
-  return coerceConversationStatusFilter(searchParams.get('status'))
-      ?? coerceConversationFilter(searchParams.get('filter'));
-}
 
 function getMessageTimestamp(createdAt: string | null | undefined): number {
   if (!createdAt) {
@@ -190,17 +163,27 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
   switch (action.type) {
     case 'INITIALIZE': {
       // CLEAR runs when selection changes; keep SSE received during the detail request.
-      const newMap = new Map(state);
+      let newMap = new Map(state);
       action.messages.forEach((msg, idx) => {
         const id = msg.id || `msg-init-${idx}-${msg.createdAt || Date.now()}`;
+        const reconciled = upsertDeliveryMessage(newMap, { ...msg, id });
+        if (reconciled) {
+          newMap = reconciled;
+          return;
+        }
         newMap.set(id, { ...msg, id });
       });
       return newMap;
     }
     case 'SET_MESSAGES': {
-      const newMap = new Map(state);
+      let newMap = new Map(state);
       action.messages.forEach((msg, idx) => {
         const id = msg.id || `msg-page-${idx}-${msg.createdAt || Date.now()}`;
+        const reconciled = upsertDeliveryMessage(newMap, { ...msg, id });
+        if (reconciled) {
+          newMap = reconciled;
+          return;
+        }
         newMap.set(id, { ...msg, id });
       });
       return newMap;
@@ -208,6 +191,13 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
     case 'UPSERT': {
       const { message } = action;
       if (!message.id) return state;
+      const reconciled = upsertDeliveryMessage(state, message);
+      if (reconciled) {
+        if (reconciled === state) return state;
+        markRealtime('state_updated_at', message.id);
+        enforceMessagesCap(reconciled);
+        return reconciled;
+      }
       if (state.has(message.id)) return state;
       markRealtime('state_updated_at', message.id);
 
@@ -257,33 +247,30 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
 }
 
 export default function CustomersPage() {
-  const queryClient = useQueryClient();
   const session = useAuthSession();
+  return <CustomersWorkspace key={`${session.sellerId}:${session.generation}`} session={session} />;
+}
 
-  const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('ALL');
-  const activeStatusRef = useRef(activeStatus);
+function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
+  const queryClient = useQueryClient();
 
-  useEffect(() => {
-    const statusFromUrl = readStatusFromQuery();
-    if (statusFromUrl) {
-      setActiveStatus(statusFromUrl);
-    }
-  }, []);
-
-  useEffect(() => {
-    activeStatusRef.current = activeStatus;
-  }, [activeStatus]);
-
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const {
+    ready, activeChannel, activeChannelRef, activeStatus, setActiveStatus, conversations,
+    selectedId, setSelectedId, page, hasMore, isLoadingList, searchQuery, setSearchQuery,
+    counts, error, setError, loadConversations, loadCounts, changeChannel, updateConversation, updateMessagePreview, reconcileAfterConnect, removeConversation,
+  } = useChannelConversations(session);
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const { whatsappStatus, isLoading: isWhatsAppLoading, isError: isWhatsAppError } = useWhatsAppStatus();
   const canSendWhatsApp = whatsappStatus.whatsappConnected && !isWhatsAppLoading && !isWhatsAppError;
+  const instagram = useInstagramIntegration();
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [messagesMap, dispatchMessages] = useReducer(messagesReducer, new Map<string, ChatMessage>());
+  const messagesOwnerRef = useRef<string | null>(null);
+  const selectedMessageOwner = selectedId ? `${activeChannel}:${conversationIdKey(selectedId)}` : null;
 
   const messages = useMemo(() => {
+    if (!selectedMessageOwner || messagesOwnerRef.current !== selectedMessageOwner) return [];
     return Array.from(messagesMap.values())
         .map((message, index) => ({ message, index }))
         .sort((a, b) => {
@@ -298,25 +285,22 @@ export default function CustomersPage() {
           return idComparison !== 0 ? idComparison : a.index - b.index;
         })
         .map(({ message }) => message);
-  }, [messagesMap]);
-  const [page, setPage] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [isLoadingList, setIsLoadingList] = useState(true);
+  }, [messagesMap, selectedMessageOwner]);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
-  const [isSending, setIsSending] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [sendingConversationIds, setSendingConversationIds] = useState<Set<string>>(new Set());
+  const isSending = !!selectedId && sendingConversationIds.has(selectedId);
+  const { draft, setDraft, restoreDraft } = useConversationDrafts(selectedId, `${session.sellerId}:${session.generation}`);
   const [isNewCustomerOpen, setIsNewCustomerOpen] = useState(false);
   const [isEditCustomerOpen, setIsEditCustomerOpen] = useState(false);
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
   const [activeCustomerContext, setActiveCustomerContext] = useState<ConversationSummary | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
+  const activeCustomerContextRef = useRef(activeCustomerContext);
+  activeCustomerContextRef.current = activeCustomerContext;
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isContextOpen, setIsContextOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
   const [isConversationActionPending, setIsConversationActionPending] = useState(false);
-  const [counts, setCounts] = useState<ConversationCounts | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const followMessagesRef = useRef(true);
@@ -325,18 +309,17 @@ export default function CustomersPage() {
   const olderViewportRef = useRef<{ height: number; top: number } | null>(null);
   const deletedConversationIds = useRef<Set<string>>(new Set());
   const seenStreamMessageKeys = useRef<Map<string, Set<string>>>(new Map());
-  const countsRefreshRef = useRef<ReturnType<typeof createRefreshQueue> | null>(null);
-  const listRequestRef = useRef<AbortController | null>(null);
   const olderRequestRef = useRef<AbortController | null>(null);
+  const reconnectDetailRequest = useRef<AbortController | null>(null);
+  const detailRevision = useRef(0);
 
   useEffect(() => {
-    setIsSending(false);
+    setSendingConversationIds(new Set());
     setIsConversationActionPending(false);
     setIsNewCustomerOpen(false);
     setIsEditCustomerOpen(false);
     setIsDeleteConfirmOpen(false);
     setActiveCustomerContext(null);
-    setDraft('');
     deletedConversationIds.current.clear();
     seenStreamMessageKeys.current.clear();
   }, [session]);
@@ -351,6 +334,11 @@ export default function CustomersPage() {
     }
     return null;
   }, [conversations, detail, selectedId]);
+  const isInstagram = isInstagramConversation(selectedConversation);
+  const canSend = isInstagram
+    ? !instagram.isLoading && !instagram.isError && canReplyOnInstagram(selectedConversation, instagram.data)
+    : canSendWhatsApp;
+  const hasComposer = selectedConversation?.status === 'HUMAN_TAKEN';
 
   const resizeComposer = useCallback(() => {
     const input = composerInputRef.current;
@@ -423,94 +411,24 @@ export default function CustomersPage() {
   }, [conversations, deferredSearchQuery]);
 
   useEffect(() => {
-    let active = true;
-    let controller: AbortController | undefined;
-    setCounts(null);
-    const refreshes = createRefreshQueue(async () => {
-      if (!active || !authStorage.isCurrentSession(session) || !session.sellerId) return;
-      controller = new AbortController();
-      try {
-        const response = await listConversationCounts(controller.signal);
-        if (active && authStorage.isCurrentSession(session)) setCounts(response);
-      } catch {
-        // Counts are reconciled by the next action or summary event.
-      }
-    }, 100);
-    countsRefreshRef.current = refreshes;
-    return () => {
-      active = false;
-      controller?.abort();
-      refreshes.dispose();
-      if (countsRefreshRef.current === refreshes) countsRefreshRef.current = null;
-    };
-  }, [session]);
-
-  const loadCounts = useCallback(async () => {
-    await countsRefreshRef.current?.request();
-  }, []);
-
-  const loadConversations = useCallback(async (pageToLoad = 0) => {
-    listRequestRef.current?.abort();
-    const controller = new AbortController();
-    listRequestRef.current = controller;
-    try {
-      setIsLoadingList(true);
-      setError(null);
-      const response = await listConversations(activeStatus, pageToLoad, PAGE_SIZE, controller.signal);
-      if (controller.signal.aborted || !authStorage.isCurrentSession(session) || activeStatusRef.current !== activeStatus) return;
-      setConversations((current) => {
-        if (pageToLoad === 0) {
-          return mergeConversationLists(response.content, current, activeStatus);
-        }
-
-        // For subsequent pages, also ensure no duplicates are introduced
-        const seenIds = new Set(current.map((c) => conversationIdKey(c.id)));
-        const seenPhones = new Set(
-            current.map((c) => normalizePhone(c.customerPhone)).filter(Boolean) as string[]
-        );
-
-        const newItems = response.content.filter((c) => {
-          const id = conversationIdKey(c.id);
-          const phone = normalizePhone(c.customerPhone);
-          return !seenIds.has(id) && !(phone && seenPhones.has(phone));
-        });
-
-        return sortConversations([...current, ...newItems]);
-      });
-      setPage(pageToLoad);
-      setHasMore(!response.last);
-    } catch {
-      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setError('Impossible de charger les conversations. Actualisez la liste pour réessayer.');
-    } finally {
-      if (listRequestRef.current === controller) {
-        listRequestRef.current = null;
-        if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setIsLoadingList(false);
-      }
-    }
-  }, [activeStatus, session]);
-
-  useEffect(() => {
-    setConversations([]);
-    setSelectedId(null);
     setDetail(null);
+    dispatchMessages({ type: 'CLEAR' });
     setMobileView('list');
     setIsContextOpen(false);
-    setPage(0);
-    setHasMore(false);
-    setSearchQuery('');
-    void loadConversations(0);
-    return () => listRequestRef.current?.abort();
-  }, [activeStatus, loadConversations]);
+    setIsNewCustomerOpen(false);
+    setIsEditCustomerOpen(false);
+    setIsDeleteConfirmOpen(false);
+    setActiveCustomerContext(null);
+    setIsConversationActionPending(false);
+  }, [activeChannel]);
+
+  useEffect(() => { setIsConversationActionPending(false); }, [selectedId]);
 
   useEffect(() => {
-    void loadCounts();
-  }, [loadCounts, activeStatus, session]);
-
-  useEffect(() => {
-    if (!selectedId && conversations.length > 0) {
+    if (ready && !selectedId && conversations.length > 0) {
       setSelectedId(conversations[0].id);
     }
-  }, [conversations, selectedId]);
+  }, [conversations, selectedId, ready, setSelectedId]);
 
   useEffect(() => {
     if (isLoadingDetail) {
@@ -541,9 +459,15 @@ export default function CustomersPage() {
     }
   }, [messages]);
 
-  useEffect(() => {
-    dispatchMessages({ type: 'CLEAR' }); // FIX[9]: vider l'état avant tout changement de conversation
+  useLayoutEffect(() => {
+    if (selectedId) markConversationRealtime('CONVERSATION_RENDERED', selectedId);
+  }, [messages, selectedId, conversations]);
+
+  useLayoutEffect(() => {
+    messagesOwnerRef.current = selectedMessageOwner;
+    dispatchMessages({ type: 'CLEAR' }); // Keep the reducer and its visible owner aligned before fetching.
     olderRequestRef.current?.abort();
+    reconnectDetailRequest.current?.abort();
     olderRequestRef.current = null;
     setIsLoadingOlder(false);
     if (!selectedId) {
@@ -553,13 +477,19 @@ export default function CustomersPage() {
     }
 
     const conversationId = selectedId;
+    const channel = activeChannel;
     const controller = new AbortController();
     let cancelled = false;
     async function loadDetail() {
       try {
         setIsLoadingDetail(true);
         const response = await getConversationDetail(conversationId, null, 20, Date.now(), controller.signal);
-        if (!cancelled && authStorage.isCurrentSession(session)) {
+        if (!cancelled && authStorage.isCurrentSession(session) && activeChannelRef.current === channel) {
+          if (conversationChannel(response.summary) !== channel) {
+            changeChannel(conversationChannel(response.summary));
+            setSelectedId(response.summary.id);
+            return;
+          }
           setDetail(response);
           dispatchMessages({ type: 'INITIALIZE', messages: response.messages });
         }
@@ -579,32 +509,61 @@ export default function CustomersPage() {
       cancelled = true;
       controller.abort();
       olderRequestRef.current?.abort();
+      reconnectDetailRequest.current?.abort();
     };
-  }, [selectedId, session]);
+  }, [selectedId, selectedMessageOwner, session, activeChannel, activeChannelRef, changeChannel, setSelectedId, setError]);
 
   const streamState = useConversationStream({
+    onConnected: useCallback(() => {
+      reconcileAfterConnect();
+      const id = selectedIdRef.current, channel = activeChannelRef.current;
+      if (!id || !authStorage.isCurrentSession(session)) return;
+      void queryClient.invalidateQueries({ queryKey: customerOrderQueryKey(session, id) });
+      reconnectDetailRequest.current?.abort();
+      const controller = new AbortController();
+      reconnectDetailRequest.current = controller;
+      const revision = detailRevision.current;
+      void getConversationDetail(id, null, 20, undefined, controller.signal).then(response => {
+        if (controller.signal.aborted || !authStorage.isCurrentSession(session)
+          || selectedIdRef.current !== id || activeChannelRef.current !== channel || conversationChannel(response.summary) !== channel) return;
+        updateConversation(response.summary);
+        setDetail(current => current && current.summary.id === id && (new Date(current.summary.lastActivity).getTime() > new Date(response.summary.lastActivity).getTime()
+          || (revision !== detailRevision.current && current.summary.lastActivity === response.summary.lastActivity))
+          ? { ...response, summary: current.summary } : response);
+        dispatchMessages({ type: 'INITIALIZE', messages: response.messages });
+      }).catch(() => { /* Preserve the visible history; the next reconnect retries it. */ });
+    }, [reconcileAfterConnect, activeChannelRef, session, updateConversation, queryClient]),
     onConversation: useCallback((incomingSummary: ConversationSummary) => {
       const convKey = conversationIdKey(incomingSummary.id);
       if (deletedConversationIds.current.has(convKey)) {
         return;
       }
-      setConversations((current) => mergeConversation(current, incomingSummary, activeStatusRef.current));
+      if (conversationIdKey(selectedIdRef.current) === convKey) detailRevision.current++;
+      updateConversation(incomingSummary);
       setDetail((prev) => {
-        if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
+        if (!prev || conversationIdKey(prev.summary.id) !== convKey || conversationChannel(incomingSummary) !== activeChannelRef.current
+          || new Date(prev.summary.lastActivity).getTime() > new Date(incomingSummary.lastActivity).getTime()) return prev;
         return { ...prev, summary: incomingSummary };
       });
-      void loadCounts();
-      void queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
-    }, [loadCounts, queryClient]),
+      if (selectedIdRef.current === incomingSummary.id) void queryClient.invalidateQueries({ queryKey: customerOrderQueryKey(session, incomingSummary.id) });
+    }, [updateConversation, activeChannelRef, queryClient, session]),
 
     onMessage: useCallback((conversationId: string, message: ChatMessage) => {
       const convKey = conversationIdKey(conversationId);
+      if (deletedConversationIds.current.has(convKey)) return;
+      updateMessagePreview(conversationId, message);
 
       if (conversationIdKey(selectedIdRef.current) === convKey && message.role && message.content?.trim()) {
         dispatchMessages({ type: 'UPSERT', message, conversationId });
       }
-      void queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
-    }, [queryClient])
+      if (selectedIdRef.current === conversationId) void queryClient.invalidateQueries({ queryKey: customerOrderQueryKey(session, conversationId) });
+    }, [queryClient, updateMessagePreview, session]),
+    onOrder: useCallback((event: { orderId: string; conversationId?: string }) => {
+      const id = selectedIdRef.current;
+      if (!id || !authStorage.isCurrentSession(session)) return;
+      if (event.conversationId && event.conversationId !== id) return;
+      void refreshQueriesAfterCurrentFetch(queryClient, customerOrderQueryKey(session, id)).catch(() => {});
+    }, [queryClient, session]),
   });
 
   const loadNextPage = useCallback(() => {
@@ -649,7 +608,7 @@ export default function CustomersPage() {
         if (authStorage.isCurrentSession(session)) setIsLoadingOlder(false);
       }
     }
-  }, [detail?.nextCursor, isLoadingOlder, selectedId, session]);
+  }, [detail?.nextCursor, isLoadingOlder, selectedId, session, setError]);
 
   const handleMessagesScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     const container = event.currentTarget;
@@ -670,10 +629,10 @@ export default function CustomersPage() {
 
   const updateSummary = useCallback((summary: ConversationSummary) => {
     if (!authStorage.isCurrentSession(session)) return;
-    setConversations((current) => mergeConversation(current, summary, activeStatus));
+    updateConversation(summary);
     setDetail((current) => current && conversationIdKey(current.summary.id) === conversationIdKey(summary.id)
       ? { ...current, summary } : current);
-  }, [activeStatus, session]);
+  }, [updateConversation, session]);
 
   const handleTakeover = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
@@ -686,11 +645,11 @@ export default function CustomersPage() {
       updateSummary(summary);
       await loadCounts();
     } catch {
-      if (authStorage.isCurrentSession(session)) setError('Impossible de prendre en charge cette conversation.');
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError('Impossible de prendre en charge cette conversation.');
     } finally {
-      if (authStorage.isCurrentSession(session)) setIsConversationActionPending(false);
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setIsConversationActionPending(false);
     }
-  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session]);
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session, setError]);
 
   const handleRelease = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
@@ -703,11 +662,11 @@ export default function CustomersPage() {
       updateSummary(summary);
       await loadCounts();
     } catch {
-      if (authStorage.isCurrentSession(session)) setError('Impossible de rendre cette conversation à l’agent IA.');
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError('Impossible de rendre cette conversation à l’agent IA.');
     } finally {
-      if (authStorage.isCurrentSession(session)) setIsConversationActionPending(false);
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setIsConversationActionPending(false);
     }
-  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session]);
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session, setError]);
 
   const handleResolve = useCallback(async () => {
     if (!selectedConversation || isConversationActionPending) {
@@ -720,31 +679,34 @@ export default function CustomersPage() {
       updateSummary(summary);
       await loadCounts();
     } catch {
-      if (authStorage.isCurrentSession(session)) setError('Impossible de résoudre cette conversation.');
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError('Impossible de résoudre cette conversation.');
     } finally {
-      if (authStorage.isCurrentSession(session)) setIsConversationActionPending(false);
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setIsConversationActionPending(false);
     }
-  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session]);
+  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts, session, setError]);
 
   const handleCreateCustomer = async (payload: { name?: string | null; phone: string }) => {
     const summary = await createCustomer({ name: payload.name || null, phone: payload.phone });
     if (!authStorage.isCurrentSession(session)) return;
-    setConversations((current) => mergeConversation(current, summary, activeStatus));
+    updateConversation(summary);
+    changeChannel(conversationChannel(summary));
     setSelectedId(summary.id);
     setIsNewCustomerOpen(false);
     await loadCounts();
   };
 
-  const handleUpdateCustomer = async (payload: { name?: string | null; phone: string }) => {
+  const handleUpdateCustomer = async (payload: UpdateCustomerRequest) => {
     if (!activeCustomerContext) return;
     try {
-      const summary = await updateCustomer(activeCustomerContext.id, { name: payload.name || null, phone: payload.phone });
+      const summary = await updateCustomer(activeCustomerContext.id, isInstagramConversation(activeCustomerContext)
+        ? { name: payload.name || null } : { name: payload.name || null, phone: payload.phone });
       if (!authStorage.isCurrentSession(session)) return;
-      setConversations((current) => mergeConversation(current, summary, activeStatus));
-      if (conversationIdKey(selectedId) === conversationIdKey(summary.id)) {
-        setDetail((current) => current ? { ...current, summary } : null);
+      updateConversation(summary);
+      if (conversationIdKey(selectedIdRef.current) === conversationIdKey(summary.id)) {
+        setDetail((current) => current && conversationIdKey(current.summary.id) === conversationIdKey(summary.id)
+          ? { ...current, summary } : current);
       }
-      setIsEditCustomerOpen(false);
+      if (activeCustomerContextRef.current?.id === summary.id) setIsEditCustomerOpen(false);
       await loadCounts();
     } catch (e) {
       throw e;
@@ -759,14 +721,12 @@ export default function CustomersPage() {
       const convKey = conversationIdKey(activeCustomerContext.id);
       deletedConversationIds.current.add(convKey);
       seenStreamMessageKeys.current.delete(convKey);
-      setConversations((current) => current.filter(
-          (c) => conversationIdKey(c.id) !== convKey
-      ));
-      if (conversationIdKey(selectedId) === convKey) {
+      removeConversation(activeCustomerContext.id, conversationChannel(activeCustomerContext));
+      if (conversationIdKey(selectedIdRef.current) === convKey && activeChannelRef.current === conversationChannel(activeCustomerContext)) {
         setSelectedId(null);
-        setDetail(null);
+        setDetail(current => current && conversationIdKey(current.summary.id) === convKey ? null : current);
       }
-      setIsDeleteConfirmOpen(false);
+      if (activeCustomerContextRef.current?.id === activeCustomerContext.id) setIsDeleteConfirmOpen(false);
       await loadCounts();
     } catch (e) {
       throw e;
@@ -775,14 +735,18 @@ export default function CustomersPage() {
 
   const handleSend = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedConversation || !draft.trim() || !canSendWhatsApp || isSending) {
+    if (!selectedConversation || !draft.trim() || !canSend || isSending) {
       return;
     }
 
     const message = draft.trim();
+    if (isInstagram && new TextEncoder().encode(message).byteLength > 1_000) {
+      setError('Message trop long pour Instagram (1 000 octets maximum). Raccourcissez-le et réessayez. Votre brouillon est conservé.');
+      return;
+    }
     const optimisticId = `temp-${Date.now()}`;
     setDraft('');
-    setIsSending(true);
+    setSendingConversationIds(current => new Set(current).add(selectedConversation.id));
 
     const optimisticMessage: ChatMessage = {
       id: optimisticId,
@@ -815,13 +779,16 @@ export default function CustomersPage() {
       }
       // Remove optimistic message if official one was added or returned
       dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
-    } catch {
-      if (!authStorage.isCurrentSession(session) || selectedIdRef.current !== selectedConversation.id) return;
+    } catch (sendError) {
+      if (!authStorage.isCurrentSession(session)) return;
+      restoreDraft(selectedConversation.id, message);
+      if (selectedIdRef.current !== selectedConversation.id) return;
       dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
-      setError('Envoi impossible. Votre message a été conservé.');
-      setDraft(message);
+      setError((isInstagram && instagramSendErrorMessage(sendError)) || 'Envoi impossible. Votre message a été conservé.');
     } finally {
-      if (authStorage.isCurrentSession(session)) setIsSending(false);
+      if (authStorage.isCurrentSession(session)) setSendingConversationIds(current => {
+        const next = new Set(current); next.delete(selectedConversation.id); return next;
+      });
     }
   };
 
@@ -832,7 +799,7 @@ export default function CustomersPage() {
       dispatchMessages({ type: 'CLEAR' });
       setSelectedId(conversation.id);
     }
-  }, [selectedId]);
+  }, [selectedId, setSelectedId]);
 
   const handleEditCustomer = useCallback((conversation: ConversationSummary) => {
     setActiveCustomerContext(conversation);
@@ -840,6 +807,7 @@ export default function CustomersPage() {
   }, []);
 
   const handleDeleteCustomerPrompt = useCallback((conversation: ConversationSummary) => {
+    if (isInstagramConversation(conversation)) return;
     setActiveCustomerContext(conversation);
     setIsDeleteConfirmOpen(true);
   }, []);
@@ -885,10 +853,19 @@ export default function CustomersPage() {
               {streamState === 'live' ? 'En direct' : streamState === 'connecting' ? 'Connexion…' : 'Reconnexion…'}
             </span>
           </div>
-          <button onClick={() => setIsNewCustomerOpen(true)} className={styles.newCustomer} aria-label="Nouveau client">
+          {activeChannel === 'WHATSAPP' && <button onClick={() => setIsNewCustomerOpen(true)} className={styles.newCustomer} aria-label="Nouveau client">
             <UserPlus className="h-4 w-4" /><span className="hidden sm:inline">Nouveau client</span>
-          </button>
+          </button>}
         </div>
+
+        <ChannelTabs channel={activeChannel} onChange={changeChannel} />
+        {ready && (activeChannel === 'INSTAGRAM' ? !instagram.isLoading && (instagram.isError || instagram.data?.status !== 'CONNECTED') : !isWhatsAppLoading && (!canSendWhatsApp || isWhatsAppError)) && (
+          <div className={styles.connectionNotice} role="status">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{channelLabel(activeChannel)} {activeChannel === 'INSTAGRAM' && instagram.data?.status === 'TOKEN_EXPIRED' ? 'a expiré' : 'est déconnecté'}. L’historique reste disponible.</span>
+            <Link href={activeChannel === 'INSTAGRAM' ? '/dashboard/settings#instagram-integration' : '/dashboard/settings#whatsapp-settings-title'}>Reconnecter</Link>
+          </div>
+        )}
 
         {error && (
             <div className={styles.errorBanner} role="alert">
@@ -911,6 +888,7 @@ export default function CustomersPage() {
             <EditCustomerDialog
                 initialName={activeCustomerContext.customerName}
                 initialPhone={activeCustomerContext.customerPhone}
+                channel={activeCustomerContext.channel ?? 'WHATSAPP'}
                 onClose={() => setIsEditCustomerOpen(false)}
                 onSubmit={handleUpdateCustomer}
             />
@@ -919,18 +897,18 @@ export default function CustomersPage() {
         {isDeleteConfirmOpen && activeCustomerContext && (
             <ConfirmDeleteDialog
                 customerName={activeCustomerContext.customerName}
-                customerPhone={activeCustomerContext.customerPhone}
+                customerPhone={activeCustomerContext.customerPhone ?? ''}
                 onClose={() => setIsDeleteConfirmOpen(false)}
                 onConfirm={handleDeleteCustomer}
             />
         )}
 
-        <div className={`${styles.columns} min-h-0 flex-1`}>
+        <div id="channel-conversations" role="tabpanel" aria-labelledby={`channel-tab-${activeChannel.toLowerCase()}`} className={`${styles.columns} min-h-0 flex-1`}>
           <aside className={styles.listPane}>
             <div className={styles.listToolbar}>
               <div className={styles.searchControls}>
                 <label className={styles.search}>
-                  <span className="sr-only">Rechercher dans les conversations</span>
+                  <span className="sr-only">Rechercher dans les conversations {channelLabel(activeChannel)}</span>
                   <Search aria-hidden="true" className={styles.searchIcon} />
                   <input
                       type="search"
@@ -961,7 +939,7 @@ export default function CustomersPage() {
               </div>
               <div className={styles.listMeta}>
                 <p>{TABS.find(tab => tab.value === activeStatus)?.label} <span aria-hidden="true">·</span> {counts?.[TABS.find(tab => tab.value === activeStatus)!.countKey] ?? conversations.length} conversations</p>
-                <button type="button" onClick={() => void loadConversations(0)} className={styles.refresh}
+                <button type="button" onClick={() => { void loadConversations(0); void loadCounts(); }} className={styles.refresh}
                     aria-label="Actualiser les conversations">
                   <RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} aria-hidden="true" />
                 </button>
@@ -977,7 +955,7 @@ export default function CustomersPage() {
                         Aucun résultat pour &ldquo;{searchQuery}&rdquo;.
                       </div>
                   ) : (
-                      <EmptyState />
+                      <EmptyState channel={activeChannel} />
                   )
               ) : (
                   <Virtuoso
@@ -1029,7 +1007,7 @@ export default function CustomersPage() {
                   <div
                       ref={messagesContainerRef}
                       onScroll={handleMessageViewportScroll}
-                      data-composer={selectedConversation.status === 'HUMAN_TAKEN'}
+                      data-composer={hasComposer}
                       className={`custom-scrollbar ${styles.messages}`}
                   >
                     {isLoadingDetail ? (
@@ -1068,7 +1046,7 @@ export default function CustomersPage() {
                     )}
                   </div>
 
-                  {selectedConversation.status === 'HUMAN_TAKEN' ? (
+                  {hasComposer ? (
                       <form onSubmit={handleSend} className={styles.composer}>
                         <ComposerGlass>
                           <textarea
@@ -1079,23 +1057,28 @@ export default function CustomersPage() {
                               onKeyDown={handleDraftKeyDown}
                               rows={1}
                               aria-label="Votre message"
-                              disabled={!canSendWhatsApp}
-                              aria-describedby={!canSendWhatsApp ? 'whatsapp-composer-status' : undefined}
+                              disabled={!canSend}
+                              aria-describedby={!canSend ? 'channel-composer-status' : undefined}
                               className={styles.composerInput}
                               placeholder="Écrire un message…"
                           />
                           <button
                               type="submit"
-                              disabled={isSending || !draft.trim() || !canSendWhatsApp}
+                              disabled={isSending || !draft.trim() || !canSend}
                               className={styles.sendButton}
                               aria-label="Envoyer le message"
                           >
                             {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                           </button>
                         </ComposerGlass>
-                        {!canSendWhatsApp && <div id="whatsapp-composer-status" className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground" role="status">
-                          <span>{isWhatsAppLoading ? 'Vérification de WhatsApp…' : isWhatsAppError ? 'Connexion indisponible. Votre brouillon est conservé.' : 'Reconnectez WhatsApp pour envoyer de nouveaux messages.'}</span>
-                          <Button type="button" variant="ghost" className="min-h-11 shrink-0" onClick={requestWhatsAppReconnect}>Reconnecter</Button>
+                        {!canSend && <div id="channel-composer-status" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground" role="status">
+                          {isInstagram ? <>
+                            <span>{instagram.isLoading ? 'Vérification d’Instagram…' : instagram.isError ? 'Connexion Instagram indisponible. Votre brouillon est conservé.' : instagram.data?.status === 'CONNECTED' ? 'Cette conversation appartient à une autre connexion Instagram.' : 'Reconnectez Instagram pour envoyer de nouveaux messages.'}</span>
+                            <Link href="/dashboard/settings#instagram-integration" className="ui-button ui-button--ghost min-h-11 shrink-0">Paramètres Instagram</Link>
+                          </> : <>
+                            <span>{isWhatsAppLoading ? 'Vérification de WhatsApp…' : isWhatsAppError ? 'Connexion indisponible. Votre brouillon est conservé.' : 'Reconnectez WhatsApp pour envoyer de nouveaux messages.'}</span>
+                            <Button type="button" variant="ghost" className="min-h-11 shrink-0" onClick={requestWhatsAppReconnect}>Reconnecter</Button>
+                          </>}
                         </div>}
                       </form>
                   ) : selectedConversation.status === 'RESOLVED' ? (
@@ -1113,8 +1096,7 @@ export default function CustomersPage() {
                   ) : (
                       <div className={styles.bottomBar}>
                         <div className={styles.desktopAiHint}>
-                          <Bot className="h-4 w-4 shrink-0 text-ai" aria-hidden="true" />
-                          L’IA gère actuellement cette conversation.
+                          {isInstagram && selectedConversation.status !== 'AI_HANDLING' ? <><UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />Prenez en charge cette conversation pour répondre.</> : <><Bot className="h-4 w-4 shrink-0 text-ai" aria-hidden="true" />L’IA gère actuellement cette conversation.</>}
                         </div>
                         <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
                             className={styles.mobileTakeover}>

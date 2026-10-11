@@ -37,17 +37,46 @@ public class FailedAgentReplyService {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason) {
+        saveFailedReply(sellerId, phone, agentReply, errorReason, false);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason,
+            boolean escalationNotice) {
+        saveFailedReply(sellerId, phone, agentReply, errorReason, escalationNotice, null, null);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason,
+            boolean escalationNotice, UUID aiConversationId, Long aiEpoch) {
+        saveFailedReply(sellerId, phone, agentReply, errorReason, escalationNotice, aiConversationId, aiEpoch,
+                AiReplyMetadata.LEGACY);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason,
+            boolean escalationNotice, UUID aiConversationId, Long aiEpoch, AiReplyMetadata metadata) {
+        metadata = AiReplyMetadata.from(metadata.generationOutcome(), metadata.failureCategory());
+        if ((aiConversationId == null) != (aiEpoch == null) || (aiEpoch != null && aiEpoch < 0))
+            throw new IllegalArgumentException("Invalid AI epoch binding.");
         try {
             FailedAgentReply failedReply = new FailedAgentReply();
             failedReply.setSellerId(sellerId);
             failedReply.setPhone(phone);
             failedReply.setAgentReply(agentReply);
             failedReply.setErrorReason(errorReason);
-            failedReply.setResolved(false);
+            // Evolution failures do not reliably distinguish refusal from an accepted request whose acknowledgment was lost.
+            // A degraded reply gets one transport attempt; its failed record must never become an automatic resend.
+            failedReply.setResolved(metadata.degraded());
+            failedReply.setEscalationNotice(escalationNotice);
+            failedReply.setAiConversationId(aiConversationId);
+            failedReply.setAiEpoch(aiEpoch);
+            failedReply.setGenerationOutcome(metadata.generationOutcome());
+            failedReply.setFailureCategory(metadata.failureCategory());
             failedAgentReplyRepository.save(failedReply);
-            log.info("Saved failed agent reply to dead-letter queue for sellerId={}, phone={}", sellerId, phone);
+            log.info("WHATSAPP_AI_REPLY_{} sellerId={} reason=DELIVERY_FAILED", metadata.degraded() ? "TERMINAL" : "QUEUED", sellerId);
         } catch (Exception e) {
-            log.error("CRITICAL: Could not persist failed agent reply to dead-letter queue for sellerId={}, phone={}, error={}", sellerId, phone, e.getMessage(), e);
+            log.error("WHATSAPP_AI_REPLY_DLQ_FAILED sellerId={} reason={}", sellerId, e.getClass().getSimpleName());
         }
     }
 
@@ -83,7 +112,7 @@ public class FailedAgentReplyService {
         try {
             selfProvider.getObject().tryDeliverReply(reply);
         } catch (Exception e) {
-            log.warn("DLQ Recovery Failed: Still cannot send reply for id={}, phone={}. Error: {}", reply.getId(), reply.getPhone(), e.getMessage());
+            log.warn("WHATSAPP_AI_REPLY_RETRY_FAILED replyId={} reason={}", reply.getId(), e.getClass().getSimpleName());
         }
     }
 
@@ -92,30 +121,38 @@ public class FailedAgentReplyService {
             backoff = @Backoff(delay = 5000, maxDelay = 300000, multiplier = 3.0)
     )
     public void tryDeliverReply(FailedAgentReply reply) {
-        // Keep pending replies for a later connected retry; logout must pause automation too.
-        try {
-            conversationService.requireWhatsAppAvailable(reply.getSellerId());
-        } catch (ResponseStatusException exception) {
-            if (exception.getStatusCode() != HttpStatus.CONFLICT) {
-                throw exception;
-            }
-            log.debug("DLQ retry paused while WhatsApp is unavailable for reply id={}", reply.getId());
-            return;
-        }
-        String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
-        if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
-            log.info("MOCK_DELIVERY_MODE is active/true. Skipping network dispatch for reply id={}", reply.getId());
+        boolean accepted;
+        AiReplyMetadata metadata = AiReplyMetadata.from(reply.getGenerationOutcome(), reply.getFailureCategory());
+        if (metadata.degraded()) {
             selfProvider.getObject().deleteReplyAtomically(reply.getId());
+            log.info("WHATSAPP_AI_REPLY_RETRY_SKIPPED replyId={} reason=DEGRADED_DELIVERY_NOT_REPLAYABLE", reply.getId());
             return;
         }
-
-        String remoteJid = reply.getPhone().contains("@") ? reply.getPhone() : reply.getPhone() + "@s.whatsapp.net";
-        evolutionApiService.sendTextMessage(reply.getSellerId(), remoteJid,
-                CustomerMessageSanitizer.forCustomer(reply.getAgentReply()));
-        
+        try {
+            accepted = !metadata.legacy()
+                    ? conversationService.dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
+                            CustomerMessageSanitizer.forCustomer(reply.getAgentReply()), null, null, reply.isEscalationNotice(),
+                            reply.getAiConversationId(), reply.getAiEpoch(), metadata)
+                    : reply.getAiEpoch() == null
+                    ? conversationService.dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
+                            CustomerMessageSanitizer.forCustomer(reply.getAgentReply()), null, null, reply.isEscalationNotice())
+                    : conversationService.dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
+                            CustomerMessageSanitizer.forCustomer(reply.getAgentReply()), null, null, reply.isEscalationNotice(),
+                            reply.getAiConversationId(), reply.getAiEpoch());
+        } catch (ResponseStatusException exception) {
+            if (exception.getStatusCode() == HttpStatus.CONFLICT
+                    && "WHATSAPP_UNAVAILABLE".equals(exception.getReason())) {
+                log.debug("DLQ retry paused while WhatsApp is unavailable for reply id={}", reply.getId());
+                return;
+            }
+            if (!"WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED".equals(exception.getReason())) throw exception;
+            // The provider already accepted: retrying would risk a duplicate.
+            accepted = true;
+            log.error("WHATSAPP_AI_REPLY_HISTORY_FAILED replyId={} reason=PROVIDER_ALREADY_ACCEPTED", reply.getId());
+        }
         // Using the proxy reference to ensure the @Transactional advice is applied
         selfProvider.getObject().deleteReplyAtomically(reply.getId());
-        log.info("DLQ Recovery Success: Retried and purged failed reply id={} for phone={}", reply.getId(), reply.getPhone());
+        log.info("WHATSAPP_AI_REPLY_RETRY_COMPLETED replyId={} result={}", reply.getId(), accepted ? "ACCEPTED" : "INELIGIBLE_OR_MOCK");
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)

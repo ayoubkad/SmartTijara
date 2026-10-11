@@ -38,4 +38,19 @@ public class FailedAgentReply {
     
     @Column(nullable = false)
     private boolean resolved = false;
+
+    @Column(name = "escalation_notice", nullable = false)
+    private boolean escalationNotice = false;
+
+    @Column(name = "ai_conversation_id")
+    private UUID aiConversationId;
+
+    @Column(name = "ai_epoch")
+    private Long aiEpoch;
+
+    @Column(name = "generation_outcome", length = 20)
+    private String generationOutcome;
+
+    @Column(name = "failure_category", length = 40)
+    private String failureCategory;
 }

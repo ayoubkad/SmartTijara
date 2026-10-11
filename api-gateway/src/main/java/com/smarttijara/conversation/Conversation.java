@@ -39,8 +39,20 @@ public class Conversation {
     @Column(name = "seller_id", nullable = false)
     private UUID sellerId;
 
-    @Column(name = "customer_phone", nullable = false, length = 20)
+    @Column(name = "customer_phone", length = 20)
     private String customerPhone;
+
+    @Column(nullable = false, length = 20)
+    private String channel = "WHATSAPP";
+
+    @Column(name = "provider_external_id", length = 255)
+    private String providerExternalId;
+
+    @Column(name = "integration_id")
+    private UUID integrationId;
+
+    @Column(name = "last_customer_message_at")
+    private Instant lastCustomerMessageAt;
 
     @Column(name = "customer_name", length = 100)
     private String customerName;
@@ -51,7 +63,7 @@ public class Conversation {
     @Column(name = "last_message_role", length = 20)
     private String lastMessageRole;
 
-    @Column(name = "last_message_id", length = 64)
+    @Column(name = "last_message_id", length = 512)
     private String lastMessageId;
 
     @Column(nullable = false, length = 20)
@@ -97,6 +109,17 @@ public class Conversation {
     public void setCustomerPhone(String customerPhone) {
         this.customerPhone = customerPhone;
     }
+
+    public String getChannel() { return channel; }
+    public void setChannel(String channel) { this.channel = channel; }
+    public String getProviderExternalId() { return providerExternalId; }
+    public void setProviderExternalId(String providerExternalId) { this.providerExternalId = providerExternalId; }
+    public UUID getIntegrationId() { return integrationId; }
+    public void setIntegrationId(UUID integrationId) { this.integrationId = integrationId; }
+    public Instant getLastCustomerMessageAt() { return lastCustomerMessageAt; }
+    public void setLastCustomerMessageAt(Instant lastCustomerMessageAt) { this.lastCustomerMessageAt = lastCustomerMessageAt; }
+
+    public boolean isInstagram() { return "INSTAGRAM".equals(channel); }
 
     public String getCustomerName() {
         return customerName;

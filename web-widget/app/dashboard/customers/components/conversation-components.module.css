@@ -239,6 +239,7 @@
   white-space: nowrap;
 }
 .messageTime { font-variant-numeric: tabular-nums; }
+.deliveryFailed { color: var(--danger, #B42318); font-weight: 600; }
 .aiLabel { color: var(--conversation-ai, #6D28D9); font-size: 12px; font-weight: 600; letter-spacing: .02em; }
 .bubbleTail { position: absolute; bottom: -1px; right: -10px; width: 14px; height: 14px; pointer-events: none; }
 .customerBubble .bubbleTail { right: auto; left: -10px; transform: scaleX(-1); }
@@ -273,3 +274,5 @@
 @media (max-width: 640px) {
   .resolvedActions { min-height: 32px; }
 }
+
+.platformIdentity { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }

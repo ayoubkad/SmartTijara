@@ -10,7 +10,24 @@ import { installReadRateLimitRetry } from './rateLimitRetry';
 const TOKEN_KEY = 'token';
 const SELLER_ID_KEY = 'sellerId';
 const SELLER_NAME_KEY = 'seller_name';
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+const configuredApiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+
+function browserApiBaseUrl(): string {
+  if (typeof window === 'undefined') return configuredApiBaseUrl;
+  try {
+    const page = new URL(window.location.origin);
+    const configured = new URL(configuredApiBaseUrl);
+    // Dev quick tunnels rotate independently of Next's inlined build values.
+    // The public dashboard already proxies Spring under its own /api routes.
+    if (page.protocol === 'https:' && page.hostname.endsWith('.trycloudflare.com')
+      && configured.hostname.endsWith('.trycloudflare.com')) return page.origin;
+  } catch {
+    // Preserve the configured API contract for ordinary deployments and SSR.
+  }
+  return configuredApiBaseUrl;
+}
+
+export const API_BASE_URL = browserApiBaseUrl();
 const XSRF_COOKIE_NAME = 'XSRF-TOKEN';
 const XSRF_HEADER_NAME = 'X-XSRF-TOKEN';
 const UNSAFE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
@@ -269,9 +286,14 @@ export interface PageResponse<T> {
   last: boolean;
 }
 
+export type ConversationChannel = 'WHATSAPP' | 'INSTAGRAM';
+
 export interface ConversationSummary {
   id: string;
-  customerPhone: string;
+  channel?: ConversationChannel;
+  providerExternalId?: string | null;
+  integrationId?: string | null;
+  customerPhone: string | null;
   customerName: string | null;
   lastMessage: string | null;
   lastMessageRole?: 'AI' | 'CUSTOMER' | 'HUMAN';
@@ -289,6 +311,7 @@ export interface ChatMessage {
   content: string;
   createdAt: string | null;
   clientSideCorrelationId?: string;
+  deliveryStatus?: 'SENDING' | 'SENT' | 'FAILED' | null;
 }
 
 export interface ConversationDetail {
@@ -469,17 +492,18 @@ export async function listConversations(
     status: ConversationStatusFilter = 'ALL',
     page = 0,
     size = 20,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    channel?: ConversationChannel
 ): Promise<PageResponse<ConversationSummary>> {
   const response = await api.get<PageResponse<ConversationSummary>>('/api/conversations', {
-    params: { status, page, size },
+    params: { status, page, size, ...(channel ? { channel } : {}) },
     signal,
   });
   return response.data;
 }
 
-export async function listConversationCounts(signal?: AbortSignal): Promise<ConversationCounts> {
-  const response = await api.get<ConversationCounts>('/api/conversations/counts', { signal });
+export async function listConversationCounts(signal?: AbortSignal, channel?: ConversationChannel): Promise<ConversationCounts> {
+  const response = await api.get<ConversationCounts>('/api/conversations/counts', { signal, ...(channel ? { params: { channel } } : {}) });
   return response.data;
 }
 
@@ -592,6 +616,7 @@ export interface OrderDTO {
 
 export interface GetCustomerOrdersParams {
   conversationId: string;
+  signal?: AbortSignal;
 }
 
 export async function getCustomerOrders(
@@ -603,6 +628,7 @@ export async function getCustomerOrders(
   }
   const response = await api.get<OrderDTO[]>('/api/orders/customer', {
     params: { conversationId },
+    signal: typeof paramsOrId === 'string' ? undefined : paramsOrId.signal,
   });
   return response.data;
 }

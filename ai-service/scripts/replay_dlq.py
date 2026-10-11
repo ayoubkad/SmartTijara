@@ -10,8 +10,8 @@ Key Safety Features:
 1. Anti-Conversation Drift: Verifies the current conversation state in PostgreSQL before replaying.
    Skips messages if the conversation has progressed since the crash or if it is currently
    under human control (REQUIRES_ATTENTION, HUMAN_TAKEN, RESOLVED).
-2. Dual Dedup Key Purge: Cleanses both Worker keys (`chat:processed:{msg_id}`) and Gateway Ingress
-   keys (`smarttijara:dedup:msg:{seller_id}:{msg_id}`, `smarttijara:webhook:processed:{msg_id}`)
+2. Tenant-scoped Dedup Key Purge: Cleanses this seller's WhatsApp worker and gateway ingress
+   keys without changing another seller's keys or ambiguous legacy global keys.
    to prevent silent dropping of replayed messages.
 3. Batch-Controlled Execution: Defaults to batches of 5 to protect LLM quota budget.
 4. Dry-Run & Detailed Inspection: Comprehensive `--list` and `--dry-run` modes.
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -164,16 +165,17 @@ async def check_conversation_drift(
 
 async def purge_dedup_keys(redis: aioredis.Redis, seller_id: str, message_id: str):
     """
-    Purges all deduplication keys associated with a message:
-    1. Worker deduplication: chat:processed:{message_id}
+    Purges this seller's WhatsApp deduplication keys associated with a message:
+    1. Worker deduplication: chat:processed:WHATSAPP:{seller_id}:{message_digest}
     2. Gateway Ingress deduplication: smarttijara:dedup:msg:{seller_id}:{message_id}
-    3. Gateway processed / processing flags
+    3. Seller/channel-scoped gateway processed / processing flags
     """
+    digest = hashlib.sha256(message_id.encode("utf-8")).hexdigest()
     keys_to_del = [
-        f"chat:processed:{message_id}",
+        f"chat:processed:WHATSAPP:{seller_id}:{digest}",
         f"smarttijara:dedup:msg:{seller_id}:{message_id}",
-        f"smarttijara:webhook:processed:{message_id}",
-        f"smarttijara:webhook:processing:{message_id}",
+        f"smarttijara:webhook:processed:{seller_id}:WHATSAPP:{digest}",
+        f"smarttijara:webhook:processing:{seller_id}:WHATSAPP:{digest}",
     ]
     await redis.delete(*keys_to_del)
 
@@ -249,6 +251,7 @@ async def run_replay(
         "replayed_count": 0,
         "skipped_drift_count": 0,
         "skipped_filter_count": 0,
+        "skipped_channel_count": 0,
         "details": [],
     }
 
@@ -257,12 +260,19 @@ async def run_replay(
         if entry_id and e_id != entry_id:
             continue
 
+        # This tool rebuilds WhatsApp batches. Instagram must retain its
+        # authoritative source/request binding and cannot use phone-based replay.
+        raw_msgs = parse_raw_messages(data.get("raw_messages"))
+        channel = data.get("channel") or "WHATSAPP"
+        if channel != "WHATSAPP" or any((m.get("channel") or "WHATSAPP") != "WHATSAPP" for m in raw_msgs):
+            results["skipped_channel_count"] += 1
+            results["details"].append({"entry_id": e_id, "status": "skipped_channel"})
+            continue
+
         err = data.get("final_error", "")
         corr = data.get("correlation_id", "")
         phone = data.get("sender_phone", "")
         seller = data.get("seller_id", "")
-        raw_msgs = parse_raw_messages(data.get("raw_messages"))
-
         first_msg = raw_msgs[0] if raw_msgs else {}
         content_snippet = (first_msg.get("content") or "")[:50].replace("\n", " ")
         msg_ts = first_msg.get("timestamp") or 0.0

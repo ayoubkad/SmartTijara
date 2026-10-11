@@ -42,6 +42,7 @@ function setup() {
   const { useDashboardRealtime } = loadTypescript('hooks/useDashboardOverview.ts', {
     '@tanstack/react-query': { useQueryClient: () => client },
     '@/lib/api': { authStorage, conversationStreamUrl: () => `/api/conversations/stream?seller=${currentSeller || ''}&generation=${generation}` },
+    '@/lib/aiApi': loadTypescript('lib/aiApi.ts'),
     '@/lib/eventStream': eventStream,
     '@/lib/refreshQueue': refreshQueue,
     '@/hooks/useAuthSession': { useAuthSession: () => authStorage.getSessionSnapshot() },
@@ -90,6 +91,38 @@ test('conversation and message bursts share one debounce', async () => {
     assert.deepEqual(env.invalidations, [
       ['dashboard', 'overview', 'seller-a', 1], ['conversations', 'recent-overview', 'seller-a', 1],
     ]);
+  } finally { env.unmount(); }
+});
+
+test('initial open and reconnect reconcile overview once even when no events are replayed', async () => {
+  const env = setup();
+  try {
+    env.render('seller-a');
+    const first = env.sources[0];
+    first.emit('open');
+    await env.flush();
+    assert.deepEqual(env.invalidations, [
+      ['dashboard', 'overview', 'seller-a', 1], ['conversations', 'recent-overview', 'seller-a', 1],
+    ]);
+
+    first.emit('error');
+    await env.flush(); // reconnect backoff, without a business event or replay
+    const second = env.sources[1];
+    assert.equal(first.closed, true);
+    assert.equal(env.sources.filter(source => !source.closed).length, 1);
+    second.emit('open');
+    second.emit('conversation'); // replay and open share the same bounded refresh
+    second.emit('message');
+    await env.flush();
+    assert.equal(env.invalidations.length, 4);
+    assert.equal(env.timers.size, 0);
+
+    second.emit('error');
+    await env.flush();
+    env.sources[2].emit('open'); // only the authoritative snapshot recovers state
+    await env.flush();
+    assert.equal(env.invalidations.length, 6);
+    assert.equal(env.sources.filter(source => !source.closed).length, 1);
   } finally { env.unmount(); }
 });
 

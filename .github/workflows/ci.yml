@@ -9,6 +9,11 @@ on:
       - 'ai-service/**'
       - 'web-widget/**'
       - 'docker-compose.yml'
+      - 'docker-compose.staging.yml'
+      - 'infrastructure/staging/**'
+      - '.env.staging.example'
+      - 'scripts/staging/**'
+      - 'monitoring/**'
       - '.github/workflows/**'
 
 jobs:
@@ -37,6 +42,11 @@ jobs:
               - '.github/workflows/**'
             docker:
               - 'docker-compose.yml'
+              - 'docker-compose.staging.yml'
+              - 'infrastructure/staging/**'
+              - '.env.staging.example'
+              - 'scripts/staging/**'
+              - 'monitoring/**'
               - '.github/workflows/**'
 
   # ── Java (API Gateway) ─────────────────────────
@@ -153,13 +163,14 @@ jobs:
       REDIS_HOST: localhost
       REDIS_PORT: 6379
       REDIS_URL: redis://localhost:6379
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_API_KEY: dummy-ci-key
+      SMARTTIJARA_ISOLATED_POSTGRES_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Python 3.12
+      - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
           cache: "pip"
       - name: Install dependencies
         run: |
@@ -187,7 +198,7 @@ jobs:
           # 2. Apply all migrations in order as the app user (testuser)
           for f in $(ls api-gateway/src/main/resources/db/migration/V*.sql | sort -V); do
             echo "Applying $f..."
-            psql -h localhost -U testuser -d testdb -f "$f"
+            psql -h localhost -U testuser -d testdb -v ON_ERROR_STOP=1 -f "$f"
           done
       - name: Run Tests
         run: |
@@ -219,15 +230,33 @@ jobs:
         run: |
           cd web-widget
           npm run typecheck
+      - name: Existing component and realtime tests
+        run: node --test web-widget/tests/*.test.cjs
       - name: Build Next.js App
         run: |
           cd web-widget
           npm run build
 
-  # ── Docker Compose integration smoke test ──────
+  staging-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check patch whitespace
+        run: git diff --check HEAD^ HEAD
+      - name: Test staging isolation safeguards
+        run: python3 -m unittest discover -s scripts/staging/tests -p 'test_*.py'
+      - name: Validate script syntax
+        run: bash -n scripts/staging/*.sh
+      - name: Validate staging Compose with disposable configuration
+        run: python3 scripts/staging/tests/validate_template.py
+
+  # Disposable CI stack: never run this cleanup on a VPS or developer database.
   docker-check:
     runs-on: ubuntu-latest
-    needs: [changes, build-java, build-python, build-nextjs]
+    timeout-minutes: 90
+    needs: [changes, build-java, build-python, build-nextjs, staging-config]
     if: |
       always() &&
       !contains(needs.*.result, 'failure') &&
@@ -235,61 +264,32 @@ jobs:
       (needs.changes.outputs.docker == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.python == 'true' || needs.changes.outputs.nextjs == 'true')
     steps:
       - uses: actions/checkout@v4
-      - name: Create .env file
+      - name: Create isolated synthetic staging configuration
         run: |
-          cat > .env <<'EOF'
-          POSTGRES_USER=testuser
-          POSTGRES_PASSWORD=testpassword
-          POSTGRES_DB=testdb
-          POSTGRES_HOST=postgres
-          POSTGRES_PORT=5432
-          REDIS_HOST=redis
-          REDIS_PORT=6379
-          REDIS_PASSWORD=testredispassword
-          REDIS_URL=redis://:testredispassword@redis:6379
-          GEMINI_API_KEY=dummy-gemini-api-key
-          EVOLUTION_API_KEY=dummy-evolution-api-key
-          EVOLUTION_WEBHOOK_SECRET=dummy-evolution-webhook-secret
-          AI_SERVICE_URL=http://fastapi:8001
-          EVOLUTION_API_URL=http://evolution:8080
-          SMARTTIJARA_GATEWAY_WEBHOOK_URL=http://api-gateway:8080
-          SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK=false
-          SMARTTIJARA_SECURITY_JWT_SECRET=dummy-jwt-secret-for-ci-only
-          SMARTTIJARA_SECURITY_JWT_ISSUER=smarttijara
-          EOF
-      - name: Build and start services
+          python3 - <<'PYCODE'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/staging/tests')
+          from validate_template import fixture_values
+          values = fixture_values()
+          for key, image in [('STAGING_API_IMAGE','api'),('STAGING_AI_IMAGE','ai'),('STAGING_WEB_IMAGE','web')]:
+              values[key] = 'smarttijara-ci/' + image + ':' + os.environ['GITHUB_SHA']
+          path = Path('.env.staging')
+          path.write_text(''.join(f'{key}={value}\n' for key,value in values.items()))
+          path.chmod(0o600)
+          PYCODE
+          bash scripts/staging/staging.sh validate
+      - name: Build current Dockerfiles
+        run: docker compose --env-file .env.staging -f docker-compose.staging.yml build api-gateway fastapi web-widget
+      - name: Start private core and verify dependency readiness
         run: |
-          docker compose up -d --wait --build
-      - name: Check critical services health
-        run: |
-          set -euo pipefail
-
-          wait_for_http() {
-            local service_name="$1"
-            local url="$2"
-            local attempts="${3:-30}"
-            local delay_seconds="${4:-2}"
-
-            for attempt in $(seq 1 "$attempts"); do
-              if curl --fail --silent --show-error --max-time 5 --output /dev/null "$url"; then
-                echo "${service_name} is healthy"
-                return 0
-              fi
-
-              echo "${service_name} is not ready yet (${attempt}/${attempts}); retrying in ${delay_seconds}s..."
-              sleep "$delay_seconds"
-            done
-
-            echo "::error::${service_name} did not become healthy at ${url}"
-            docker compose ps
-            docker compose logs --no-color --tail=200 fastapi api-gateway
-            return 1
-          }
-
-          wait_for_http "AI service" "http://localhost:8001/health"
-          wait_for_http "API Gateway" "http://localhost:8080/actuator/health/readiness" 120
-      - name: Cleanup
+          docker compose --env-file .env.staging -f docker-compose.staging.yml up -d --no-build --wait --wait-timeout 300 api-gateway fastapi fastapi-worker web-widget
+          docker compose --env-file .env.staging -f docker-compose.staging.yml exec -T api-gateway curl -fsS --output /dev/null http://localhost:8080/actuator/health/readiness
+          for service in fastapi fastapi-worker; do
+            docker compose --env-file .env.staging -f docker-compose.staging.yml exec -T "$service" python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8001/ready", timeout=10).close()'
+          done
+      - name: Cleanup disposable CI resources
         if: always()
         run: |
-          docker compose down --volumes
-          rm -f .env
+          docker compose --env-file .env.staging -f docker-compose.staging.yml down --volumes || true
+          unlink .env.staging 2>/dev/null || true

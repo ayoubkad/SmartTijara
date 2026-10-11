@@ -1,0 +1,773 @@
+[
+  {
+    "case": "text",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "Synthetic catalog question"
+      }
+    },
+    "expectedKind": "SUPPORTED_TEXT",
+    "expectedSubtype": "TEXT",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "attachment_media",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "media",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "MEDIA",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_audio",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "audio",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "AUDIO",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_file",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "file",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "FILE",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_image",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "image",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "IMAGE",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_video",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "video",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "VIDEO",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_share",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "share",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "SHARE",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_ig_post",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "ig_post",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "IG_POST",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_story_mention",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "story_mention",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "STORY_MENTION",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_ig_reel",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "ig_reel",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "IG_REEL",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_reel",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "reel",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "REEL",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_story",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "story",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "STORY",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "attachment_ig_story",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "attachments": [
+          {
+            "type": "ig_story",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic",
+              "title": "Synthetic media title"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedSubtype": "IG_STORY",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "text_with_image",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "Synthetic question",
+        "attachments": [
+          {
+            "type": "image",
+            "payload": {
+              "url": "https://media.example.invalid/synthetic"
+            }
+          }
+        ]
+      }
+    },
+    "expectedKind": "SUPPORTED_TEXT",
+    "expectedSubtype": "IMAGE",
+    "expectedAttachmentCount": 1
+  },
+  {
+    "case": "selected_phone_quick_reply",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/quick-replies",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "+212600000001",
+        "quick_reply": {
+          "payload": "SYNTHETIC_PHONE_CHOICE"
+        }
+      }
+    },
+    "expectedKind": "SUPPORTED_TEXT",
+    "expectedSubtype": "QUICK_REPLY",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "selected_email_quick_reply",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/quick-replies",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "customer@example.test",
+        "quick_reply": {
+          "payload": "SYNTHETIC_EMAIL_CHOICE"
+        }
+      }
+    },
+    "expectedKind": "SUPPORTED_TEXT",
+    "expectedSubtype": "QUICK_REPLY",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "story_reply_link_sticker",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/changelog",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "Synthetic question",
+        "reply_to": {
+          "story": {
+            "id": "179000000000001",
+            "url": "https://media.example.invalid/story",
+            "link_sticker_url": "https://example.invalid/product",
+            "is_self_reply": false
+          }
+        }
+      }
+    },
+    "expectedKind": "SUPPORTED_TEXT",
+    "expectedSubtype": "STORY_REPLY",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "text_referral",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "Synthetic question",
+        "referral": {
+          "ref": "SYNTHETIC_REF",
+          "ad_id": "179000000000002",
+          "source": "ADS",
+          "type": "OPEN_THREAD",
+          "ads_context_data": {
+            "ad_title": "Synthetic private metadata title",
+            "photo_url": "https://media.example.invalid/photo",
+            "video_url": "https://media.example.invalid/video"
+          }
+        }
+      }
+    },
+    "expectedKind": "SUPPORTED_TEXT",
+    "expectedSubtype": "REFERRAL",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "referral_only_message",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "referral": {
+          "ref": "SYNTHETIC_REF",
+          "source": "ADS",
+          "type": "OPEN_THREAD"
+        }
+      }
+    },
+    "expectedKind": "AUXILIARY_EVENT",
+    "expectedSubtype": "REFERRAL",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "reaction",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "reaction": {
+        "mid": "mid.existing.target",
+        "action": "react",
+        "reaction": "love",
+        "emoji": "❤"
+      }
+    },
+    "expectedKind": "AUXILIARY_EVENT",
+    "expectedSubtype": "REACTION",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "unreact",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "reaction": {
+        "mid": "mid.existing.target",
+        "action": "unreact"
+      }
+    },
+    "expectedKind": "AUXILIARY_EVENT",
+    "expectedSubtype": "REACTION",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "read",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "read": {
+        "mid": "mid.existing.target"
+      }
+    },
+    "expectedKind": "AUXILIARY_EVENT",
+    "expectedSubtype": "READ",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "referral",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "referral": {
+        "ref": "SYNTHETIC_REF",
+        "source": "ADS",
+        "type": "OPEN_THREAD"
+      }
+    },
+    "expectedKind": "AUXILIARY_EVENT",
+    "expectedSubtype": "REFERRAL",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "postback",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "postback": {
+        "mid": "mid.existing.target",
+        "title": "Synthetic private postback title",
+        "payload": "SYNTHETIC_POSTBACK"
+      }
+    },
+    "expectedKind": "AUXILIARY_EVENT",
+    "expectedSubtype": "POSTBACK",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "message_edit",
+    "provenance": "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/messaging-api/",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message_edit": {
+        "mid": "mid.existing.target",
+        "text": "Synthetic edited text",
+        "num_edit": 1
+      }
+    },
+    "expectedKind": "AUXILIARY_EVENT",
+    "expectedSubtype": "MESSAGE_EDIT",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "echo",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "Synthetic outgoing echo",
+        "is_echo": true
+      }
+    },
+    "expectedKind": "IGNORED_EVENT",
+    "expectedSubtype": "ECHO",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "deleted",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "is_deleted": true
+      }
+    },
+    "expectedKind": "IGNORED_EVENT",
+    "expectedSubtype": "DELETED",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "self_message",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "text": "Synthetic self message",
+        "is_self": true
+      }
+    },
+    "expectedKind": "IGNORED_EVENT",
+    "expectedSubtype": "SELF",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "self_postback",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "is_self": true,
+      "postback": {
+        "mid": "mid.existing.target",
+        "title": "Synthetic self title",
+        "payload": "SYNTHETIC_SELF"
+      }
+    },
+    "expectedKind": "IGNORED_EVENT",
+    "expectedSubtype": "SELF",
+    "expectedAttachmentCount": 0
+  },
+  {
+    "case": "meta_unsupported_without_media",
+    "provenance": "https://developers.facebook.com/documentation/instagram-platform/webhooks/examples",
+    "note": "Documented Instagram Login shape; all identifiers, text and URLs replaced with synthetic fixture values.",
+    "event": {
+      "sender": {
+        "id": "987654321000031"
+      },
+      "recipient": {
+        "id": "178414000000031"
+      },
+      "timestamp": 1791136800000,
+      "message": {
+        "mid": "mid.synthetic.fixture",
+        "is_unsupported": true
+      }
+    },
+    "expectedKind": "UNKNOWN_EVENT",
+    "expectedSubtype": "META_UNSUPPORTED",
+    "expectedAttachmentCount": 0
+  }
+]

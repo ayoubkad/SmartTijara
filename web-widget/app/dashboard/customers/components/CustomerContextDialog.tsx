@@ -18,7 +18,7 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const whatsapp = getContactPhone(conversation.customerPhone);
+  const whatsapp = conversation.channel === 'INSTAGRAM' ? null : getContactPhone(conversation.customerPhone);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -53,7 +53,7 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
           <CustomerAvatar name={conversation.customerName} phone={whatsapp?.canonical ?? ''} size="md" />
           <div className="min-w-0 flex-1">
             <h2 id={titleId} className="text-base font-semibold text-foreground">Contexte client</h2>
-            <p className="break-words text-sm text-muted-foreground">{conversation.customerName || (whatsapp ? maskPhone(whatsapp.canonical) : 'Client')}</p>
+            <p className="break-words text-sm text-muted-foreground">{conversation.customerName || (conversation.channel === 'INSTAGRAM' ? 'Client Instagram' : whatsapp ? maskPhone(whatsapp.canonical) : 'Client')}</p>
           </div>
           <button type="button" autoFocus onClick={onClose} aria-label="Retour à la conversation"
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted">

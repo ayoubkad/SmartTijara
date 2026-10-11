@@ -56,8 +56,29 @@ public class OrderDTOs {
             @Min(1) Integer quantity,
             @DecimalMin("0.00") BigDecimal agreedUnitPrice,
             List<OrderItemRequest> items,
-            @Size(max = 20) String source
+            @Size(max = 20) String source,
+            UUID checkoutId,
+            @Size(max = 512) String sourceMessageId,
+            UUID requestId,
+            @Min(0) Long aiEpoch
     ) {
+        public CreateOrderRequest(UUID sellerId, UUID conversationId, String idempotencyKey,
+                String deliveryName, String deliveryPhone, String whatsappPhone, String shippingCity,
+                String shippingAddress, UUID productId, String productName, Integer quantity,
+                BigDecimal agreedUnitPrice, List<OrderItemRequest> items, String source,
+                UUID checkoutId, String sourceMessageId, UUID requestId) {
+            this(sellerId, conversationId, idempotencyKey, deliveryName, deliveryPhone, whatsappPhone,
+                    shippingCity, shippingAddress, productId, productName, quantity, agreedUnitPrice, items, source,
+                    checkoutId, sourceMessageId, requestId, null);
+        }
+        public CreateOrderRequest(UUID sellerId, UUID conversationId, String idempotencyKey,
+                String deliveryName, String deliveryPhone, String whatsappPhone, String shippingCity,
+                String shippingAddress, UUID productId, String productName, Integer quantity,
+                BigDecimal agreedUnitPrice, List<OrderItemRequest> items, String source) {
+            this(sellerId, conversationId, idempotencyKey, deliveryName, deliveryPhone, whatsappPhone,
+                    shippingCity, shippingAddress, productId, productName, quantity, agreedUnitPrice, items, source,
+                    null, null, null);
+        }
         public CreateOrderRequest(
                 UUID sellerId,
                 UUID conversationId,
