@@ -23,9 +23,19 @@ public class InstagramProperties {
     private String redirectUri = "";
     private String settingsUri = "http://localhost:3000/dashboard/settings";
     private String apiVersion = "";
+    private boolean mediaEnabled = true;
+    private int mediaMaxBytes = 8_000_000;
+    private long mediaMaxPixels = 40_000_000;
+    private int mediaTimeoutSeconds = 15;
+    private int mediaRetentionDays = 90;
+    private int mediaAccessSeconds = 300;
 
     @PostConstruct
     public void validate() {
+        if (mediaMaxBytes < 1 || mediaMaxBytes > 8_000_000 || mediaMaxPixels < 1 || mediaMaxPixels > 40_000_000
+                || mediaTimeoutSeconds < 1 || mediaTimeoutSeconds > 30 || mediaRetentionDays < 1 || mediaRetentionDays > 365
+                || mediaAccessSeconds < 1 || mediaAccessSeconds > 900)
+            throw new IllegalStateException("Invalid Instagram media limits");
         if (!enabled) return;
         if (clientId.isBlank() || clientSecret.isBlank() || webhookAppSecret.isBlank()
                 || webhookVerifyToken.isBlank() || !apiVersion.matches("v[0-9]+\\.[0-9]+")) {

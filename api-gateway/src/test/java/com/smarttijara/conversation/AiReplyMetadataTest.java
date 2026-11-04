@@ -20,8 +20,8 @@ class AiReplyMetadataTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"QUOTA_OR_RATE_LIMIT", "TEMPORARY_PROVIDER_ERROR", "TIMEOUT"})
-    void degradedAcceptsOnlyKnownTransientCategories(String category) {
+    @ValueSource(strings = {"QUOTA_OR_RATE_LIMIT", "TEMPORARY_PROVIDER_ERROR", "TIMEOUT", "INVALID_RESPONSE"})
+    void degradedAcceptsOnlyKnownSafeCategories(String category) {
         var metadata = AiReplyMetadata.from("DEGRADED", category);
         assertThat(metadata.degraded()).isTrue();
         assertThat(metadata.failureCategory()).isEqualTo(category);
@@ -29,7 +29,8 @@ class AiReplyMetadataTest {
 
     @ParameterizedTest
     @CsvSource(value = {"DEGRADED|NULL", "DEGRADED|AUTH_ERROR", "DEGRADED|INVALID_REQUEST", "DEGRADED|TOOL_FAILURE",
-            "DEGRADED|DEADLINE_EXCEEDED", "SUCCESS|TIMEOUT", "FAILED|TIMEOUT", "NULL|TIMEOUT", "invalid|NULL"},
+            "DEGRADED|DEADLINE_EXCEEDED", "SUCCESS|TIMEOUT", "FAILED|TIMEOUT", "NULL|TIMEOUT", "invalid|NULL",
+            "DEGRADED|ARBITRARY_CODE", "SUCCESS|INVALID_RESPONSE", "FAILED|INVALID_RESPONSE", "NULL|INVALID_RESPONSE"},
             delimiter = '|', nullValues = "NULL")
     void invalidOrPermanentOutboundClassificationIsRejected(String outcome, String category) {
         assertThatThrownBy(() -> AiReplyMetadata.from(outcome, category)).isInstanceOf(ResponseStatusException.class)

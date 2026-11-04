@@ -63,16 +63,16 @@ async def controlled_turn(batch, responses, message="شنو عندكم ف Mode F
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("batch", [False, True])
-async def test_forced_search_retains_seller_categories(batch):
+async def test_native_search_continuation_retains_seller_categories(batch):
     result, llm, search = await controlled_turn(batch, [
-        provider_response(),
         provider_response("search_store", {"query": "أزياء نسائية عصرية", "category": "Mode Femme"}),
         provider_response(),
     ])
     assert result["generation_outcome"] == "SUCCESS" and result["agent_reply"] == "Catalogue contrôlé"
-    assert llm.await_count == 3
-    forced_prompt = llm.await_args_list[1].kwargs["config"].system_instruction
-    assert f"Store Niches/Categories: {CATEGORIES}" in forced_prompt
+    assert llm.await_count == 2
+    for call in llm.await_args_list:
+        assert f"Store Niches/Categories: {CATEGORIES}" in call.kwargs["config"].system_instruction
+    search.assert_awaited_once()
     assert search.await_args.kwargs["seller_id"] == SELLER
 
 

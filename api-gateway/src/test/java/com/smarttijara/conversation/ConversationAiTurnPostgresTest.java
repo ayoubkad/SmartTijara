@@ -7,6 +7,11 @@ import static org.mockito.Mockito.*;
 
 import com.smarttijara.instagram.InstagramProperties;
 import com.smarttijara.instagram.InstagramSourceMetadata;
+import com.smarttijara.instagram.InstagramProductImageDelivery;
+import com.smarttijara.instagram.IntegrationTokenCipher;
+import com.smarttijara.instagram.SellerIntegrationStore;
+import com.smarttijara.instagram.InstagramApiClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.testsupport.TestFlywayPostgresConfiguration;
 import java.time.Clock;
 import java.time.Instant;
@@ -20,6 +25,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
@@ -96,6 +102,7 @@ class ConversationAiTurnPostgresTest {
     @AfterEach void cleanup() {
         jdbc.update("DELETE FROM conversations WHERE seller_id=?", seller);
         jdbc.update("DELETE FROM seller_integrations WHERE seller_id=?", seller);
+        jdbc.update("DELETE FROM products WHERE seller_id=?", seller);
         jdbc.update("DELETE FROM sellers WHERE id IN (?,?)", seller, foreign);
     }
 
@@ -136,14 +143,206 @@ class ConversationAiTurnPostgresTest {
         verify(sender, times(1)).sendText(eq(seller), eq(integration), anyString(), anyString(), any());
     }
 
+    @ParameterizedTest @ValueSource(strings={"ACCEPTED","REJECTED","MISSING_ID"})
+    void catalogImageAttachmentRemainsLinkedToTheActualDurableDeliveryAcrossReloadAndReplay(String delivery) {
+        var claim=claimed();
+        UUID productId=UUID.randomUUID();
+        String imageUrl="https://res.cloudinary.com/synthetic/image/upload/catalog.png";
+        String content="Image produit : Synthetic item — 100.00 MAD";
+        jdbc.update("""
+                INSERT INTO products(id,seller_id,name,description,price,category,stock_quantity,cover_image_url,created_at,updated_at)
+                VALUES (?,?,'Synthetic item','Synthetic catalog',100.00,'test',20,?,NOW(),NOW())
+                """,productId,seller,imageUrl);
+        var media=new ConversationMediaRepository(jdbc,new ObjectMapper(),mock(IntegrationTokenCipher.class));
+        var images=mock(InstagramProductImageDelivery.class);
+        var image=new InstagramProductImageDelivery.ProductImage(productId,imageUrl,content,"image/png",128L);
+        when(images.prepare(seller,productId,imageUrl)).thenReturn(image);
+        service.setMedia(media,images);
+        when(sender.sendImage(eq(seller),eq(integration),eq("98765432101234567890"),eq(imageUrl),any()))
+                .thenAnswer(invocation -> {
+                    assertThat(jdbc.queryForObject("""
+                            SELECT count(*) FROM conversation_message_attachments a JOIN conversation_messages m ON m.id=a.message_id
+                            WHERE m.seller_id=? AND m.conversation_id=? AND m.delivery_status='SENDING' AND a.product_id=?
+                            """,Integer.class,seller,conversationId,productId)).isEqualTo(1);
+                    if ("REJECTED".equals(delivery)) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"Synthetic provider rejection");
+                    return "MISSING_ID".equals(delivery) ? " " : "mid.provider.image";
+                });
+        assertThat(service.sendProductImage(seller,conversationId,source,claim.requestId(),productId,imageUrl,AiReplyMetadata.LEGACY))
+                .isEqualTo("ACCEPTED".equals(delivery) ? "SENT" : "UNKNOWN");
+        assertThat(service.sendProductImage(seller,conversationId,source,claim.requestId(),productId,imageUrl,AiReplyMetadata.LEGACY))
+                .isEqualTo("SKIPPED");
+        verify(images).verifyCurrent(seller,image);
+        verify(sender,times(1)).sendImage(eq(seller),eq(integration),eq("98765432101234567890"),eq(imageUrl),any());
+        verify(sender,never()).sendText(any(),any(),anyString(),anyString(),any());
+        var saved=messages.history(seller,conversationId,Long.MAX_VALUE,PageRequest.of(0,20)).stream()
+                .filter(message -> "AI".equals(message.getRole())).findFirst().orElseThrow().toChatMessage();
+        var reloaded=media.enrich(seller,conversationId,saved);
+        assertThat(reloaded.content()).isEqualTo(content);
+        assertThat(reloaded.deliveryStatus()).isEqualTo("ACCEPTED".equals(delivery) ? "SENT" : "FAILED");
+        assertThat(reloaded.attachments()).singleElement().satisfies(attachment -> {
+            assertThat(attachment.productId()).isEqualTo(productId);
+            assertThat(attachment.status()).isEqualTo("READY");
+            assertThat(attachment.mimeType()).isEqualTo("image/png");
+            assertThat(attachment.sizeBytes()).isEqualTo(128L);
+        });
+        assertThat(reloaded.mediaRevision()).isEqualTo(1L);
+        assertThat(media.attachments(foreign,conversationId,saved.id())).isEmpty();
+        if ("ACCEPTED".equals(delivery)) assertThat(saved.id()).isEqualTo("mid.provider.image");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM conversation_messages WHERE seller_id=? AND conversation_id=? AND role='AI' AND source_message_id=?
+                """,Integer.class,seller,conversationId,source)).isEqualTo(1);
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"AI_HANDLING", "HOT_LEAD"})
-    void degradedQuotaReplyIsDurableSentOnceAndDoesNotEscalate(String status) {
+    @ValueSource(strings={"PRODUCT_IMAGE_UNAVAILABLE", "MEDIA_DOWNLOAD_FAILED", "MEDIA_URL_REJECTED"})
+    void imagePreparationFailureTerminatesOwnedClaimAndProvesNoAttempt(String reason) {
+        var claim = claimed();
+        var images = mock(InstagramProductImageDelivery.class);
+        service.setMedia(new ConversationMediaRepository(jdbc, new ObjectMapper(), mock(IntegrationTokenCipher.class)), images);
+        UUID productId = UUID.randomUUID();
+        String url = "https://res.cloudinary.com/synthetic/image/upload/missing.png";
+        when(images.prepare(seller, productId, url)).thenThrow(new ResponseStatusException(HttpStatus.BAD_GATEWAY, reason));
+
+        assertThat(service.sendProductImage(seller, conversationId, source, claim.requestId(), productId, url, AiReplyMetadata.LEGACY))
+                .isEqualTo("NOT_ATTEMPTED");
+        assertThat(state()).isEqualTo("FAILED");
+        assertThat(jdbc.queryForObject("SELECT status FROM conversations WHERE id=?", String.class, conversationId))
+                .isEqualTo("REQUIRES_ATTENTION");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM conversation_messages WHERE conversation_id=? AND role='AI'",
+                Integer.class, conversationId)).isZero();
+        assertThat(service.sendProductImage(seller, conversationId, source, claim.requestId(), productId, url, AiReplyMetadata.LEGACY))
+                .isEqualTo("SKIPPED");
+        verifyNoInteractions(sender);
+    }
+
+    @Test void unavailableImageCapabilityAlsoFinalizesTheOwnedClaimBeforeReportingNoAttempt() {
+        var claim = claimed();
+        assertThat(service.sendProductImage(seller, conversationId, source, claim.requestId(), UUID.randomUUID(),
+                "https://res.cloudinary.com/synthetic/image.png", AiReplyMetadata.LEGACY)).isEqualTo("NOT_ATTEMPTED");
+        assertThat(state()).isEqualTo("FAILED");
+        verifyNoInteractions(sender);
+    }
+
+    @Test void catalogChangedAfterReservationIsProvenNotAttemptedAndCannotBeRetried() {
+        var claim = claimed();
+        var images = mock(InstagramProductImageDelivery.class);
+        var image = syntheticImage(images);
+        doThrow(new ResponseStatusException(HttpStatus.CONFLICT, "PRODUCT_IMAGE_CATALOG_CHANGED"))
+                .when(images).verifyCurrent(seller, image);
+        assertThat(service.sendProductImage(seller, conversationId, source, claim.requestId(), image.productId(), image.url(), AiReplyMetadata.LEGACY))
+                .isEqualTo("NOT_ATTEMPTED");
+        assertThat(state()).isEqualTo("FAILED");
+        assertThat(jdbc.queryForObject("SELECT delivery_status FROM conversation_messages WHERE conversation_id=? AND role='AI'",
+                String.class, conversationId)).isEqualTo("FAILED");
+        assertThat(service.sendProductImage(seller, conversationId, source, claim.requestId(), image.productId(), image.url(), AiReplyMetadata.LEGACY))
+                .isEqualTo("SKIPPED");
+        verifyNoInteractions(sender);
+    }
+
+    @Test void concurrentPreparationFailuresProduceOnlyOneProofAndNoProviderAttempt() throws Exception {
+        var claim = claimed();
+        var images = mock(InstagramProductImageDelivery.class);
+        service.setMedia(new ConversationMediaRepository(jdbc, new ObjectMapper(), mock(IntegrationTokenCipher.class)), images);
+        UUID product = UUID.randomUUID();
+        String url = "https://res.cloudinary.com/synthetic/image.png";
+        CountDownLatch entered = new CountDownLatch(2);
+        when(images.prepare(seller, product, url)).thenAnswer(invocation -> {
+            entered.countDown();
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "MEDIA_DOWNLOAD_FAILED");
+        });
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var one = executor.submit(() -> service.sendProductImage(seller, conversationId, source, claim.requestId(), product, url, AiReplyMetadata.LEGACY));
+            var two = executor.submit(() -> service.sendProductImage(seller, conversationId, source, claim.requestId(), product, url, AiReplyMetadata.LEGACY));
+            assertThat(List.of(one.get(10, TimeUnit.SECONDS), two.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder("NOT_ATTEMPTED", "SKIPPED");
+        }
+        assertThat(state()).isEqualTo("FAILED");
+        verifyNoInteractions(sender);
+    }
+
+    @Test void latePreparationFailureCannotClaimNoAttemptAfterConcurrentAcceptedSend() throws Exception {
+        var claim = claimed();
+        var images = mock(InstagramProductImageDelivery.class);
+        var image = syntheticImage(images);
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        when(images.prepare(seller, image.productId(), image.url())).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown();
+                assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "MEDIA_DOWNLOAD_FAILED");
+            }
+            return image;
+        });
+        when(sender.sendImage(any(), any(), anyString(), anyString(), any())).thenReturn("mid.accepted.image");
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var delayed = executor.submit(() -> service.sendProductImage(seller, conversationId, source, claim.requestId(), image.productId(), image.url(), AiReplyMetadata.LEGACY));
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            try {
+                assertThat(service.sendProductImage(seller, conversationId, source, claim.requestId(), image.productId(), image.url(), AiReplyMetadata.LEGACY))
+                        .isEqualTo("SENT");
+            } finally { release.countDown(); }
+            assertThat(delayed.get(10, TimeUnit.SECONDS)).isEqualTo("SKIPPED");
+        }
+        assertThat(state()).isEqualTo("COMPLETED");
+        verify(sender, times(1)).sendImage(any(), any(), anyString(), anyString(), any());
+    }
+
+    @ParameterizedTest @ValueSource(strings={"FOREIGN_SELLER", "FOREIGN_REQUEST", "FOREIGN_SOURCE"})
+    void failedImagePreparationCannotFinalizeAnUnownedClaim(String mismatch) {
+        var claim = claimed();
+        assertThatThrownBy(() -> service.sendProductImage("FOREIGN_SELLER".equals(mismatch) ? foreign : seller,
+                conversationId, "FOREIGN_SOURCE".equals(mismatch) ? "mid.foreign" : source,
+                "FOREIGN_REQUEST".equals(mismatch) ? UUID.randomUUID() : claim.requestId(), UUID.randomUUID(),
+                "https://res.cloudinary.com/synthetic/image.png", AiReplyMetadata.LEGACY))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(state()).isEqualTo("GENERATING");
+        verifyNoInteractions(sender);
+    }
+
+    @Test void reconnectDuringImagePreparationRevokesTheOldClaimWithoutSending() {
+        var claim = claimed();
+        var images = mock(InstagramProductImageDelivery.class);
+        var image = syntheticImage(images);
+        var store = new SellerIntegrationStore(jdbc);
+        when(images.prepare(seller, image.productId(), image.url())).thenAnswer(invocation -> {
+            new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+                store.disconnect(seller);
+                var old = store.seller(seller).orElseThrow();
+                store.save(seller, old.revision(), new InstagramApiClient.Profile(integration.toString(), "synthetic", "BUSINESS"),
+                        "synthetic-encrypted", Instant.now().plusSeconds(3600), List.of());
+            });
+            return image;
+        });
+        assertThat(service.sendProductImage(seller, conversationId, source, claim.requestId(), image.productId(), image.url(), AiReplyMetadata.LEGACY))
+                .isEqualTo("SKIPPED");
+        assertThat(state()).isEqualTo("SKIPPED");
+        verifyNoInteractions(sender);
+    }
+
+    private InstagramProductImageDelivery.ProductImage syntheticImage(InstagramProductImageDelivery images) {
+        UUID product = UUID.randomUUID();
+        String url = "https://res.cloudinary.com/synthetic/image/upload/contract.png";
+        jdbc.update("""
+                INSERT INTO products(id,seller_id,name,description,price,category,stock_quantity,cover_image_url,created_at,updated_at)
+                VALUES (?,?,'Synthetic image product','Synthetic catalog',100.00,'test',20,?,NOW(),NOW())
+                """, product, seller, url);
+        var image = new InstagramProductImageDelivery.ProductImage(product, url, "Image produit : Synthetic image product — 100.00 MAD", "image/png", 128L);
+        when(images.prepare(seller, product, url)).thenReturn(image);
+        service.setMedia(new ConversationMediaRepository(jdbc, new ObjectMapper(), mock(IntegrationTokenCipher.class)), images);
+        return image;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AI_HANDLING,QUOTA_OR_RATE_LIMIT", "HOT_LEAD,QUOTA_OR_RATE_LIMIT",
+            "AI_HANDLING,INVALID_RESPONSE", "HOT_LEAD,INVALID_RESPONSE"})
+    void degradedReplyIsDurableSentOnceAndDoesNotEscalate(String status, String category) {
         jdbc.update("UPDATE conversations SET status=? WHERE id=?", status, conversationId);
         addSource("mid.degraded.second", "second synthetic fragment");
         queueSources(source, "mid.degraded.second");
         var claim = batch(source, "mid.degraded.second");
-        var metadata = AiReplyMetadata.from("DEGRADED", "QUOTA_OR_RATE_LIMIT");
+        var metadata = AiReplyMetadata.from("DEGRADED", category);
         var metrics = new SimpleMeterRegistry();
         service.setReplyMetrics(new AiReplyMetrics(metrics));
         assertThat(service.sendReply(seller, conversationId, source, claim.requestId(), "Synthetic safe fallback", metadata))
@@ -157,14 +356,14 @@ class ConversationAiTurnPostgresTest {
                 SELECT generation_outcome,failure_category,delivery_status,source_message_id,ai_request_id
                 FROM conversation_messages WHERE conversation_id=? AND role='AI'
                 """, conversationId)).containsEntry("generation_outcome", "DEGRADED")
-                .containsEntry("failure_category", "QUOTA_OR_RATE_LIMIT").containsEntry("delivery_status", "SENT")
+                .containsEntry("failure_category", category).containsEntry("delivery_status", "SENT")
                 .containsEntry("source_message_id", source).containsEntry("ai_request_id", claim.requestId());
         var reloaded = messages.history(seller, conversationId, Long.MAX_VALUE, PageRequest.of(0, 20)).stream()
                 .filter(message -> "AI".equals(message.getRole())).findFirst().orElseThrow().toChatMessage();
         assertThat(reloaded.generationOutcome()).isEqualTo("DEGRADED");
-        assertThat(reloaded.failureCategory()).isEqualTo("QUOTA_OR_RATE_LIMIT");
+        assertThat(reloaded.failureCategory()).isEqualTo(category);
         assertThat(metrics.get("smarttijara.ai.fallback.sent").tag("channel", "INSTAGRAM")
-                .tag("failure_category", "QUOTA_OR_RATE_LIMIT").counter().count()).isEqualTo(1);
+                .tag("failure_category", category).counter().count()).isEqualTo(1);
         verify(sender, times(1)).sendText(eq(seller), eq(integration), anyString(), anyString(), any());
         assertThat(batch(source, "mid.degraded.second").result()).isEqualTo("SKIPPED");
     }

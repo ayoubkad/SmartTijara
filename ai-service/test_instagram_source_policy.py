@@ -147,16 +147,22 @@ def test_text_plus_attachment_in_the_same_provider_message_is_unread_once():
 
 
 @pytest.mark.asyncio
-async def test_unread_annotation_survives_initial_forced_search_and_final_model_calls():
+async def test_unread_annotation_survives_native_search_continuations_and_final_model_call():
     from app.main import chat_with_agent
     final = NS(candidates=[NS(content=NS(role="model", parts=[NS(function_call=None, text='{"reply_text":"synthetic catalog answer"}')]))])
     tool = NS(candidates=[NS(content=NS(role="model", parts=[NS(text=None, function_call=NS(name="search_store", args={"search_query": "synthetic product"}))]))])
-    calls = AsyncMock(side_effect=[final, tool, final])
+    next_tool = NS(candidates=[NS(content=NS(role="model", parts=[NS(text=None, function_call=NS(name="search_store", args={"search_query": "synthetic alternative"}))]))])
+    calls = AsyncMock(side_effect=[tool, next_tool, final])
+    search = AsyncMock(return_value=[])
     req = ai_request(message="Quel est le prix du produit synthétique ?", history=[{"role": "CUSTOMER", "content": "synthetic previous customer"}, {"role": "HUMAN", "content": "synthetic sent seller"}], instagram_uninterpreted_source_count=1)
-    with patch("app.main.get_seller_catalog_context", AsyncMock(return_value=(None, "synthetic category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)), patch("app.main._call_gemini_with_retry", calls), patch("app.main.vector_db.search_store_products", AsyncMock(return_value=[])):
+    with patch("app.main.get_seller_catalog_context", AsyncMock(return_value=(None, "synthetic category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)), patch("app.main._call_gemini_with_retry", calls), patch("app.main.vector_db.search_store_products", search):
         result = await chat_with_agent(req)
-    assert result["agent_reply"] == "synthetic catalog answer"
+    from app.checkout_response_policy import checkout_response_clarification
+    assert result["agent_reply"] == checkout_response_clarification(
+        current_text=req.message, history=req.history, custom_prompt=req.custom_prompt,
+        reply_language=req.reply_language)
     assert calls.await_count == 3
+    assert search.await_count == 2
     for call in calls.call_args_list:
         contents, config = call.args[:2]
         assert UNREAD_INSTRUCTION in config.system_instruction

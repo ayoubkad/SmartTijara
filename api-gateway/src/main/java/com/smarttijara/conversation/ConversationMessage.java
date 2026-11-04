@@ -24,7 +24,7 @@ public class ConversationMessage {
     private UUID sellerId;
     @Column(name = "conversation_id", nullable = false)
     private UUID conversationId;
-    @Column(name = "integration_id", nullable = false)
+    @Column(name = "integration_id")
     private UUID integrationId;
     @Column(name = "provider_message_id", nullable = false, length = 512)
     private String providerMessageId;

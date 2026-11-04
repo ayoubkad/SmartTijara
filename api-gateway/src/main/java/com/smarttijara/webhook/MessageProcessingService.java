@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -170,6 +171,12 @@ public class MessageProcessingService {
 
     @Async("webhookExecutor")
     public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload, JsonNode rawWebhookNode) {
+        processIncomingMessage(sellerId, payload, rawWebhookNode, null);
+    }
+
+    @Async("webhookExecutor")
+    public void processIncomingMessage(UUID sellerId, EvolutionWebhookPayload payload, JsonNode rawWebhookNode,
+            Instant sourceReceivedAt) {
         markMessageTiming("handler_started_at", sellerId, payload, System.currentTimeMillis());
         MDC.put("sellerId", sellerId != null ? sellerId.toString() : "unknown");
         try {
@@ -359,9 +366,18 @@ public class MessageProcessingService {
 
                         // Historical UI delivery must not wait for the AI worker's quiet window.
                         // Priority scoring remains in the existing worker batch (exactly once).
-                        var inboundRouting = conversationHistoryService.recordIncomingMessage(sellerId, senderPhone,
-                                streamData.get("customerName"), messageTextForClassification,
-                                conversationStatus, effectiveMessageId);
+                        Instant sourceOccurredAt = sourceOccurredAt(rawWebhookMessage);
+                        var inboundRouting = sourceReceivedAt != null
+                                ? conversationHistoryService.recordIncomingMessage(sellerId, senderPhone,
+                                        streamData.get("customerName"), messageTextForClassification,
+                                        conversationStatus, effectiveMessageId, sourceOccurredAt, sourceReceivedAt)
+                                : sourceOccurredAt == null
+                                ? conversationHistoryService.recordIncomingMessage(sellerId, senderPhone,
+                                        streamData.get("customerName"), messageTextForClassification,
+                                        conversationStatus, effectiveMessageId)
+                                : conversationHistoryService.recordIncomingMessage(sellerId, senderPhone,
+                                        streamData.get("customerName"), messageTextForClassification,
+                                        conversationStatus, effectiveMessageId, sourceOccurredAt);
                         streamData.put("conversationId", inboundRouting.conversationId().toString());
                         streamData.put("aiEpoch", Long.toString(inboundRouting.aiEpoch()));
                         redisTemplate.opsForStream().add("chat:events", streamData);
@@ -1163,6 +1179,18 @@ public class MessageProcessingService {
         }
 
         return null;
+    }
+
+    static Instant sourceOccurredAt(JsonNode rawMessage) {
+        if (rawMessage == null) return null;
+        JsonNode timestamp = rawMessage.path("messageTimestamp");
+        String value = timestamp.isIntegralNumber() || timestamp.isTextual() ? timestamp.asText() : "";
+        if (!value.matches("[0-9]{1,12}")) return null;
+        try {
+            return Instant.ofEpochSecond(Long.parseLong(value));
+        } catch (RuntimeException invalid) {
+            return null;
+        }
     }
 
     private String resolveStoreName(UUID sellerId) {

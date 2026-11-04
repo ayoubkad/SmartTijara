@@ -41,6 +41,17 @@ public class SellerIntegrationStore {
                     VALUES(?,'INSTAGRAM',?,?,?,?,?,?,'CONNECTED')
                     """, sellerId, profile.accountId(), profile.username(), profile.accountType(), encrypted, Timestamp.from(expires), String.join(",", scopes));
         } else {
+            // Serialize reconnect with a send already in progress. Sources claimed
+            // under the previous connection must not send with the new credential.
+            jdbc.queryForList("""
+                    SELECT id FROM conversations WHERE seller_id=? AND integration_id=? AND channel='INSTAGRAM'
+                    ORDER BY id FOR UPDATE
+                    """, sellerId, old.id());
+            jdbc.update("""
+                    UPDATE conversation_messages SET ai_processing_status='SKIPPED',ai_updated_at=NOW()
+                    WHERE seller_id=? AND integration_id=? AND role='CUSTOMER'
+                        AND ai_processing_status IN ('QUEUED','DISPATCHED','GENERATING')
+                    """, sellerId, old.id());
             jdbc.update("""
                     UPDATE seller_integrations SET username=?,account_type=?,token_ciphertext=?,token_expires_at=?,scopes=?,
                     status='CONNECTED',revision=revision+1,connection_generation=connection_generation+1,updated_at=NOW() WHERE id=?

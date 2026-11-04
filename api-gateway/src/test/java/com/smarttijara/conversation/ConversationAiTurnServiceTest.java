@@ -9,6 +9,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.smarttijara.instagram.InstagramProperties;
 import com.smarttijara.instagram.InstagramSourceMetadata;
+import com.smarttijara.instagram.InstagramProductImageDelivery;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -197,6 +199,40 @@ class ConversationAiTurnServiceTest {
         verifyNoInteractions(sender);
     }
 
+    @Test void imageUnavailableProofIsReturnedOnlyAfterOwnedFailureCommit() {
+        service.claim(claimRequest()); commits.set(0);
+        when(jdbc.queryForObject(contains("role='AI'"), eq(Boolean.class), eq(seller), eq(conversationId), eq(SOURCE)))
+                .thenReturn(false);
+        assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, UUID.randomUUID(),
+                "https://res.cloudinary.com/synthetic/image.png", AiReplyMetadata.LEGACY)).isEqualTo("NOT_ATTEMPTED");
+        assertThat(sourceStatus).isEqualTo("FAILED");
+        assertThat(commits.get()).isEqualTo(1);
+        assertThat(conversation.getStatus()).isEqualTo("REQUIRES_ATTENTION");
+        assertThat(inserted).isFalse();
+        verifyNoInteractions(sender);
+    }
+
+    @Test void existingReservationPreventsAFalseNoAttemptProof() {
+        service.claim(claimRequest());
+        when(jdbc.queryForObject(contains("role='AI'"), eq(Boolean.class), eq(seller), eq(conversationId), eq(SOURCE)))
+                .thenReturn(true);
+        assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, UUID.randomUUID(),
+                "https://res.cloudinary.com/synthetic/image.png", AiReplyMetadata.LEGACY)).isEqualTo("SKIPPED");
+        assertThat(sourceStatus).isEqualTo("GENERATING");
+        verifyNoInteractions(sender);
+    }
+
+    @Test void failedFinalizationCommitCannotReturnAProofOfNoAttempt() {
+        service.claim(claimRequest());
+        when(jdbc.queryForObject(contains("role='AI'"), eq(Boolean.class), eq(seller), eq(conversationId), eq(SOURCE)))
+                .thenReturn(false);
+        doThrow(new IllegalStateException("synthetic commit failure")).when(transactions).commit(any());
+        assertThatThrownBy(() -> service.sendProductImage(seller, conversationId, SOURCE, requestId, UUID.randomUUID(),
+                "https://res.cloudinary.com/synthetic/image.png", AiReplyMetadata.LEGACY))
+                .isInstanceOf(IllegalStateException.class).hasMessage("synthetic commit failure");
+        verifyNoInteractions(sender);
+    }
+
     @Test void generatedReplyCommitsBeforeProviderSendAndDuplicateDoesNotResend() {
         service.claim(claimRequest()); commits.set(0);
         when(sender.sendText(seller, integration, conversation.getProviderExternalId(), REPLY, conversation.getLastCustomerMessageAt()))
@@ -300,6 +336,122 @@ class ConversationAiTurnServiceTest {
         assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.AI_HANDLING);
         assertThat(response.message().sourceKind()).isEqualTo("SUPPORTED_TEXT");
         assertThat(response.message().sourceSubtype()).isEqualTo("TEXT");
+    }
+
+    @Test void catalogImageIsReservedWithItsAttachmentAndActualProviderIdOnlyOnce() {
+        service.claim(claimRequest()); commits.set(0);
+        var media = mock(ConversationMediaRepository.class);
+        var images = mock(InstagramProductImageDelivery.class);
+        service.setMedia(media, images);
+        UUID productId = UUID.randomUUID();
+        String imageUrl = "https://res.cloudinary.com/synthetic/image/upload/catalog.png";
+        String descriptor = "Image produit : Caftan vert — 600.00 MAD";
+        var image = new InstagramProductImageDelivery.ProductImage(productId, imageUrl, descriptor, "image/png", 128L);
+        when(images.prepare(seller, productId, imageUrl)).thenReturn(image);
+        when(sender.sendImage(seller, integration, conversation.getProviderExternalId(), imageUrl, conversation.getLastCustomerMessageAt()))
+                .thenAnswer(invocation -> {
+                    assertThat(commits.get()).isGreaterThanOrEqualTo(1);
+                    assertThat(outboundStatus).isEqualTo("SENDING");
+                    return "mid.catalog-image";
+                });
+        assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, productId, imageUrl, AiReplyMetadata.LEGACY))
+                .isEqualTo("SENT");
+        assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, productId, imageUrl, AiReplyMetadata.LEGACY))
+                .isEqualTo("SKIPPED");
+        verify(images).verifyCurrent(seller, image);
+        verify(media).attachProduct(eq(seller), eq(conversationId), startsWith("ai."), eq(productId), eq(imageUrl), eq("image/png"), eq(128L));
+        verify(sender, times(1)).sendImage(seller, integration, conversation.getProviderExternalId(), imageUrl, conversation.getLastCustomerMessageAt());
+        verify(sender, never()).sendText(any(), any(), anyString(), anyString(), any());
+        verify(conversations).publishProviderAiUpdate(conversation, "mid.catalog-image", descriptor, "SENT", NOW, requestId.toString());
+        assertThat(outboundId).isEqualTo("mid.catalog-image");
+        assertThat(outboundStatus).isEqualTo("SENT");
+        assertThat(sourceStatus).isEqualTo("COMPLETED");
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"provider_rejected", "catalog_changed"})
+    void imageFailureIsDurableWithoutAFalseAcceptedDeliveryOrBlindRetry(String reason) {
+        service.claim(claimRequest());
+        var media = mock(ConversationMediaRepository.class);
+        var images = mock(InstagramProductImageDelivery.class);
+        service.setMedia(media, images);
+        UUID productId = UUID.randomUUID();
+        String imageUrl = "https://res.cloudinary.com/synthetic/image/upload/catalog.png";
+        var image = new InstagramProductImageDelivery.ProductImage(productId, imageUrl, "Image produit : Caftan", "image/png", 128L);
+        when(images.prepare(seller, productId, imageUrl)).thenReturn(image);
+        if ("catalog_changed".equals(reason)) {
+            doThrow(new ResponseStatusException(HttpStatus.CONFLICT, "PRODUCT_IMAGE_CATALOG_CHANGED")).when(images).verifyCurrent(seller, image);
+        } else {
+            when(sender.sendImage(any(), any(), anyString(), anyString(), any())).thenThrow(new IllegalStateException("secret-provider-error"));
+        }
+        assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, productId, imageUrl, AiReplyMetadata.LEGACY))
+                .isEqualTo("catalog_changed".equals(reason) ? "NOT_ATTEMPTED" : "UNKNOWN");
+        assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, productId, imageUrl, AiReplyMetadata.LEGACY))
+                .isEqualTo("SKIPPED");
+        assertThat(outboundStatus).isEqualTo("FAILED");
+        assertThat(sourceStatus).isEqualTo("FAILED");
+        verify(sender, times("catalog_changed".equals(reason) ? 0 : 1)).sendImage(any(), any(), anyString(), anyString(), any());
+        verify(conversations, never()).publishProviderAiUpdate(any(), anyString(), anyString(), eq("SENT"), any(), anyString());
+    }
+
+    @Test void rejectedImagePreflightNeverCreatesAnOutboundMessageOrAttachment() {
+        service.claim(claimRequest());
+        var media = mock(ConversationMediaRepository.class);
+        var images = mock(InstagramProductImageDelivery.class);
+        service.setMedia(media, images);
+        UUID productId = UUID.randomUUID();
+        when(images.prepare(seller, productId, "https://private.example.invalid/image.png"))
+                .thenThrow(new ResponseStatusException(HttpStatus.BAD_REQUEST, "PRODUCT_IMAGE_CATALOG_MISMATCH"));
+        when(jdbc.queryForObject(contains("role='AI'"), eq(Boolean.class), eq(seller), eq(conversationId), eq(SOURCE)))
+                .thenReturn(false);
+        assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, productId,
+                "https://private.example.invalid/image.png", AiReplyMetadata.LEGACY)).isEqualTo("NOT_ATTEMPTED");
+        assertThat(sourceStatus).isEqualTo("FAILED");
+        assertThat(inserted).isFalse();
+        verifyNoInteractions(media, sender);
+    }
+
+    @Test void authoritativeReceiptReconstructsTheActualNumberAndTotalInsteadOfTheLanguageHint() throws Exception {
+        service.claim(claimRequest());
+        UUID orderId = UUID.randomUUID();
+        stubReceipt(orderId, 88L, new BigDecimal("1250.00"), "MAD");
+        String receipt = "Your order #CMD-000088 has been recorded and confirmed.\nTotal: 1250.00 MAD";
+        assertThat(service.sendOrderReceipt(seller, conversationId, SOURCE, requestId, orderId,
+                "Your order #CMD-999999 total 0.01 MAD", AiReplyMetadata.LEGACY)).isEqualTo("SENT");
+        verify(sender).sendText(seller, integration, conversation.getProviderExternalId(), receipt, conversation.getLastCustomerMessageAt());
+        verify(conversations).publishProviderAiUpdate(conversation, "mid.sent", receipt, "SENT", NOW, requestId.toString());
+        assertThat(logs.list).anyMatch(event -> event.getFormattedMessage().contains("INSTAGRAM_ORDER_CONFIRMATION_SENT"));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"missing", "foreign_currency", "negative_total", "fractional_cent"})
+    void invalidOrMissingAuthoritativeReceiptCannotBeSent(String reason) throws Exception {
+        service.claim(claimRequest());
+        UUID orderId = UUID.randomUUID();
+        if (!"missing".equals(reason)) stubReceipt(orderId, 88L,
+                new BigDecimal("negative_total".equals(reason) ? "-1.00" : "fractional_cent".equals(reason) ? "1.001" : "600.00"),
+                "foreign_currency".equals(reason) ? "USD" : "MAD");
+        assertThatThrownBy(() -> service.sendOrderReceipt(seller, conversationId, SOURCE, requestId, orderId,
+                "Your order #CMD-999999", AiReplyMetadata.LEGACY)).isInstanceOf(RuntimeException.class);
+        assertThat(inserted).isFalse();
+        verifyNoInteractions(sender);
+    }
+
+    @Test void ordinaryGeneratedTextCannotBypassTheOrderReferenceSanitizer() {
+        service.claim(claimRequest());
+        service.sendReply(seller, conversationId, SOURCE, requestId, "Your order #CMD-999999 has been recorded.");
+        verify(sender).sendText(eq(seller), eq(integration), eq(conversation.getProviderExternalId()),
+                argThat(reply -> !reply.contains("CMD-999999")), eq(conversation.getLastCustomerMessageAt()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubReceipt(UUID orderId, long orderNumber, BigDecimal total, String currency) throws Exception {
+        when(jdbc.query(contains("SELECT o.order_number"), any(RowMapper.class), eq(orderId), eq(seller), eq(conversationId), eq(orderId.toString())))
+                .thenAnswer(invocation -> {
+                    ResultSet row = mock(ResultSet.class);
+                    when(row.getLong("order_number")).thenReturn(orderNumber);
+                    when(row.getBigDecimal("total_amount")).thenReturn(total);
+                    when(row.getString("currency")).thenReturn(currency);
+                    return List.of(((RowMapper<Object>) invocation.getArgument(1)).mapRow(row, 0));
+                });
     }
 
     private ConversationAiTurnService.ClaimRequest claimRequest() {

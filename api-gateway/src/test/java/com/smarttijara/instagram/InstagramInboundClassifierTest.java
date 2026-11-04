@@ -54,6 +54,74 @@ class InstagramInboundClassifierTest {
         assertThat(result.content()).isEqualTo("Synthetic question");
     }
 
+    @Test void documentedImagesPreserveEveryLocatorAndPositionWithoutClaimingVisualInterpretation() throws Exception {
+        var event = mapper.readTree("""
+                {"message":{"mid":"synthetic-images","attachments":[
+                    {"type":"image","payload":{"url":"https://media.example.invalid/first.jpg"}},
+                    {"type":"image","payload":{"url":"https://media.example.invalid/second.png"}}
+                ]}}
+                """);
+        var result = InstagramInboundClassifier.classify(event);
+        assertThat(result.metadata()).isEqualTo(new InstagramSourceMetadata(InstagramSourceMetadata.Kind.SUPPORTED_MEDIA,
+                InstagramSourceMetadata.Subtype.IMAGE, 2));
+        assertThat(result.metadata().semanticText()).isFalse();
+        assertThat(result.content()).contains("contenu non analysé").doesNotContain("https://");
+        assertThat(result.attachments()).extracting(InstagramMessageAttachment.Descriptor::position).containsExactly(0, 1);
+        assertThat(result.attachments()).extracting(InstagramMessageAttachment.Descriptor::locator)
+                .containsExactly("https://media.example.invalid/first.jpg", "https://media.example.invalid/second.png");
+        assertThat(result.attachments()).extracting(InstagramMessageAttachment.Descriptor::id).doesNotHaveDuplicates().doesNotContainNull();
+        assertThat(result.attachments()).allSatisfy(attachment -> {
+            assertThat(attachment.providerType()).isEqualTo("image");
+            assertThat(attachment.mediaType()).isEqualTo("image");
+            assertThat(attachment.toString()).doesNotContain("https://", "first.jpg", "second.png");
+        });
+    }
+
+    @Test void captionAndImageKeepTheExactCustomerTextAndSeparateAttachmentMetadata() throws Exception {
+        var result = InstagramInboundClassifier.classify(mapper.readTree("""
+                {"message":{"mid":"synthetic-caption","text":"Quel est ce produit ?",
+                    "attachments":[{"type":"image","payload":{"url":"https://media.example.invalid/photo.jpg"}}]}}
+                """));
+        assertThat(result.metadata()).isEqualTo(new InstagramSourceMetadata(InstagramSourceMetadata.Kind.SUPPORTED_TEXT,
+                InstagramSourceMetadata.Subtype.IMAGE, 1));
+        assertThat(result.content()).isEqualTo("Quel est ce produit ?");
+        assertThat(result.attachments()).singleElement().satisfies(attachment ->
+                assertThat(attachment.locator()).isEqualTo("https://media.example.invalid/photo.jpg"));
+    }
+
+    @Test void imageExtensionNeverPromotesAnUnknownOrFileProviderType() throws Exception {
+        for (String providerType : new String[]{"future_type", "file"}) {
+            var event = mapper.readTree("{\"message\":{\"mid\":\"synthetic\",\"attachments\":[{\"type\":\""
+                    + providerType + "\",\"payload\":{\"url\":\"https://media.example.invalid/photo.jpg\"}}]}}");
+            var result = InstagramInboundClassifier.classify(event);
+            assertThat(result.metadata().kind()).isEqualTo("file".equals(providerType)
+                    ? InstagramSourceMetadata.Kind.UNSUPPORTED_MEDIA : InstagramSourceMetadata.Kind.UNKNOWN_EVENT);
+            assertThat(result.attachments()).singleElement().satisfies(attachment -> {
+                assertThat(attachment.mediaType()).isNull();
+                assertThat(attachment.locator()).isNull();
+            });
+        }
+    }
+
+    @Test void echoImageRemainsIgnoredAndNeverReservesAnAttachment() throws Exception {
+        var result = InstagramInboundClassifier.classify(mapper.readTree("""
+                {"message":{"mid":"synthetic-echo","is_echo":true,
+                    "attachments":[{"type":"image","payload":{"url":"https://media.example.invalid/photo.jpg"}}]}}
+                """));
+        assertThat(result.metadata().kind()).isEqualTo(InstagramSourceMetadata.Kind.IGNORED_EVENT);
+        assertThat(result.metadata().subtype()).isEqualTo(InstagramSourceMetadata.Subtype.ECHO);
+        assertThat(result.attachments()).isEmpty();
+    }
+
+    @Test void attachmentLimitRejectsTheWholeOversizedSourceBeforeAllocatingDescriptors() {
+        var message = mapper.createObjectNode().put("mid", "synthetic-limit");
+        var attachments = message.putArray("attachments");
+        for (int position = 0; position < 21; position++) attachments.addObject().put("type", "image")
+                .putObject("payload").put("url", "https://media.example.invalid/image.jpg");
+        assertThatThrownBy(() -> InstagramInboundClassifier.classify(mapper.createObjectNode().set("message", message)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("Too many Instagram attachments");
+    }
+
     @Test void recognizedTypeWithoutItsDocumentedPayloadIsUnknownRatherThanAssumedMedia() throws Exception {
         for (String attachment : new String[]{"{\"type\":\"image\"}", "{\"type\":\"audio\",\"payload\":{}}",
                 "{\"type\":\"video\",\"payload\":{\"url\":null}}"}) {

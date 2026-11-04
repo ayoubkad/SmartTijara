@@ -12,6 +12,7 @@ import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
 import com.smarttijara.instagram.InstagramSourceMetadata;
 import com.smarttijara.webhook.EvolutionApiService;
+import com.smarttijara.order.WhatsAppPurchaseService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -91,6 +92,25 @@ public class ConversationService {
     private InstagramMessagingGateway instagramMessagingGateway;
     private ConversationAiTurnService aiTurns;
     private AiReplyMetrics replyMetrics;
+    private ConversationMediaRepository media;
+    private WhatsAppPurchaseService whatsAppPurchases;
+    private org.springframework.jdbc.core.JdbcTemplate outboundJdbc;
+    private org.springframework.transaction.support.TransactionTemplate outboundTransaction;
+
+    @Autowired
+    public void setWhatsAppOutboundPersistence(org.springframework.jdbc.core.JdbcTemplate jdbc,
+            org.springframework.transaction.PlatformTransactionManager manager) {
+        outboundJdbc = jdbc;
+        outboundTransaction = new org.springframework.transaction.support.TransactionTemplate(manager);
+        outboundTransaction.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+
+    @Autowired(required = false)
+    public void setWhatsAppPurchases(WhatsAppPurchaseService whatsAppPurchases) { this.whatsAppPurchases = whatsAppPurchases; }
+
+    @Autowired(required = false)
+    public void setMedia(ConversationMediaRepository media) { this.media = media; }
 
     @Autowired(required = false)
     public void setReplyMetrics(AiReplyMetrics replyMetrics) { this.replyMetrics = replyMetrics; }
@@ -408,13 +428,11 @@ public class ConversationService {
     }
 
     /** Serialize the send boundary with human takeover; only provider-accepted replies become AI history. */
-    @Transactional
     public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
             @Nullable String mediaUrl, @Nullable String mediaType, boolean escalationNotice) {
         return dispatchWhatsAppAiReply(sellerId, customerPhone, reply, mediaUrl, mediaType, escalationNotice, null, null);
     }
 
-    @Transactional
     public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
             @Nullable String mediaUrl, @Nullable String mediaType, boolean escalationNotice,
             @Nullable UUID expectedConversationId, @Nullable Long expectedAiEpoch) {
@@ -422,73 +440,119 @@ public class ConversationService {
                 expectedConversationId, expectedAiEpoch, AiReplyMetadata.LEGACY);
     }
 
-    @Transactional
     public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
             @Nullable String mediaUrl, @Nullable String mediaType, boolean escalationNotice,
             @Nullable UUID expectedConversationId, @Nullable Long expectedAiEpoch, AiReplyMetadata metadata) {
-        metadata = AiReplyMetadata.from(metadata.generationOutcome(), metadata.failureCategory());
-        if (metadata.degraded() && (escalationNotice || StringUtils.hasText(mediaUrl) || StringUtils.hasText(mediaType)))
+        return dispatchWhatsAppAiReply(sellerId, customerPhone, reply, mediaUrl, mediaType, escalationNotice,
+                expectedConversationId, expectedAiEpoch, metadata, null);
+    }
+
+    public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
+            @Nullable String mediaUrl, @Nullable String mediaType, boolean escalationNotice,
+            @Nullable UUID expectedConversationId, @Nullable Long expectedAiEpoch, AiReplyMetadata metadata,
+            @Nullable String sourceMessageId) {
+        final AiReplyMetadata classification = AiReplyMetadata.from(metadata.generationOutcome(), metadata.failureCategory());
+        if (classification.degraded() && (escalationNotice || StringUtils.hasText(mediaUrl) || StringUtils.hasText(mediaType)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_DEGRADED_REPLY");
-        if ((expectedConversationId == null) != (expectedAiEpoch == null) || (expectedAiEpoch != null && expectedAiEpoch < 0))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_AI_EPOCH_BINDING");
+        if (expectedConversationId == null || expectedAiEpoch == null || expectedAiEpoch < 0
+                || !StringUtils.hasText(sourceMessageId) || sourceMessageId.length() > 512
+                || !sourceMessageId.equals(sourceMessageId.trim()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_AI_SOURCE_BINDING");
+        if (outboundTransaction == null || outboundJdbc == null || whatsAppPurchases == null)
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "WHATSAPP_REPLY_RESERVATION_UNAVAILABLE");
         String phone = normalizePhone(customerPhone);
         UUID conversationId = conversationRepository.findOwnedWhatsAppIdByPhone(sellerId, phone).orElse(null);
-        if (conversationId == null) {
-            log.info("WHATSAPP_AI_REPLY_SKIPPED sellerId={} reason=CONVERSATION_NOT_FOUND", sellerId);
-            return false;
+        if (!expectedConversationId.equals(conversationId)) return false;
+        String customerReply = CustomerMessageSanitizer.forCustomer(reply);
+        UUID intent = UUID.randomUUID();
+        String messageId = "ai." + intent;
+        Boolean reserved = outboundTransaction.execute(tx -> {
+            if (currentWhatsAppReply(sellerId, conversationId, phone, expectedAiEpoch, sourceMessageId, escalationNotice) == null)
+                return false;
+            return outboundJdbc.update("""
+                    INSERT INTO conversation_messages(seller_id,conversation_id,integration_id,provider_message_id,
+                        role,content,occurred_at,delivery_status,source_message_id,ai_request_id,client_side_correlation_id,
+                        ai_updated_at,generation_outcome,failure_category,channel,ai_epoch)
+                    VALUES (?,?,NULL,?,'AI',?,NOW(),'SENDING',?,?,?,NOW(),?,?,'WHATSAPP',?)
+                    ON CONFLICT (conversation_id,source_message_id) WHERE role='AI' AND source_message_id IS NOT NULL DO NOTHING
+                    """, sellerId, conversationId, messageId, customerReply, sourceMessageId, intent, intent.toString(),
+                    classification.generationOutcome(), classification.failureCategory(), expectedAiEpoch) == 1;
+        });
+        if (!Boolean.TRUE.equals(reserved)) return false;
+
+        // The committed SENDING row is never reclaimed, including after a crash
+        // or a provider acknowledgement whose final database commit is lost.
+        WhatsAppDispatchResult result = outboundTransaction.execute(tx -> {
+            boolean attempted = false;
+            boolean accepted = false;
+            try {
+                Conversation current = currentWhatsAppReply(sellerId, conversationId, phone, expectedAiEpoch,
+                        sourceMessageId, escalationNotice);
+                if (current == null) {
+                    finishWhatsAppReply(sellerId, conversationId, messageId, "FAILED", "NOT_ATTEMPTED");
+                    return new WhatsAppDispatchResult(false, null);
+                }
+                if (classification.degraded()) log.info("event=AI_FALLBACK_SEND_STARTED channel=WHATSAPP conversation_id={} failure_category={}",
+                        conversationId, classification.failureCategory());
+                attempted = true;
+                accepted = StringUtils.hasText(mediaUrl)
+                        ? evolutionApiService.sendMediaMessage(sellerId, toRemoteJid(phone), mediaUrl.trim(), mediaType, customerReply)
+                        : evolutionApiService.sendTextMessageOnce(sellerId, toRemoteJid(phone), customerReply);
+                if (!accepted) {
+                    finishWhatsAppReply(sellerId, conversationId, messageId, "FAILED", "OUTCOME_UNKNOWN");
+                    fallbackSendFailed(conversationId, classification);
+                    return new WhatsAppDispatchResult(false, null);
+                }
+                finishWhatsAppReply(sellerId, conversationId, messageId, "SENT", null);
+                if (!classification.degraded()) whatsAppPurchases.summarySent(sellerId, conversationId, customerReply);
+                if (classification.legacy()) recordAiReply(sellerId, phone, customerReply);
+                else recordAiReply(sellerId, phone, customerReply, classification);
+                return new WhatsAppDispatchResult(true, null);
+            } catch (RuntimeException failure) {
+                // Return the failure through the transaction so a proven result
+                // can commit before it is propagated. A failed commit keeps SENDING.
+                finishWhatsAppReply(sellerId, conversationId, messageId, accepted ? "SENT" : "FAILED",
+                        accepted ? "ACCEPTED_HISTORY_FAILED" : attempted ? "OUTCOME_UNKNOWN" : "NOT_ATTEMPTED");
+                if (!accepted) fallbackSendFailed(conversationId, classification);
+                return new WhatsAppDispatchResult(false, accepted
+                        ? new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED", failure)
+                        : failure);
+            }
+        });
+        if (result == null) return false;
+        if (result.failure() != null) throw result.failure();
+        if (result.accepted()) {
+            if (replyMetrics != null) replyMetrics.sent("WHATSAPP", classification);
+            if (classification.degraded()) log.info("event=AI_FALLBACK_SEND_SUCCEEDED channel=WHATSAPP conversation_id={} failure_category={} result=PROVIDER_ACCEPTED",
+                    conversationId, classification.failureCategory());
         }
+        return result.accepted();
+    }
+
+    private Conversation currentWhatsAppReply(UUID sellerId, UUID conversationId, String phone, long epoch,
+            String sourceMessageId, boolean escalationNotice) {
         Conversation conversation = conversationRepository.lockBySellerIdAndId(sellerId, conversationId).orElse(null);
         if (conversation == null || !"WHATSAPP".equals(conversation.getChannel())
-                || !phone.equals(conversation.getCustomerPhone())) {
-            return false;
-        }
-        if (expectedConversationId != null && (!expectedConversationId.equals(conversationId)
-                || expectedAiEpoch != whatsAppAiEpoch(sellerId, conversationId))) {
-            log.info("WHATSAPP_AI_REPLY_SKIPPED conversationId={} reason=STALE_AI_EPOCH", conversationId);
-            return false;
-        }
+                || !phone.equals(conversation.getCustomerPhone())) return null;
         String status = conversation.getStatus();
-        boolean eligible = MessageClassifier.AI_HANDLING.equals(status) || MessageClassifier.HOT_LEAD.equals(status)
-                || (escalationNotice && MessageClassifier.REQUIRES_ATTENTION.equals(status));
-        if (!eligible) {
-            log.info("WHATSAPP_AI_REPLY_SKIPPED sellerId={} conversationId={} reason=HUMAN_CONTROL_OR_CLOSED",
-                    sellerId, conversationId);
-            return false;
-        }
+        if (!(MessageClassifier.AI_HANDLING.equals(status) || MessageClassifier.HOT_LEAD.equals(status)
+                || escalationNotice && MessageClassifier.REQUIRES_ATTENTION.equals(status))) return null;
+        if (epoch != whatsAppAiEpoch(sellerId, conversationId)
+                || !whatsAppPurchases.replyCurrent(sellerId, conversationId, sourceMessageId)) return null;
         requireWhatsAppAvailable(sellerId);
-        String customerReply = CustomerMessageSanitizer.forCustomer(reply);
-        if (metadata.degraded()) log.info("event=AI_FALLBACK_SEND_STARTED channel=WHATSAPP conversation_id={} failure_category={}",
-                conversationId, metadata.failureCategory());
-        boolean accepted;
-        try {
-            accepted = metadata.degraded()
-                    ? evolutionApiService.sendTextMessageOnce(sellerId, toRemoteJid(phone), customerReply)
-                    : StringUtils.hasText(mediaUrl)
-                    ? evolutionApiService.sendMediaMessage(sellerId, toRemoteJid(phone), mediaUrl.trim(), mediaType, customerReply)
-                    : evolutionApiService.sendTextMessage(sellerId, toRemoteJid(phone), customerReply);
-        } catch (RuntimeException failure) {
-            fallbackSendFailed(conversationId, metadata);
-            throw failure;
-        }
-        if (!accepted) {
-            fallbackSendFailed(conversationId, metadata);
-            log.info("WHATSAPP_AI_REPLY_SKIPPED sellerId={} conversationId={} reason=PROVIDER_NOT_ACCEPTED",
-                    sellerId, conversationId);
-            return false;
-        }
-        if (metadata.degraded()) log.info("event=AI_FALLBACK_SEND_SUCCEEDED channel=WHATSAPP conversation_id={} failure_category={} result=PROVIDER_ACCEPTED",
-                conversationId, metadata.failureCategory());
-        if (replyMetrics != null) replyMetrics.sent("WHATSAPP", metadata);
-        try {
-            if (metadata.legacy()) recordAiReply(sellerId, phone, customerReply);
-            else recordAiReply(sellerId, phone, customerReply, metadata);
-        } catch (Exception exception) {
-            // Sending again could duplicate a reply that the provider already accepted.
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED", exception);
-        }
-        return true;
+        return conversation;
     }
+
+    private void finishWhatsAppReply(UUID sellerId, UUID conversationId, String messageId, String status, String reason) {
+        int changed = outboundJdbc.update("""
+                UPDATE conversation_messages SET delivery_status=?,delivery_failure_reason=?,ai_updated_at=NOW()
+                WHERE seller_id=? AND conversation_id=? AND provider_message_id=? AND channel='WHATSAPP'
+                    AND delivery_status IN ('SENDING','SENT')
+                """, status, reason, sellerId, conversationId, messageId);
+        if (changed != 1) throw new IllegalStateException("WhatsApp outbound transition unavailable.");
+    }
+
+    private record WhatsAppDispatchResult(boolean accepted, RuntimeException failure) {}
 
     private void fallbackSendFailed(UUID conversationId, AiReplyMetadata metadata) {
         if (metadata.degraded()) log.info("event=AI_FALLBACK_SEND_FAILED channel=WHATSAPP conversation_id={} failure_category={}",
@@ -920,7 +984,8 @@ public class ConversationService {
         List<ConversationMessage> page = rows.subList(0, Math.min(rows.size(), limit));
         String nextCursor = hasMore ? Long.toString(page.get(page.size() - 1).getId()) : null;
         List<ConversationDTOs.ChatMessage> messages = new ArrayList<>(page.stream()
-                .map(ConversationMessage::toChatMessage).toList());
+                .map(message -> media == null ? message.toChatMessage()
+                        : media.enrich(conversation.getSellerId(), conversation.getId(), message.toChatMessage())).toList());
         Collections.reverse(messages);
         return new HistoryPage(messages, nextCursor);
     }
@@ -1123,13 +1188,14 @@ public class ConversationService {
             String deliveryStatus, AiReplyMetadata metadata, InstagramSourceMetadata sourceMetadata) {
         try {
             RealtimeDiagnostics.mark("persisted_at", sellerId, id);
+            var message = new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt,
+                    clientSideCorrelationId, deliveryStatus, metadata.generationOutcome(), metadata.failureCategory(),
+                    sourceMetadata == null ? null : sourceMetadata.kind().name(),
+                    sourceMetadata == null ? null : sourceMetadata.subtype().name(),
+                    sourceMetadata == null ? null : sourceMetadata.attachmentCount());
             Map<String, Object> messagePayload = Map.of(
                     "conversationId", conversationId,
-                    "message", new ConversationDTOs.ChatMessage(id, normalizeRole(role), content, createdAt,
-                            clientSideCorrelationId, deliveryStatus, metadata.generationOutcome(), metadata.failureCategory(),
-                            sourceMetadata == null ? null : sourceMetadata.kind().name(),
-                            sourceMetadata == null ? null : sourceMetadata.subtype().name(),
-                            sourceMetadata == null ? null : sourceMetadata.attachmentCount())
+                    "message", phone == null ? enrichProviderMedia(sellerId, conversationId, message) : message
             );
             String json = objectMapper.writeValueAsString(messagePayload);
             Map<String, String> event = new HashMap<>();
@@ -1161,6 +1227,22 @@ public class ConversationService {
                 log.warn("Failed to publish message event for sellerId={} phone={}", sellerId, phone, e);
             }
         }
+    }
+
+    private ConversationDTOs.ChatMessage enrichProviderMedia(UUID sellerId, UUID conversationId, ConversationDTOs.ChatMessage message) {
+        return media == null ? message : media.enrich(sellerId, conversationId, message);
+    }
+
+    public void publishProviderMediaUpdate(UUID sellerId, UUID conversationId, String providerMessageId) {
+        if (media == null) return;
+        providerMessages.findBySellerIdAndConversationIdAndProviderMessageId(sellerId, conversationId, providerMessageId)
+                .ifPresent(message -> {
+                    var metadata = message.getSourceKind() == null ? null : InstagramSourceMetadata.fromStored(
+                            message.getSourceKind(), message.getSourceSubtype(), message.getAttachmentCount(), message.getContent());
+                    runAfterCommit(() -> doPublishMessageForConversation(sellerId, null, conversationId, providerMessageId,
+                            message.getRole(), message.getContent(), message.getOccurredAt(), message.getClientSideCorrelationId(),
+                            message.getDeliveryStatus(), AiReplyMetadata.from(message.getGenerationOutcome(), message.getFailureCategory()), metadata));
+                });
     }
 
     private String appendHistory(UUID sellerId, String customerPhone, String role, String content) {
@@ -1312,7 +1394,8 @@ public class ConversationService {
     }
 
     static String resolveReleaseStatus(String previousStatus, String lastMessageRole, String lastMessage) {
-        if ("HUMAN".equalsIgnoreCase(StringUtils.trimWhitespace(lastMessageRole))) {
+        if ("HUMAN".equalsIgnoreCase(StringUtils.trimWhitespace(lastMessageRole))
+                || MessageClassifier.REQUIRES_ATTENTION.equalsIgnoreCase(StringUtils.trimWhitespace(previousStatus))) {
             return MessageClassifier.AI_HANDLING;
         }
         if (!MessageClassifier.isKnownStatus(previousStatus) || MessageClassifier.HUMAN_TAKEN.equals(previousStatus)) {

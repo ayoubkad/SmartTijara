@@ -8,6 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.smarttijara.order.DiscountNotAllowedException;
 import java.time.Clock;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -23,6 +26,9 @@ class OrderBusinessErrorContractTest {
         }
         @PostMapping("/synthetic/order/state") void rejectChangedState() {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"CHECKOUT_STATE_CHANGED");
+        }
+        @PostMapping("/synthetic/order/unavailable/{code}") void unavailable(@PathVariable String code) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, code);
         }
     }
 
@@ -41,5 +47,13 @@ class OrderBusinessErrorContractTest {
                 .setControllerAdvice(new GlobalExceptionHandler(new ApiProblemFactory(Clock.systemUTC()))).build();
         mvc.perform(post("/synthetic/order/state")).andExpect(status().isConflict())
                 .andExpect(content().json("{\"code\":\"CHECKOUT_STATE_CHANGED\"}",true));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"PURCHASE_STATE_UNAVAILABLE", "PURCHASE_AUTH_UNAVAILABLE"})
+    void purchaseInfrastructureFailurePreservesItsMachineCode(String code) throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new SyntheticOrderController())
+                .setControllerAdvice(new GlobalExceptionHandler(new ApiProblemFactory(Clock.systemUTC()))).build();
+        mvc.perform(post("/synthetic/order/unavailable/" + code)).andExpect(status().isConflict())
+                .andExpect(content().json("{\"code\":\"" + code + "\"}", true));
     }
 }

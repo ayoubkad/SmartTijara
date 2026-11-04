@@ -11,6 +11,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.PhoneNormalizer;
+import com.smarttijara.instagram.InstagramMessageAttachment;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.time.Instant;
 import java.util.List;
@@ -118,6 +119,60 @@ class ConversationServiceCustomerTest {
         assertThat(loaded.generationOutcome()).isEqualTo("DEGRADED");
         assertThat(loaded.failureCategory()).isEqualTo("QUOTA_OR_RATE_LIMIT");
         assertThat(loaded.content()).isEqualTo("Safe fallback");
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void optionalInstagramMediaRepositoryDoesNotChangeWhatsAppHistoryOrSse() throws Exception {
+        var media = mock(ConversationMediaRepository.class);
+        conversationService.setMedia(media);
+        UUID conversationId = UUID.randomUUID();
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(1L);
+        stubConversationPublish();
+        conversationService.appendHistory(sellerId, "212600000000", "AI", "WhatsApp reply", "whatsapp-message",
+                Instant.EPOCH, conversationId, null, AiReplyMetadata.LEGACY);
+        var event = ArgumentCaptor.forClass(Map.class);
+        verify(streamOperations).add(anyString(), event.capture());
+        var message = objectMapper.readTree((String) event.getValue().get("data")).path("message");
+        assertThat(message.path("id").asText()).isEqualTo("whatsapp-message");
+        assertThat(message.path("content").asText()).isEqualTo("WhatsApp reply");
+        assertThat(message.has("attachments")).isFalse();
+        assertThat(message.has("mediaRevision")).isFalse();
+        verifyNoInteractions(media);
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void instagramSseEnrichesTheOwnedMessageWithItsPersistedMediaRevision() throws Exception {
+        var media = mock(ConversationMediaRepository.class);
+        conversationService.setMedia(media);
+        UUID conversationId = UUID.randomUUID();
+        UUID attachmentId = UUID.randomUUID();
+        Conversation providerConversation = conversation(conversationId, null);
+        providerConversation.setChannel("INSTAGRAM");
+        providerConversation.setIntegrationId(UUID.randomUUID());
+        providerConversation.setProviderExternalId("123456789");
+        when(conversationRepository.save(providerConversation)).thenReturn(providerConversation);
+        stubConversationPublish();
+        when(media.enrich(eq(sellerId), eq(conversationId), any())).thenAnswer(invocation -> {
+            ConversationDTOs.ChatMessage original = invocation.getArgument(2);
+            return new ConversationDTOs.ChatMessage(original.id(), original.role(), original.content(), original.createdAt(),
+                    original.clientSideCorrelationId(), original.deliveryStatus(), original.generationOutcome(), original.failureCategory(),
+                    original.sourceKind(), original.sourceSubtype(), original.attachmentCount(),
+                    List.of(new InstagramMessageAttachment(attachmentId, 0, "image", "image", "READY", "image/png", 128L, null, 4L, null)), 4L);
+        });
+        conversationService.publishProviderAiUpdate(providerConversation, "instagram-message", "Catalog image", "SENT",
+                Instant.EPOCH, "synthetic-request");
+        var events = ArgumentCaptor.forClass(Map.class);
+        verify(streamOperations, times(2)).add(anyString(), events.capture());
+        Map event = events.getAllValues().stream().filter(value -> "message".equals(value.get("event"))).findFirst().orElseThrow();
+        var message = objectMapper.readTree((String) event.get("data")).path("message");
+        assertThat(message.path("id").asText()).isEqualTo("instagram-message");
+        assertThat(message.path("deliveryStatus").asText()).isEqualTo("SENT");
+        assertThat(message.path("createdAt").asLong()).isZero();
+        assertThat(message.path("mediaRevision").asLong()).isEqualTo(4L);
+        assertThat(message.path("attachments").get(0).path("id").asText()).isEqualTo(attachmentId.toString());
+        verify(media).enrich(eq(sellerId), eq(conversationId), argThat(value -> "instagram-message".equals(value.id())));
     }
 
     @Test

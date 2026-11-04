@@ -60,6 +60,15 @@ public class CheckoutContextService {
 
     private static final Pattern PHONE_CHARS = Pattern.compile("^[+0-9\\s().-]+$");
     private static final Pattern PHONE_CANDIDATE = Pattern.compile("(?<![\\p{L}0-9])[+]?[0-9][0-9\\h().-]{7,24}[0-9](?![\\p{L}0-9])");
+    private static final String PHONE_REFERENCE = "(?:\\b(?:phone(?: number)?|telephone|numero|number)\\b|رقم(?:ي|ك)?|هاتف(?:ي|ك)?|نمرتي|نمرة|نميرو)";
+    private static final String PHONE_QUALIFIERS = "(?:(?:my|the|this|that|old|delivery|contact|mon|ma|le|la|ce|cet|ancien|ancienne|de|du|livraison|l)\\s+){0,5}";
+    private static final String PHONE_INVALIDATION = "(?:(?<!sans )(?<!without )(?<!not )(?<!don t )(?<!pas )(?<!بلا ما )(?<!لا )"
+            + "(?:\\b(?:chang\\p{L}*|replac\\p{L}*|remplac\\p{L}*)\\b|(?<![\\p{L}\\p{N}])(?:بدل|تبدل|غير)(?![\\p{L}\\p{N}]))"
+            + "|do not use|don t use|n utilise plus|n utilise pas|n utilisez plus|n utilisez pas|ne plus utiliser|ne pas utiliser|ما تستعملش)";
+    private static final Pattern PHONE_REUSE_INVALIDATION = Pattern.compile(PHONE_INVALIDATION + "\\s+" + PHONE_QUALIFIERS + PHONE_REFERENCE
+            + "|" + PHONE_REFERENCE + "\\s+(?:(?:is|has|been|was|a|ete|est|devenu|هو|ولا)\\s+){0,4}"
+            + "(?:changed|replaced|incorrect|invalid|wrong|change|remplace|invalide|تبدل|تغير|خطا|غلط|ما بقاتش)"
+            + "|\\b(?:new|nouveau|nouvel)\\s+(?:phone number|number|numero)\\b|رقم\\s+(?:جديد|جديدة|اخر|اخرى)");
     private static final Pattern NEW_PURCHASE = Pattern.compile(
             "(?:\\b(?:new|another|separate|independent)\\s+order\\b|\\b(?:nouvelle|autre)\\s+commande\\b|"
                     + "\\bcommande\\s+(?:nouvelle|separee|independante|jdida)\\b|طلب(?:ية)?\\s+(?:جديد(?:ة)?|اخر|اخري|مستقل(?:ة)?))");
@@ -67,6 +76,8 @@ public class CheckoutContextService {
             "(?:\\b(?:bghit|baghi|bagha|nchri|sifto|sifet|acheter|commander|purchase|buy)\\b|"
                     + "\\b(?:je\\s+(?:veux|voudrais|prends|commande|souhaite)|i\\s+(?:want|would\\s+like))\\b|"
                     + "بغيت|باغي|باغية|بغينا|نشري|سيفط|صيفط|اريد|غادي ناخد)");
+    private static final Pattern DARIJA_DELIVERY_INTAKE = Pattern.compile(
+            "^(?:صفي|صافي)\\s+عجبني\\s+(?:هاد|هذا)\\s+(?:(?!(?:ما|لا|ماشي)\\s)[\\p{L}\\p{N}]+\\s+){1,12}صفطو\\s+ليا$");
     private static final int MAX_PURCHASE_SOURCES = 200;
 
     public record ContextRequest(@NotNull UUID sellerId, @NotNull UUID conversationId,
@@ -172,7 +183,13 @@ public class CheckoutContextService {
     public record ContextResponse(String status, UUID checkoutId, OrderCommand orderCommand,
             String summary, OrderDTOs.OrderResponse receipt, String reason,
             UUID summaryRequestId, boolean confirmationEligible,
-            @JsonInclude(JsonInclude.Include.NON_NULL) PurchaseEvidence purchaseEvidence) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) PurchaseEvidence purchaseEvidence,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String successorRecovery) {
+        public ContextResponse(String status, UUID checkoutId, OrderCommand orderCommand, String summary,
+                OrderDTOs.OrderResponse receipt, String reason, UUID summaryRequestId, boolean confirmationEligible,
+                PurchaseEvidence purchaseEvidence) {
+            this(status, checkoutId, orderCommand, summary, receipt, reason, summaryRequestId, confirmationEligible, purchaseEvidence, null);
+        }
         public ContextResponse(String status, UUID checkoutId, OrderCommand orderCommand, String summary,
                 OrderDTOs.OrderResponse receipt, String reason, UUID summaryRequestId, boolean confirmationEligible) {
             this(status, checkoutId, orderCommand, summary, receipt, reason, summaryRequestId, confirmationEligible, null);
@@ -182,6 +199,9 @@ public class CheckoutContextService {
             this(status, checkoutId, orderCommand, summary, receipt, reason, null, false);
         }
         public static ContextResponse none(String reason) { return new ContextResponse("NONE", null, null, null, null, reason); }
+        public static ContextResponse recoveryRequired(String reason) {
+            return new ContextResponse("NONE", null, null, null, null, reason, null, false, null, "REQUIRED");
+        }
         @Override public String toString() { return "CheckoutContext[status=" + status + ",checkoutId=" + checkoutId + "]"; }
     }
     @JsonDeserialize(using = DecisionDeserializer.class)
@@ -237,13 +257,16 @@ public class CheckoutContextService {
     private record Draft(UUID checkoutId, UUID integrationId, long generation, UUID summaryRequestId,
             long intakeStart, long sourceCutoff, String summary, OrderCommand command, Instant createdAt, UUID orderId,
             Instant cancelledAt, List<OrderItemPreparationService.CatalogPriceSnapshot> catalogPrices,
-            Approval approval, List<Long> approvedSourceIds, Instant consumedAt, PurchaseEvidence purchaseEvidence) {
+            Approval approval, List<Long> approvedSourceIds, Instant consumedAt, PurchaseEvidence purchaseEvidence,
+            List<Long> reviewedSourceIds) {
         @Override public String toString() { return "CheckoutDraft[id=" + checkoutId + "]"; }
     }
     private record Source(long id, String text, boolean semantic, Instant occurredAt) {}
     private record PurchaseSource(long id, String messageId) {}
-    private record PurchaseWindow(PurchaseEvidence evidence, long intakeStart) {}
-    private record Proof(Conversation conversation, List<Source> sources, String accountId, long generation, Instant integrationUpdatedAt) {
+    private record PurchaseWindow(PurchaseEvidence evidence, long intakeStart, boolean recovered) {}
+    private record PurchaseBoundary(Instant instant, long sourceCutoff, boolean recovered) {}
+    private record Proof(Conversation conversation, List<Source> sources, String accountId, long generation,
+            Instant integrationUpdatedAt, UUID requestId) {
         long cutoff() { return sources.stream().mapToLong(Source::id).max().orElseThrow(); }
         Instant occurredCutoff() { return sources.stream().map(Source::occurredAt).max(Instant::compareTo).orElseThrow(); }
         boolean newPurchase() { return sources.stream().filter(Source::semantic).anyMatch(source -> NEW_PURCHASE.matcher(normalizeConfirmation(source.text())).find()); }
@@ -260,9 +283,15 @@ public class CheckoutContextService {
                 if ("CONSUMED".equals(current.status())) return current;
                 // A fresh turn cannot accidentally become a review of the completed order.
                 // Keep A intact until a semantic new-purchase proposal validates this evidence.
-                PurchaseWindow window = purchaseWindow(proof, draft);
-                return new ContextResponse("NONE", null, null, null, null, "CHECKOUT_NEW_PURCHASE_REQUIRED",
-                        null, false, window.evidence());
+                try {
+                    PurchaseWindow window = purchaseWindow(proof, draft);
+                    return new ContextResponse("NONE", null, null, null, null, "CHECKOUT_NEW_PURCHASE_REQUIRED",
+                            null, false, window.evidence(), window.recovered() ? "VERIFIED" : null);
+                } catch (ResponseStatusException unavailable) {
+                    stage("INSTAGRAM_CHECKOUT_SUCCESSOR_RECOVERY", request.sellerId(), request.conversationId(),
+                            request.requestId(), draft.checkoutId(), "REQUIRED");
+                    return ContextResponse.recoveryRequired(unavailable.getReason());
+                }
             }
             // Only a current, persisted purchase act starts intake. Historic delivery data
             // does not become a new draft merely because a model emits prepare_checkout.
@@ -271,7 +300,7 @@ public class CheckoutContextService {
                     && (draft == null || proof.newPurchase() || draft.cancelledAt() != null
                     || draft.generation() != proof.generation() || draft.createdAt().isBefore(Instant.now(clock).minus(Duration.ofHours(24))))) {
                 draft = new Draft(null, proof.conversation().getIntegrationId(), proof.generation(), null,
-                        currentIntake, proof.cutoff(), null, null, Instant.now(clock), null, null, null, null, List.of(), null, null);
+                        currentIntake, proof.cutoff(), null, null, Instant.now(clock), null, null, null, null, List.of(), null, null, List.of());
                 store(request.sellerId(), request.conversationId(), draft);
             }
             return evaluate(request, proof, draft);
@@ -286,23 +315,33 @@ public class CheckoutContextService {
         Proof proof = proof(request.contextRequest());
         Draft prior = draft(request.sellerId(), request.conversationId());
         boolean semanticPurchase = request.purchaseIntent() != null || request.purchaseEvidence() != null;
+        // Initial selection is bound by proof() to the owned, current GENERATING
+        // customer ingress. Successors still require the consumed-purchase window.
+        boolean initialSemanticPurchase = request.purchaseIntent() != null && request.purchaseEvidence() == null
+                && (prior == null || prior.orderId() == null && prior.purchaseEvidence() == null);
         boolean repeatedPurchase = false;
         PurchaseWindow window = null;
-        if (semanticPurchase) {
+        if (!semanticPurchase && prior != null && prior.orderId() != null && needsLegacyRecovery(prior))
+            throw newPurchaseRejected(proof, prior, "LEGACY_SUCCESSOR_REQUIRES_SEMANTIC_PROPOSAL");
+        if (initialSemanticPurchase) {
+            if (!request.purchaseIntent().newPurchase()) throw rejected("CHECKOUT_PURCHASE_INTENT_REQUIRED");
+            repeatedPurchase = prior != null && samePreparationSource(request.contextRequest(), proof, prior);
+        } else if (semanticPurchase) {
             if (request.purchaseIntent() == null || !request.purchaseIntent().newPurchase()
                     || !validPurchaseEvidence(request.purchaseEvidence()) || prior == null)
-                throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+                throw newPurchaseRejected(proof, prior, "INVALID_PURCHASE_PROPOSAL");
             if (prior.orderId() != null) {
                 window = purchaseWindow(proof, prior);
-                if (!window.evidence().equals(request.purchaseEvidence())) throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+                if (!window.evidence().equals(request.purchaseEvidence()))
+                    throw newPurchaseRejected(proof, prior, "PURCHASE_EVIDENCE_MISMATCH");
             } else {
                 // Only the exact, equivalent originating request can repeat preparation.
                 // A stale proposal for consumed A must never replace a pending B.
                 repeatedPurchase = request.purchaseEvidence().equals(prior.purchaseEvidence()) && samePreparationSource(request.contextRequest(), proof, prior);
-                if (!repeatedPurchase) throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+                if (!repeatedPurchase) throw newPurchaseRejected(proof, prior, "PENDING_CHECKOUT_SOURCE_MISMATCH");
             }
         } else if (prior != null && prior.orderId() != null) {
-            if (!proof.newPurchase()) throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+            if (!proof.newPurchase()) throw newPurchaseRejected(proof, prior, "NEW_PURCHASE_NOT_ESTABLISHED");
             // Legacy wording still proposes a new quote, but cannot bypass chronology/provenance.
             window = purchaseWindow(proof, prior);
         } else if (prior != null && prior.purchaseEvidence() != null && samePreparationSource(request.contextRequest(), proof, prior)) {
@@ -316,9 +355,12 @@ public class CheckoutContextService {
                 && prior.integrationId().equals(proof.conversation().getIntegrationId()) && prior.generation() == proof.generation()
                 && prior.createdAt().isAfter(Instant.now(clock).minus(Duration.ofHours(24))) && !proof.newPurchase();
         long intakeStart = window != null && semanticPurchase ? window.intakeStart()
-                : repeatedPurchase || reusable ? prior.intakeStart() : currentIntakeStart(proof);
+                : repeatedPurchase || reusable ? prior.intakeStart()
+                : initialSemanticPurchase ? proof.sources().stream().filter(Source::semantic).mapToLong(Source::id).min().orElse(0)
+                : currentIntakeStart(proof);
         if (intakeStart < 1) throw rejected("CHECKOUT_PURCHASE_INTENT_REQUIRED");
-        if (!phoneProvidedByCustomer(request.sellerId(), request.conversationId(), proof, intakeStart, phone))
+        List<String> phoneTexts = currentPurchasePhoneTexts(request.sellerId(), request.conversationId(), proof, intakeStart);
+        if (!phoneProvidedByCustomer(phoneTexts, phone) && !previouslyVerifiedInstagramDeliveryPhone(proof, prior, phoneTexts, phone))
             throw rejected("CHECKOUT_PHONE_NOT_PROVIDED");
         if (request.items() == null || request.items().isEmpty() || request.items().size() > 20)
             throw rejected("INVALID_PRODUCT");
@@ -347,7 +389,7 @@ public class CheckoutContextService {
         if (!summary.equals(CustomerMessageSanitizer.forCustomer(summary))) throw rejected("CHECKOUT_SUMMARY_UNAVAILABLE");
         Draft draft = new Draft(checkoutId, proof.conversation().getIntegrationId(), proof.generation(), request.requestId(),
                 intakeStart, proof.cutoff(), summary, command, Instant.now(clock), null, null, prepared.catalogPrices(), null, List.of(),
-                null, window == null ? null : window.evidence());
+                null, window == null ? null : window.evidence(), List.of());
         store(request.sellerId(), request.conversationId(), draft);
         stage("INSTAGRAM_CHECKOUT_PREPARED", request.sellerId(), request.conversationId(), request.requestId(), checkoutId, "AWAITING_CONFIRMATION");
         return new ContextResponse("AWAITING_CONFIRMATION", checkoutId, command, summary, null, "CHECKOUT_CONFIRMATION_REQUIRED", request.requestId(), false);
@@ -400,7 +442,7 @@ public class CheckoutContextService {
         store(request.sellerId(), request.conversationId(), new Draft(draft.checkoutId(), draft.integrationId(), draft.generation(),
                 draft.summaryRequestId(), draft.intakeStart(), draft.sourceCutoff(), draft.summary(), draft.command(), draft.createdAt(), response.id(), null,
                 draft.catalogPrices(), draft.approval(), draft.approvedSourceIds(),
-                draft.orderId() == null ? Instant.now(clock) : draft.consumedAt(), draft.purchaseEvidence()));
+                draft.orderId() == null ? Instant.now(clock) : draft.consumedAt(), draft.purchaseEvidence(), reviewedSources(draft)));
         stage("INSTAGRAM_ORDER_RECEIPT", request.sellerId(), request.conversationId(), request.requestId(), draft.checkoutId(), response.status().name());
     }
 
@@ -421,7 +463,7 @@ public class CheckoutContextService {
             if ("REJECT_ORDER".equals(intent)) {
                 store(request.sellerId(), request.conversationId(), new Draft(draft.checkoutId(), draft.integrationId(), draft.generation(),
                         draft.summaryRequestId(), draft.intakeStart(), draft.sourceCutoff(), draft.summary(), draft.command(),
-                        draft.createdAt(), null, Instant.now(clock), draft.catalogPrices(), null, List.of(), draft.consumedAt(), draft.purchaseEvidence()));
+                        draft.createdAt(), null, Instant.now(clock), draft.catalogPrices(), null, List.of(), draft.consumedAt(), draft.purchaseEvidence(), List.of()));
                 stage("CHECKOUT_REVIEW_REFUSED", request.sellerId(), request.conversationId(), request.requestId(), draft.checkoutId(), intent);
                 return ContextResponse.none("CHECKOUT_CANCELLED");
             }
@@ -429,14 +471,17 @@ public class CheckoutContextService {
                 // Preserve current intake/contact provenance while retiring this quote/version.
                 store(request.sellerId(), request.conversationId(), new Draft(null, draft.integrationId(), draft.generation(), null,
                         draft.intakeStart(), proof.cutoff(), null, null, draft.createdAt(), null, null, null, null, List.of(),
-                        draft.consumedAt(), draft.purchaseEvidence()));
+                        draft.consumedAt(), draft.purchaseEvidence(), List.of()));
                 stage("CHECKOUT_REVIEW_REFUSED", request.sellerId(), request.conversationId(), request.requestId(), draft.checkoutId(), intent);
                 return ContextResponse.none("CHECKOUT_NOT_READY");
             }
             List<Long> retained = approvedSources(draft).stream().filter(id -> !sourceIds(proof).contains(id)).toList();
+            List<Long> reviewed = new ArrayList<>(reviewedSources(draft));
+            sourceIds(proof).forEach(id -> { if (!reviewed.contains(id)) reviewed.add(id); });
+            if (reviewed.size() > MAX_PURCHASE_SOURCES) throw rejected("CHECKOUT_REVIEW_CHANGED");
             store(request.sellerId(), request.conversationId(), new Draft(draft.checkoutId(), draft.integrationId(), draft.generation(),
                     draft.summaryRequestId(), draft.intakeStart(), draft.sourceCutoff(), draft.summary(), draft.command(), draft.createdAt(),
-                    null, null, draft.catalogPrices(), null, retained, draft.consumedAt(), draft.purchaseEvidence()));
+                    null, null, draft.catalogPrices(), null, retained, draft.consumedAt(), draft.purchaseEvidence(), List.copyOf(reviewed)));
             stage("CHECKOUT_REVIEW_REFUSED", request.sellerId(), request.conversationId(), request.requestId(), draft.checkoutId(), intent);
             return new ContextResponse("AWAITING_CONFIRMATION", draft.checkoutId(), draft.command(), draft.summary(), null,
                     "CHECKOUT_CONFIRMATION_REQUIRED", draft.summaryRequestId(), false);
@@ -448,7 +493,7 @@ public class CheckoutContextService {
                 request.requestId(), request.sourceMessageId(), sourceIds(proof), proof.conversation().getIntegrationId(), proof.generation());
         Draft approved = new Draft(draft.checkoutId(), draft.integrationId(), draft.generation(), draft.summaryRequestId(),
                 draft.intakeStart(), draft.sourceCutoff(), draft.summary(), draft.command(), draft.createdAt(), draft.orderId(),
-                draft.cancelledAt(), draft.catalogPrices(), approval, List.copyOf(covered), draft.consumedAt(), draft.purchaseEvidence());
+                draft.cancelledAt(), draft.catalogPrices(), approval, List.copyOf(covered), draft.consumedAt(), draft.purchaseEvidence(), reviewedSources(draft));
         store(request.sellerId(), request.conversationId(), approved);
         stage("CHECKOUT_REVIEW_AUTHORIZED", request.sellerId(), request.conversationId(), request.requestId(), draft.checkoutId(), intent);
         return evaluate(request.contextRequest(), proof, approved);
@@ -463,14 +508,18 @@ public class CheckoutContextService {
         if (draft.createdAt().isBefore(Instant.now(clock).minus(Duration.ofHours(24))))
             return ContextResponse.none("CHECKOUT_EXPIRED");
         Long recapId = sentRecapId(request, draft);
-        boolean eligible = recapId != null && proof.sources().stream().allMatch(source -> source.semantic() && source.id() > draft.sourceCutoff());
+        boolean eligible = recapId != null && proof.sources().stream().allMatch(source -> source.semantic()
+                && source.id() > draft.sourceCutoff() && !reviewedSources(draft).contains(source.id()));
         if (eligible) {
+            if (!freshAfterReviewedSources(request, proof, draft))
+                return new ContextResponse("AWAITING_CONFIRMATION", draft.checkoutId(), draft.command(), draft.summary(), null,
+                        "CHECKOUT_REVIEW_CHANGED", draft.summaryRequestId(), false);
             List<Long> intervening = jdbc.queryForList("""
                     SELECT id FROM conversation_messages WHERE seller_id=? AND conversation_id=? AND role='CUSTOMER'
                         AND id>? AND id<? AND (source_kind='SUPPORTED_TEXT' OR (source_kind IS NULL AND content<>?))
                     """, Long.class, request.sellerId(), request.conversationId(), recapId, proof.sources().get(0).id(),
                     InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER);
-            if (intervening.stream().anyMatch(id -> !approvedSources(draft).contains(id)))
+            if (intervening.stream().anyMatch(id -> !approvedSources(draft).contains(id) && !reviewedSources(draft).contains(id)))
                 return new ContextResponse("AWAITING_CONFIRMATION", draft.checkoutId(), draft.command(), draft.summary(), null,
                         "CHECKOUT_REVIEW_CHANGED", draft.summaryRequestId(), false);
         }
@@ -488,6 +537,30 @@ public class CheckoutContextService {
     private static List<Long> sourceIds(Proof proof) { return proof.sources().stream().map(Source::id).toList(); }
     private static List<Long> approvedSources(Draft draft) {
         return draft.approvedSourceIds() == null ? List.of() : draft.approvedSourceIds();
+    }
+    private static List<Long> reviewedSources(Draft draft) {
+        return draft.reviewedSourceIds() == null ? List.of() : draft.reviewedSourceIds();
+    }
+    private boolean freshAfterReviewedSources(ContextRequest request, Proof proof, Draft draft) {
+        List<Long> reviewed = reviewedSources(draft);
+        if (reviewed.isEmpty()) return true;
+        if (reviewed.size() > MAX_PURCHASE_SOURCES || reviewed.stream().anyMatch(id -> id == null || id <= 0)
+                || reviewed.stream().distinct().count() != reviewed.size()) return false;
+        List<Object> arguments = new ArrayList<>(List.of(request.sellerId(), request.conversationId(),
+                proof.conversation().getIntegrationId(), InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER));
+        arguments.addAll(reviewed);
+        List<Instant> timestamps = jdbc.query("""
+                SELECT occurred_at FROM conversation_messages WHERE seller_id=? AND conversation_id=?
+                    AND integration_id=? AND role='CUSTOMER'
+                    AND (source_kind='SUPPORTED_TEXT' OR (source_kind IS NULL AND content<>?))
+                    AND id IN (%s)
+                """.formatted(String.join(",", reviewed.stream().map(id -> "?").toList())), (rs, row) -> {
+                    var timestamp = rs.getTimestamp("occurred_at");
+                    return timestamp == null ? null : timestamp.toInstant();
+                }, arguments.toArray());
+        if (timestamps.size() != reviewed.size() || timestamps.stream().anyMatch(timestamp -> timestamp == null)) return false;
+        Instant boundary = timestamps.stream().max(Instant::compareTo).orElseThrow();
+        return proof.sources().stream().allMatch(source -> source.occurredAt().isAfter(boundary));
     }
     private boolean matchesApproval(ContextRequest request, Proof proof, Draft draft, long recapId) {
         Approval a = draft.approval();
@@ -547,7 +620,7 @@ public class CheckoutContextService {
         if (Boolean.TRUE.equals(newer)) throw rejected("CHECKOUT_SOURCE_SUPERSEDED");
         return new Proof(conversation, sources, (String) integration.get(0).get("provider_account_id"),
                 ((Number) integration.get(0).get("connection_generation")).longValue(),
-                ((java.sql.Timestamp) integration.get(0).get("updated_at")).toInstant());
+                ((java.sql.Timestamp) integration.get(0).get("updated_at")).toInstant(), request.requestId());
     }
 
     private static boolean validPurchaseEvidence(PurchaseEvidence evidence) {
@@ -558,7 +631,7 @@ public class CheckoutContextService {
     }
 
     private boolean samePreparationSource(ContextRequest request, Proof proof, Draft draft) {
-        return draft.purchaseEvidence() != null && draft.checkoutId() != null && draft.cancelledAt() == null && draft.approval() == null
+        return draft.checkoutId() != null && draft.cancelledAt() == null && draft.approval() == null
                 && request.requestId().equals(draft.summaryRequestId()) && proof.cutoff() == draft.sourceCutoff()
                 && draft.integrationId().equals(proof.conversation().getIntegrationId()) && draft.generation() == proof.generation()
                 && draft.createdAt().isAfter(Instant.now(clock).minus(Duration.ofHours(24)));
@@ -568,9 +641,13 @@ public class CheckoutContextService {
     private PurchaseWindow purchaseWindow(Proof proof, Draft consumed) {
         if (!consumed.integrationId().equals(proof.conversation().getIntegrationId()) || consumed.generation() != proof.generation())
             throw rejected("CHECKOUT_CONNECTION_CHANGED");
-        Instant boundary = consumptionBoundary(proof, consumed);
-        long approvedCutoff = approvedSources(consumed).stream().mapToLong(Long::longValue).max()
-                .orElseThrow(() -> rejected("CHECKOUT_NEW_PURCHASE_REQUIRED"));
+        PurchaseBoundary fence = needsLegacyRecovery(consumed) ? legacyPurchaseBoundary(proof, consumed)
+                : new PurchaseBoundary(consumptionBoundary(proof, consumed),
+                        approvedSources(consumed).stream().mapToLong(Long::longValue).max()
+                                .orElseThrow(() -> newPurchaseRejected(proof, consumed, "PREVIOUS_APPROVAL_UNAVAILABLE")), false);
+        Instant boundary = fence.instant();
+        Instant earliest = fence.recovered() && boundary.isBefore(Instant.now(clock).minus(Duration.ofMinutes(5)))
+                ? Instant.now(clock).minus(Duration.ofMinutes(5)) : boundary;
         List<PurchaseSource> sources = jdbc.query("""
                 SELECT id,provider_message_id FROM conversation_messages
                 WHERE seller_id=? AND conversation_id=? AND integration_id=? AND role='CUSTOMER'
@@ -579,14 +656,62 @@ public class CheckoutContextService {
                 ORDER BY id LIMIT ?
                 """, (rs, row) -> new PurchaseSource(rs.getLong("id"), rs.getString("provider_message_id")),
                 proof.conversation().getSellerId(), proof.conversation().getId(), proof.conversation().getIntegrationId(),
-                approvedCutoff, proof.cutoff(), java.sql.Timestamp.from(boundary), java.sql.Timestamp.from(boundary),
+                fence.sourceCutoff(), proof.cutoff(), java.sql.Timestamp.from(earliest), java.sql.Timestamp.from(boundary),
                 java.sql.Timestamp.from(proof.occurredCutoff()), InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER,
                 MAX_PURCHASE_SOURCES + 1);
         PurchaseEvidence evidence = new PurchaseEvidence(consumed.checkoutId(), sources.stream().map(PurchaseSource::messageId).toList());
-        if (!validPurchaseEvidence(evidence) || proof.sources().stream().anyMatch(source -> !source.semantic()
-                || sources.stream().noneMatch(candidate -> candidate.id() == source.id())))
-            throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
-        return new PurchaseWindow(evidence, sources.get(0).id());
+        if (!validPurchaseEvidence(evidence))
+            throw newPurchaseRejected(proof, consumed, "PURCHASE_WINDOW_UNAVAILABLE");
+        if (proof.sources().stream().filter(Source::semantic)
+                .anyMatch(source -> sources.stream().noneMatch(candidate -> candidate.id() == source.id())))
+            throw newPurchaseRejected(proof, consumed, "PURCHASE_SOURCE_OUTSIDE_WINDOW");
+        if (fence.recovered()) stage("INSTAGRAM_CHECKOUT_SUCCESSOR_RECOVERY", proof.conversation().getSellerId(),
+                proof.conversation().getId(), proof.requestId(), consumed.checkoutId(), "VERIFIED");
+        return new PurchaseWindow(evidence, sources.get(0).id(), fence.recovered());
+    }
+
+    private static boolean needsLegacyRecovery(Draft consumed) {
+        return approvedSources(consumed).isEmpty() || consumed.consumedAt() == null && consumed.approval() == null;
+    }
+
+    private PurchaseBoundary legacyPurchaseBoundary(Proof proof, Draft consumed) {
+        Order order = orders.findBySellerIdAndId(proof.conversation().getSellerId(), consumed.orderId())
+                .orElseThrow(() -> rejected("CHECKOUT_RECEIPT_INVALID"));
+        Instant now = Instant.now(clock);
+        if (!proof.conversation().getSellerId().equals(order.getSellerId())
+                || !proof.conversation().getId().equals(order.getConversationId())
+                || order.getStatus() != OrderStatus.CONFIRMED || consumed.checkoutId() == null || consumed.command() == null
+                || !("checkout:" + consumed.checkoutId()).equals(order.getIdempotencyKey())
+                || !order.getIdempotencyKey().equals(consumed.command().idempotencyKey())
+                || consumed.createdAt() == null || order.getCreatedAt() == null || consumed.createdAt().isAfter(order.getCreatedAt())
+                || order.getCreatedAt().isAfter(now) || consumed.intakeStart() < 1 || consumed.sourceCutoff() < consumed.intakeStart()
+                || consumed.consumedAt() != null && (consumed.consumedAt().isBefore(order.getCreatedAt()) || consumed.consumedAt().isAfter(now)))
+            throw newPurchaseRejected(proof, consumed, "LEGACY_ORDER_UNVERIFIABLE");
+        var orderCreated = java.sql.Timestamp.from(order.getCreatedAt());
+        List<PurchaseBoundary> markers = jdbc.query("""
+                SELECT reply.id,GREATEST(reply.created_at,reply.occurred_at,reply.ai_updated_at) AS boundary
+                FROM conversation_messages reply JOIN conversation_messages source
+                    ON source.seller_id=reply.seller_id AND source.conversation_id=reply.conversation_id
+                    AND source.integration_id=reply.integration_id AND source.provider_message_id=reply.source_message_id
+                    AND source.ai_request_id=reply.ai_request_id AND source.role='CUSTOMER'
+                WHERE reply.seller_id=? AND reply.conversation_id=? AND reply.integration_id=?
+                    AND reply.role='AI' AND reply.delivery_status='SENT'
+                    AND source.id>? AND source.id<reply.id
+                    AND (source.source_kind='SUPPORTED_TEXT' OR (source.source_kind IS NULL AND source.content<>?))
+                    AND source.created_at>=? AND source.created_at<=? AND source.occurred_at<=?
+                    AND reply.created_at>=? AND reply.occurred_at>=? AND reply.ai_updated_at>=?
+                    AND GREATEST(reply.created_at,reply.occurred_at,reply.ai_updated_at)<=?
+                ORDER BY boundary DESC,reply.id DESC LIMIT 1
+                """, (row, index) -> new PurchaseBoundary(row.getTimestamp("boundary").toInstant(), row.getLong("id"), true),
+                proof.conversation().getSellerId(), proof.conversation().getId(), proof.conversation().getIntegrationId(),
+                consumed.sourceCutoff(), InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER,
+                java.sql.Timestamp.from(consumed.createdAt()), orderCreated, orderCreated,
+                orderCreated, orderCreated, orderCreated, java.sql.Timestamp.from(now));
+        if (markers.isEmpty()) throw newPurchaseRejected(proof, consumed, "LEGACY_BOUNDARY_UNAVAILABLE");
+        PurchaseBoundary marker = markers.get(0);
+        Instant boundary = consumed.consumedAt() != null && consumed.consumedAt().isAfter(marker.instant())
+                ? consumed.consumedAt() : marker.instant();
+        return new PurchaseBoundary(boundary, marker.sourceCutoff(), true);
     }
 
     private Instant consumptionBoundary(Proof proof, Draft consumed) {
@@ -599,7 +724,7 @@ public class CheckoutContextService {
             // Legacy drafts have no consumption timestamp. Only the sent reply bound to
             // that consumed approval can establish a later boundary; quote time cannot.
             Approval approval = consumed.approval();
-            if (approval == null) throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+            if (approval == null) throw newPurchaseRejected(proof, consumed, "LEGACY_APPROVAL_UNAVAILABLE");
             java.sql.Timestamp sent = jdbc.queryForObject("""
                     SELECT MAX(ai_updated_at) FROM conversation_messages
                     WHERE seller_id=? AND conversation_id=? AND integration_id=? AND role='AI' AND delivery_status='SENT'
@@ -607,11 +732,11 @@ public class CheckoutContextService {
                     """, java.sql.Timestamp.class, proof.conversation().getSellerId(), proof.conversation().getId(),
                     proof.conversation().getIntegrationId(), approval.requestId(), approval.sourceMessageId(),
                     java.sql.Timestamp.from(order.getCreatedAt()), java.sql.Timestamp.from(order.getCreatedAt()));
-            if (sent == null) throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+            if (sent == null) throw newPurchaseRejected(proof, consumed, "LEGACY_RECEIPT_UNAVAILABLE");
             boundary = sent.toInstant();
         }
         if (boundary.isBefore(order.getCreatedAt()) || boundary.isAfter(Instant.now(clock).plusSeconds(5)))
-            throw rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+            throw newPurchaseRejected(proof, consumed, "INVALID_CONSUMPTION_BOUNDARY");
         return boundary;
     }
 
@@ -652,13 +777,16 @@ public class CheckoutContextService {
     }
 
     private long currentIntakeStart(Proof proof) {
-        return proof.sources().stream().filter(Source::semantic).filter(source ->
-                NEW_PURCHASE.matcher(normalizeConfirmation(source.text())).find()
-                        || PURCHASE_INTAKE.matcher(normalizeConfirmation(source.text())).find())
+        return proof.sources().stream().filter(Source::semantic).filter(source -> purchaseIntake(source.text()))
                 .mapToLong(Source::id).min().orElse(0);
     }
-    private boolean phoneProvidedByCustomer(UUID sellerId, UUID conversationId, Proof proof, long intakeStart, String phone) {
-        List<String> texts = jdbc.queryForList("""
+    private static boolean purchaseIntake(String text) {
+        String normalized = normalizeConfirmation(text);
+        return NEW_PURCHASE.matcher(normalized).find() || PURCHASE_INTAKE.matcher(normalized).find()
+                || DARIJA_DELIVERY_INTAKE.matcher(normalized).matches();
+    }
+    private List<String> currentPurchasePhoneTexts(UUID sellerId, UUID conversationId, Proof proof, long intakeStart) {
+        return jdbc.queryForList("""
                 SELECT content FROM conversation_messages WHERE seller_id=? AND conversation_id=? AND role='CUSTOMER'
                     AND integration_id=? AND id>=? AND id<=? AND occurred_at<=?
                     AND occurred_at>=(SELECT occurred_at FROM conversation_messages intake
@@ -666,11 +794,36 @@ public class CheckoutContextService {
                     AND (source_kind='SUPPORTED_TEXT' OR source_kind IS NULL) ORDER BY id DESC
                 """, String.class, sellerId, conversationId, proof.conversation().getIntegrationId(), intakeStart, proof.cutoff(),
                 java.sql.Timestamp.from(proof.occurredCutoff()), sellerId, conversationId, intakeStart);
+    }
+    private static boolean phoneProvidedByCustomer(List<String> texts, String phone) {
         for (String text : texts) {
             var candidate = PHONE_CANDIDATE.matcher(text);
             while (candidate.find()) if (phone.equals(PhoneNumberUtils.normalize(candidate.group()))) return true;
         }
         return false;
+    }
+
+    private boolean previouslyVerifiedInstagramDeliveryPhone(Proof proof, Draft prior, List<String> texts, String phone) {
+        if (!proof.conversation().isInstagram() || prior == null || prior.cancelledAt() != null
+                || !proof.conversation().getIntegrationId().equals(prior.integrationId()) || prior.generation() != proof.generation()
+                || prior.checkoutId() == null || prior.command() == null) return false;
+        for (String text : texts) {
+            if (PHONE_REUSE_INVALIDATION.matcher(normalizeConfirmation(text)).find()) return false;
+            var candidate = PHONE_CANDIDATE.matcher(text);
+            while (candidate.find()) {
+                String supplied = PhoneNumberUtils.normalize(candidate.group());
+                if (PhoneNumberUtils.isValid(supplied) && !phone.equals(supplied)) return false;
+            }
+        }
+        UUID previousCheckoutId = prior.orderId() != null ? prior.checkoutId()
+                : validPurchaseEvidence(prior.purchaseEvidence()) ? prior.purchaseEvidence().previousCheckoutId() : null;
+        if (previousCheckoutId == null) return false;
+        String key = "checkout:" + previousCheckoutId;
+        Order previous = orders.findBySellerIdAndIdempotencyKey(proof.conversation().getSellerId(), key).orElse(null);
+        return previous != null && proof.conversation().getSellerId().equals(previous.getSellerId())
+                && proof.conversation().getId().equals(previous.getConversationId()) && previous.getStatus() == OrderStatus.CONFIRMED
+                && key.equals(previous.getIdempotencyKey()) && (prior.orderId() == null || prior.orderId().equals(previous.getId()))
+                && phone.equals(PhoneNumberUtils.normalize(previous.getDeliveryPhone()));
     }
 
     private Draft draft(UUID sellerId, UUID conversationId) {
@@ -687,6 +840,13 @@ public class CheckoutContextService {
         } catch (JsonProcessingException ignored) { throw rejected("CHECKOUT_NOT_READY"); }
     }
     private static void requireField(String value, String reason) { if (!StringUtils.hasText(value)) throw rejected(reason); }
+    private ResponseStatusException newPurchaseRejected(Proof proof, Draft draft, String subreason) {
+        log.info("event=INSTAGRAM_NEW_PURCHASE_REJECTED seller_id={} conversation_id={} request_id={} checkout_id={} channel=INSTAGRAM result=BUSINESS_REJECTION reason=CHECKOUT_NEW_PURCHASE_REQUIRED subreason={} source_count={} semantic_text_count={}",
+                proof.conversation().getSellerId(), proof.conversation().getId(), proof.requestId(),
+                draft == null ? null : draft.checkoutId(), subreason, proof.sources().size(),
+                proof.sources().stream().filter(Source::semantic).count());
+        return rejected("CHECKOUT_NEW_PURCHASE_REQUIRED");
+    }
     private static ResponseStatusException rejected(String reason) { return new ResponseStatusException(HttpStatus.CONFLICT, reason); }
     static String normalizeConfirmation(String value) {
         return Normalizer.normalize(value == null ? "" : value, Normalizer.Form.NFKD).toLowerCase(java.util.Locale.ROOT)

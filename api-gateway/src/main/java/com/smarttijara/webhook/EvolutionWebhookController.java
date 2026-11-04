@@ -71,7 +71,8 @@ public class EvolutionWebhookController {
 
         // Pass the full raw webhook payload so downstream code can match each message by key.id.
         try {
-            messageProcessingService.processIncomingMessage(sellerId, payload, rawNode);
+            messageProcessingService.processIncomingMessage(sellerId, payload, rawNode,
+                    java.time.Instant.ofEpochMilli(receivedAt instanceof Long value ? value : System.currentTimeMillis()));
         } catch (TaskRejectedException rejected) {
             // Explicit overload response lets Evolution retry instead of forcing
             // the servlet thread to execute webhook work via CallerRunsPolicy.

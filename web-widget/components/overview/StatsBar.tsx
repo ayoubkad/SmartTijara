@@ -1,6 +1,8 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
+import { ArrowUpRight } from 'lucide-react';
 import { DashboardGlyph, type DashboardGlyphName } from '@/components/ui/dashboard-glyph';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { MetricSummary, DailyPoint } from '@/hooks/useDashboardOverview';
@@ -8,169 +10,87 @@ import type { MetricSummary, DailyPoint } from '@/hooks/useDashboardOverview';
 interface MetricCellProps {
   label: string;
   value: number | null | undefined;
-  format: (v: number) => string;
+  format: (value: number) => string;
   emptyLabel: string;
-  helper?: string;
-  tone?: 'success' | 'info' | 'communication' | 'warning' | 'danger';
+  helper: string;
   icon: DashboardGlyphName;
-  isDelta?: boolean;
   loading: boolean;
   testId: string;
 }
 
-/* ── Cellule honnête : le cœur de la confiance ─────────────────────
-   0        = donnée réelle (0 commande aujourd'hui) → on affiche 0
-   null     = non mesurable / pas encore de données → « — » + helper
-   loading  → skeleton, JAMAIS 0 (O3)                              */
-function MetricCell({
-  label,
-  value,
-  format,
-  emptyLabel,
-  helper,
-  tone,
-  icon,
-  isDelta = false,
-  loading,
-  testId,
-}: MetricCellProps) {
+function MetricCell({ label, value, format, emptyLabel, helper, icon, loading, testId }: MetricCellProps) {
   return (
-    <div className="commerce-metric flex min-w-0 flex-col gap-1 border-b border-r border-bordure px-5 py-4" data-tone={tone} data-testid={testId}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-muet">{label}</span>
-        <span className="commerce-metric__icon" aria-hidden="true"><DashboardGlyph name={icon} className="h-5 w-5" /></span>
+    <div className="commerce-metric" data-testid={testId}>
+      <div className="commerce-metric__heading">
+        <span>{label}</span>
+        <span className="commerce-metric__icon"><DashboardGlyph name={icon} className="h-4 w-4" /></span>
       </div>
-      {loading ? (
-        <Skeleton className="h-8 w-24 rounded-md" />
-      ) : value === null || value === undefined ? (
-        <>
-          <span className="text-2xl font-semibold text-muet" aria-label={emptyLabel}>—</span>
-          <span className="text-xs text-muet">{emptyLabel}</span>
-        </>
-      ) : (
-        <>
-          <span className={`text-2xl font-semibold tabular-nums break-words ${isDelta ? 'commerce-metric__delta' : 'text-encre'}`} data-value={value}>
-            {format(value)}
-          </span>
-          {helper && <span className="text-xs text-muet">{helper}</span>}
-        </>
+      {loading ? <Skeleton className="my-2 h-9 w-24 rounded-md" /> : (
+        <p className="commerce-metric__value" aria-label={value == null ? emptyLabel : undefined}>
+          {value == null ? '—' : format(value)}
+        </p>
       )}
+      <p className="commerce-metric__helper">{!loading && value == null ? emptyLabel : helper}</p>
     </div>
   );
 }
 
-const fmtMAD = (v: number) =>
-  `${v.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} MAD`;
-const fmtInt = (v: number) => v.toLocaleString('fr-FR');
+const fmtMAD = (value: number) => `${value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} MAD`;
+const fmtInt = (value: number) => value.toLocaleString('fr-FR');
 
 export function getWhatsAppConversionRate(metrics: MetricSummary): number | null {
   if (metrics.whatsapp_conversations_count <= 0) return null;
-
   const rate = (metrics.converted_customers_count / metrics.whatsapp_conversations_count) * 100;
   return Math.min(100, Math.max(0, rate));
 }
 
-export function StatsBar({
-  metrics,
-  customersCount,
-  ordersDaily,
-  loading,
-}: {
+export function StatsBar({ metrics, loading, unavailable = false }: {
   metrics: MetricSummary;
   customersCount: number;
   ordersDaily: DailyPoint[];
   loading: boolean;
+  unavailable?: boolean;
 }) {
-  // Un client ayant passé plusieurs commandes ne compte qu'une fois.
   const conversion = getWhatsAppConversionRate(metrics);
-
-  // Tendance 7 j : calculée sur deux périodes adjacentes strictes de 7 jours (168 h) côté serveur
-  const trend = metrics.trend_percentage ?? null;
+  const followUps = [
+    { label: 'Intervention requise', value: metrics.requires_attention_count, status: 'REQUIRES_ATTENTION', icon: 'alert' as const, tone: 'danger', helper: 'Clients à rappeler', testId: 'metric-intervention' },
+    { label: 'Leads chauds', value: metrics.hot_leads_count, status: 'HOT_LEAD', icon: 'lead' as const, tone: 'warning', helper: 'Intentions d’achat à suivre', testId: 'metric-leads' },
+  ];
 
   return (
-    <section
-      aria-label="Indicateurs commerciaux"
-      className="grid grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 items-stretch overflow-hidden rounded-xl border border-bordure bg-surface shadow-sm"
-    >
-      <MetricCell
-        loading={loading}
-        testId="metric-intervention"
-        icon="alert"
-        label="Intervention requise"
-        value={metrics.requires_attention_count}
-        format={fmtInt}
-        emptyLabel="Aucun client en attente"
-        tone={metrics.requires_attention_count > 0 ? 'danger' : undefined}
-        helper={metrics.requires_attention_count > 0 ? 'Client(s) à rappeler' : undefined}
-      />
-      <MetricCell
-        loading={loading}
-        testId="metric-leads"
-        icon="lead"
-        label="Leads chauds"
-        value={metrics.hot_leads_count}
-        format={fmtInt}
-        emptyLabel="Aucune opportunité active"
-        tone="warning"
-        helper="Intention d'achat élevée"
-      />
-      <MetricCell
-        loading={loading}
-        testId="metric-orders"
-        icon="orders"
-        label="Commandes confirmées"
-        value={metrics.confirmed_orders_count}
-        format={fmtInt}
-        emptyLabel="Aucune commande pour l'instant"
-        tone="info"
-        helper={metrics.orders_today_count > 0 ? `+${metrics.orders_today_count} aujourd'hui` : undefined}
-      />
-      <MetricCell
-        loading={loading}
-        testId="metric-revenue"
-        icon="revenue"
-        label="Chiffre d'affaires"
-        value={metrics.confirmed_revenue}
-        format={fmtMAD}
-        emptyLabel="Aucune vente enregistrée"
-        tone="success"
-        helper="Somme réelle des commandes confirmées"
-      />
-      <MetricCell
-        loading={loading}
-        testId="metric-basket"
-        icon="basket"
-        label="Panier moyen"
-        value={metrics.average_order_value}
-        format={fmtMAD}
-        emptyLabel="Disponible à la première commande"
-        tone="success"
-      />
-      <MetricCell
-        loading={loading}
-        testId="metric-conversion"
-        icon="conversation"
-        label="Taux de conversion"
-        value={conversion}
-        format={(v) => `${v.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`}
-        emptyLabel="Aucune conversation WhatsApp"
-        tone="communication"
-        helper="Clients acheteurs / conversations WhatsApp"
-      />
-      {trend !== null && (
-        <MetricCell
-          loading={loading}
-          testId="metric-trend"
-          icon={trend >= 0 ? 'trend-up' : 'trend-down'}
-          isDelta
-          label="Tendance 7 j"
-          value={trend}
-          format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} %`}
-          emptyLabel=""
-          tone={trend >= 0 ? 'success' : 'danger'}
-          helper="vs 7 j précédents"
-        />
-      )}
-    </section>
+    <>
+      <section aria-label="Clients à suivre" className="commerce-followups">
+        <div className="commerce-followups__intro">
+          <h2>À suivre</h2>
+          <p>WhatsApp et Instagram</p>
+        </div>
+        {followUps.map((item) => (
+          <div className="commerce-followup" data-tone={item.value > 0 ? item.tone : 'neutral'} data-testid={item.testId} key={item.status}>
+            <span className="commerce-followup__icon"><DashboardGlyph name={item.icon} className="h-5 w-5" /></span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                {loading ? <Skeleton className="h-6 w-8" /> : <strong className="text-xl tabular-nums">{unavailable ? '—' : fmtInt(item.value)}</strong>}
+                <h3 className="text-sm font-semibold">{item.label}</h3>
+              </div>
+              <p className="text-xs text-muted-foreground">{unavailable ? 'Données indisponibles' : item.helper}</p>
+              <div className="commerce-followup__links" aria-label={`${item.label} par canal`}>
+                {['WHATSAPP', 'INSTAGRAM'].map((channel) => (
+                  <Link key={channel} href={`/dashboard/customers?channel=${channel}&status=${item.status}`} aria-label={`${item.label} sur ${channel === 'WHATSAPP' ? 'WhatsApp' : 'Instagram'}`}>
+                    {channel === 'WHATSAPP' ? 'WhatsApp' : 'Instagram'}<ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <section aria-label="Indicateurs commerciaux" className="commerce-kpis">
+        <MetricCell loading={loading} testId="metric-revenue" icon="revenue" label="Chiffre d’affaires" value={unavailable ? null : metrics.confirmed_revenue} format={fmtMAD} emptyLabel="Chiffre d’affaires indisponible" helper="Commandes confirmées · total" />
+        <MetricCell loading={loading} testId="metric-orders" icon="orders" label="Commandes confirmées" value={unavailable ? null : metrics.confirmed_orders_count} format={fmtInt} emptyLabel="Commandes indisponibles" helper={metrics.orders_today_count > 0 ? `${metrics.orders_today_count} aujourd’hui · total cumulé` : 'Depuis le début'} />
+        <MetricCell loading={loading} testId="metric-basket" icon="basket" label="Panier moyen" value={unavailable ? null : metrics.average_order_value} format={fmtMAD} emptyLabel={unavailable ? 'Panier moyen indisponible' : 'Disponible à la première commande'} helper="Par commande confirmée · total" />
+        <MetricCell loading={loading} testId="metric-conversion" icon="conversation" label="Conversion WhatsApp" value={unavailable ? null : conversion} format={(value) => `${value.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`} emptyLabel={unavailable ? 'Conversion indisponible' : 'Aucune conversation WhatsApp'} helper="Clients acheteurs / conversations" />
+      </section>
+    </>
   );
 }

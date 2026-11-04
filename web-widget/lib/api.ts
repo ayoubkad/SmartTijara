@@ -312,6 +312,26 @@ export interface ChatMessage {
   createdAt: string | null;
   clientSideCorrelationId?: string;
   deliveryStatus?: 'SENDING' | 'SENT' | 'FAILED' | null;
+  attachments?: MessageAttachmentDTO[];
+  mediaRevision?: number;
+}
+
+export interface MessageAttachmentDTO {
+  id: string;
+  position: number;
+  providerType: string;
+  mediaType: string | null;
+  status: 'PENDING' | 'PROCESSING' | 'READY' | 'UNSUPPORTED' | 'FAILED' | 'EXPIRED';
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  failureReason?: string | null;
+  revision: number;
+  productId?: string | null;
+}
+
+export interface MessageAttachmentAccess {
+  url: string;
+  expiresAt: string;
 }
 
 export interface ConversationDetail {
@@ -520,6 +540,18 @@ export async function getConversationDetail(
   if (cacheBuster) url.searchParams.set('_t', cacheBuster.toString());
 
   const response = await api.get<ConversationDetail>(url.toString(), { signal });
+  return response.data;
+}
+
+export async function getConversationAttachmentAccess(
+    conversationId: string,
+    attachmentId: string,
+    signal?: AbortSignal
+): Promise<MessageAttachmentAccess> {
+  const response = await api.get<MessageAttachmentAccess>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}/access`,
+      { signal }
+  );
   return response.data;
 }
 

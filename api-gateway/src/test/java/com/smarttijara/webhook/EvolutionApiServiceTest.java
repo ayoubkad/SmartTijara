@@ -100,7 +100,7 @@ class EvolutionApiServiceTest {
     }
 
     @Test
-    void sendTextMessageRetriesAndRecoversOnResourceAccessException() {
+    void normalTextNeverRetriesAnAmbiguousTimeout() {
         mockRestClientFailure(new ResourceAccessException("Connection timed out"));
 
         UUID sellerId = UUID.randomUUID();
@@ -108,13 +108,8 @@ class EvolutionApiServiceTest {
         String text = "Test message";
 
         assertThatThrownBy(() -> evolutionApiService.sendTextMessage(sellerId, phone, text))
-                .isInstanceOf(EvolutionApiException.class)
-                .hasMessage("Le service WhatsApp est temporairement indisponible. Veuillez réessayer plus tard.");
-
-        // verify post was called twice due to maxAttempts = 2
-        verify(restClient, times(2)).post();
-        // verify failure counter was incremented in @Recover
-        verify(failureCounter, times(1)).increment();
+                .isInstanceOf(ResourceAccessException.class);
+        verify(restClient, times(1)).post();
     }
 
     @Test void degradedSingleAttemptTextDoesNotRunSpringRetryAfterAmbiguousTimeout() {
@@ -133,9 +128,10 @@ class EvolutionApiServiceTest {
         verify(failureCounter, never()).increment();
     }
 
-    @Test
-    void sendTextMessageRetriesAndRecoversOnEvolutionApiException() {
-        mockRestClientFailure(new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, "External server error"));
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {400, 429, 500})
+    void normalTextNeverRetriesAProviderError(int status) {
+        mockRestClientFailure(new EvolutionApiException(HttpStatus.valueOf(status), "Synthetic provider error"));
 
         UUID sellerId = UUID.randomUUID();
         String phone = "212600000000";
@@ -143,18 +139,13 @@ class EvolutionApiServiceTest {
 
         assertThatThrownBy(() -> evolutionApiService.sendTextMessage(sellerId, phone, text))
                 .isInstanceOf(EvolutionApiException.class)
-                .hasMessage("Le service WhatsApp est temporairement indisponible. Veuillez réessayer plus tard.");
-
-        // verify post was called twice due to maxAttempts = 2
-        verify(restClient, times(2)).post();
-        // verify failure counter was incremented in @Recover
-        verify(failureCounter, times(1)).increment();
+                .hasMessage("Synthetic provider error");
+        verify(restClient, times(1)).post();
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void sendTextMessageSucceedsOnSecondAttempt() {
-        // First call fails, second succeeds
+    void acceptedButLostAcknowledgmentDoesNotReachASecondSuccessfulAttempt() {
         RestClient.RequestBodyUriSpec postSpec = mock(RestClient.RequestBodyUriSpec.class);
         RestClient.RequestBodySpec bodySpec = mock(RestClient.RequestBodySpec.class);
         RestClient.ResponseSpec responseSpec = mock(RestClient.ResponseSpec.class);
@@ -179,9 +170,9 @@ class EvolutionApiServiceTest {
         String phone = "212600000000";
         String text = "Test message";
 
-        evolutionApiService.sendTextMessage(sellerId, phone, text);
-
-        verify(restClient, times(2)).post();
+        assertThatThrownBy(() -> evolutionApiService.sendTextMessage(sellerId, phone, text))
+                .isInstanceOf(ResourceAccessException.class);
+        verify(restClient, times(1)).post();
         verify(failureCounter, never()).increment();
     }
 
@@ -238,9 +229,10 @@ class EvolutionApiServiceTest {
         verify(postSpec).uri("/message/sendText/{instanceName}", "test-instance");
     }
 
-    @Test
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {0, 400, 429, 500})
     @SuppressWarnings("unchecked")
-    void sendMediaMessageWhenMediaFailsFallsBackToTextMessage() {
+    void attemptedMediaNeverSendsASecondFallbackText(int status) {
         RestClient.RequestBodyUriSpec postSpecMedia = mock(RestClient.RequestBodyUriSpec.class);
         RestClient.RequestBodySpec bodySpecMedia = mock(RestClient.RequestBodySpec.class);
         RestClient.ResponseSpec responseSpecMedia = mock(RestClient.ResponseSpec.class);
@@ -255,7 +247,9 @@ class EvolutionApiServiceTest {
         when(bodySpecMedia.body(any(Object.class))).thenReturn(bodySpecMedia);
         when(bodySpecMedia.retrieve()).thenReturn(responseSpecMedia);
         when(responseSpecMedia.onStatus(any(), any())).thenReturn(responseSpecMedia);
-        when(responseSpecMedia.body(JsonNode.class)).thenThrow(new EvolutionApiException(HttpStatus.BAD_REQUEST, "Media download error"));
+        RuntimeException failure = status == 0 ? new ResourceAccessException("Synthetic lost acknowledgment")
+                : new EvolutionApiException(HttpStatus.valueOf(status), "Synthetic media failure");
+        when(responseSpecMedia.body(JsonNode.class)).thenThrow(failure);
 
         when(postSpecText.uri(eq("/message/sendText/{instanceName}"), anyString())).thenReturn(bodySpecText);
         when(bodySpecText.contentType(any(MediaType.class))).thenReturn(bodySpecText);
@@ -269,10 +263,12 @@ class EvolutionApiServiceTest {
         String mediaUrl = "https://8.8.8.8/photo-broken.jpg";
         String caption = "Fallback caption";
 
-        evolutionApiService.sendMediaMessage(sellerId, phone, mediaUrl, "image", caption);
+        assertThatThrownBy(() -> evolutionApiService.sendMediaMessage(sellerId, phone, mediaUrl, "image", caption))
+                .isSameAs(failure);
 
+        verify(restClient, times(1)).post();
         verify(postSpecMedia).uri("/message/sendMedia/{instanceName}", "test-instance");
-        verify(postSpecText).uri("/message/sendText/{instanceName}", "test-instance");
+        verifyNoInteractions(postSpecText);
     }
 
     @Test

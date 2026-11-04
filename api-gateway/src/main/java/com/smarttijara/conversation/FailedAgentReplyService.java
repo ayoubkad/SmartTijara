@@ -1,7 +1,6 @@
 package com.smarttijara.conversation;
 
 import com.smarttijara.webhook.EvolutionApiService;
-import com.smarttijara.common.CustomerMessageSanitizer;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -14,10 +13,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Retryable;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
 @Service
@@ -66,22 +61,22 @@ public class FailedAgentReplyService {
             failedReply.setAgentReply(agentReply);
             failedReply.setErrorReason(errorReason);
             // Evolution failures do not reliably distinguish refusal from an accepted request whose acknowledgment was lost.
-            // A degraded reply gets one transport attempt; its failed record must never become an automatic resend.
-            failedReply.setResolved(metadata.degraded());
+            // This record has no durable source identity and must never become an automatic resend.
+            failedReply.setResolved(true);
             failedReply.setEscalationNotice(escalationNotice);
             failedReply.setAiConversationId(aiConversationId);
             failedReply.setAiEpoch(aiEpoch);
             failedReply.setGenerationOutcome(metadata.generationOutcome());
             failedReply.setFailureCategory(metadata.failureCategory());
             failedAgentReplyRepository.save(failedReply);
-            log.info("WHATSAPP_AI_REPLY_{} sellerId={} reason=DELIVERY_FAILED", metadata.degraded() ? "TERMINAL" : "QUEUED", sellerId);
+            log.info("WHATSAPP_AI_REPLY_TERMINAL sellerId={} reason=DELIVERY_FAILED", sellerId);
         } catch (Exception e) {
             log.error("WHATSAPP_AI_REPLY_DLQ_FAILED sellerId={} reason={}", sellerId, e.getClass().getSimpleName());
         }
     }
 
     /**
-     * Housekeeping task to retry sending failed AI replies.
+     * Housekeeping retires historical source-less failures while preserving their evidence.
      * Uses a distributed lock to prevent multi-instance collisions.
      */
     @Scheduled(fixedDelay = 60000, initialDelay = 60000)
@@ -112,51 +107,15 @@ public class FailedAgentReplyService {
         try {
             selfProvider.getObject().tryDeliverReply(reply);
         } catch (Exception e) {
-            log.warn("WHATSAPP_AI_REPLY_RETRY_FAILED replyId={} reason={}", reply.getId(), e.getClass().getSimpleName());
+            log.warn("WHATSAPP_AI_REPLY_RETIREMENT_FAILED replyId={} reason={}", reply.getId(), e.getClass().getSimpleName());
         }
     }
 
-    @Retryable(
-            value = {Exception.class},
-            backoff = @Backoff(delay = 5000, maxDelay = 300000, multiplier = 3.0)
-    )
-    public void tryDeliverReply(FailedAgentReply reply) {
-        boolean accepted;
-        AiReplyMetadata metadata = AiReplyMetadata.from(reply.getGenerationOutcome(), reply.getFailureCategory());
-        if (metadata.degraded()) {
-            selfProvider.getObject().deleteReplyAtomically(reply.getId());
-            log.info("WHATSAPP_AI_REPLY_RETRY_SKIPPED replyId={} reason=DEGRADED_DELIVERY_NOT_REPLAYABLE", reply.getId());
-            return;
-        }
-        try {
-            accepted = !metadata.legacy()
-                    ? conversationService.dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
-                            CustomerMessageSanitizer.forCustomer(reply.getAgentReply()), null, null, reply.isEscalationNotice(),
-                            reply.getAiConversationId(), reply.getAiEpoch(), metadata)
-                    : reply.getAiEpoch() == null
-                    ? conversationService.dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
-                            CustomerMessageSanitizer.forCustomer(reply.getAgentReply()), null, null, reply.isEscalationNotice())
-                    : conversationService.dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
-                            CustomerMessageSanitizer.forCustomer(reply.getAgentReply()), null, null, reply.isEscalationNotice(),
-                            reply.getAiConversationId(), reply.getAiEpoch());
-        } catch (ResponseStatusException exception) {
-            if (exception.getStatusCode() == HttpStatus.CONFLICT
-                    && "WHATSAPP_UNAVAILABLE".equals(exception.getReason())) {
-                log.debug("DLQ retry paused while WhatsApp is unavailable for reply id={}", reply.getId());
-                return;
-            }
-            if (!"WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED".equals(exception.getReason())) throw exception;
-            // The provider already accepted: retrying would risk a duplicate.
-            accepted = true;
-            log.error("WHATSAPP_AI_REPLY_HISTORY_FAILED replyId={} reason=PROVIDER_ALREADY_ACCEPTED", reply.getId());
-        }
-        // Using the proxy reference to ensure the @Transactional advice is applied
-        selfProvider.getObject().deleteReplyAtomically(reply.getId());
-        log.info("WHATSAPP_AI_REPLY_RETRY_COMPLETED replyId={} result={}", reply.getId(), accepted ? "ACCEPTED" : "INELIGIBLE_OR_MOCK");
-    }
-
+    /** Legacy method name retained for callers; an ambiguous reply is never replayed. */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void deleteReplyAtomically(Long id) {
-        failedAgentReplyRepository.deleteById(id);
+    public void tryDeliverReply(FailedAgentReply reply) {
+        reply.setResolved(true);
+        failedAgentReplyRepository.save(reply);
+        log.info("WHATSAPP_AI_REPLY_RETRY_SKIPPED replyId={} reason=DELIVERY_NOT_REPLAYABLE", reply.getId());
     }
 }

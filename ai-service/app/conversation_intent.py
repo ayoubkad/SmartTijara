@@ -11,8 +11,48 @@ def normalize(text):
 
 NEW_ORDER = re.compile(r"\b(?:new\s+order|(?:commande|comande|command|talab)\s+(?:jdida|jdid|bo[uh]do)|(?:independent|separate)\s+order)\b|talab\s+بوحدو|طلب\s+(?:آخر\s+)?مستقل|طلب\s+جديد")
 EXPLANATION = re.compile(r"شرح|توضيح|معلومات|\b(?:explain|explanation|details|expliqu\w*|chre7|chra7)\b")
-CHANGE = re.compile(r"\b(?:zid|7yed|7iyed|7ayd|hiyed|khli\s+ghir|bdel|bedel|change|remove|add)\b|زيد|حيد|خلي\s+غير|بدل|غيّر")
+CHANGE = re.compile(
+    r"(?<!\w)(?:zid|7yed|7iyed|7ayd|hiyed|khli\s+ghir|(?:ma)?[nt]?(?:bdel|bedel|beddel)(?:ch|sh)?"
+    r"|chang(?:e[rs]?|ed|ing)|remov(?:e[sd]?|ing)|add(?:s|ed|ing)?|reduc(?:e[sd]?|ing)"
+    r"|decreas(?:e[sd]?|ing)|increas(?:e[sd]?|ing)|modifi(?:er|e[rz]?|es|cation)"
+    r"|ajout(?:er|e[rz]?|es)|retir(?:er|e[rz]?|es)|enlev(?:er|e[rz]?|es)"
+    r"|supprim(?:er|e[rz]?|es)|r[ée]dui(?:re|s|sez)|diminu(?:er|e[rz]?|es)"
+    r"|(?:ما)?[ونتي]?(?:بدل|زيد|حيد|نقص)(?:ش)?|(?:ما)?[نتي]غير(?:ش)?|خلي\s+غير|تغيير)(?!\w)"
+)
+_CLAUSE_BOUNDARY = re.compile(r"[,.!?;:،؛؟\n]+|\b(?:but|mais|however|walakin|lakin)\b|ولكن|لكن")
+_WORDS = re.compile(r"[\w']+", re.UNICODE)
+_NEGATION = re.compile(
+    r"^(?:no|not|never|don't|dont|cannot|can't|without|nothing|ne|n'|pas|rien|sans|aucune?"
+    r"|la|ma|machi|bla|walo|و?(?:ما|لا|لم|لن|مش|بلا|دون)|والو)$"
+)
+_SAME = re.compile(r"\b(?:unchanged|same|identique|pareil|même|meme)\b|نفس|كيف\s+ما\s+هي")
+_KEEP = re.compile(r"\b(?:keep|leave|garde[rz]?|laiss(?:e[rz]?|er)|khli)\b|خلي")
+_CURRENT_CONTEXT = re.compile(
+    r"\b(?:summary|basket|cart|products?|quantit\w*|commande|panier|produits?|r[ée]cap\w*)\b"
+    r"|الملخص|الطلبية|طلبية|المنتجات|الكميات|السلة"
+)
+_CURRENT = re.compile(r"\b(?:current|active|latest|last|actuel\w*|dernier\w*)\b|الحالي|الأخير|الاخير|آخر")
+_HISTORICAL = re.compile(r"\b(?:old|previous|past|ancien\w*|pr[ée]c[ée]dent\w*)\b|القديمة|السابقة|قديم|سابق")
 ORDER_REF = re.compile(r"\bCMD-\d+\b", re.I)
+
+
+def _change_polarities(text):
+    for clause in _CLAUSE_BOUNDARY.split(text):
+        changes = list(CHANGE.finditer(clause))
+        negated_scope = False
+        for index, change in enumerate(changes):
+            previous_end = changes[index - 1].end() if index else 0
+            next_start = changes[index + 1].start() if index + 1 < len(changes) else len(clause)
+            before = _WORDS.findall(clause[previous_end:change.start()])[-6:]
+            after = _WORDS.findall(clause[change.end():next_start])[:3]
+            predicate = change.group()
+            attached_negation = predicate.startswith(("ma", "ما")) or predicate.endswith(("ش", "ch", "sh"))
+            local_negation = attached_negation or any(_NEGATION.fullmatch(word) for word in before)
+            suffix_negation = any(word in {"pas", "rien", "nothing", "والو", "walo"} for word in after)
+            if index and negated_scope and not local_negation:
+                local_negation = any(word in {"and", "or", "et", "ou", "و", "ولا"} for word in before)
+            negated_scope = local_negation or suffix_negation
+            yield negated_scope
 
 
 def intent(text):
@@ -24,8 +64,18 @@ def intent(text):
         return "discussion"
     if text.strip() in {"zid", "زيد", "add"}:
         return "unspecified"
-    if CHANGE.search(text):
+    decision_text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
+    polarities = list(_change_polarities(decision_text))
+    if any(not negated for negated in polarities):
         return "amendment"
+    if polarities:
+        return "unchanged"
+    if _SAME.search(decision_text) and _KEEP.search(decision_text):
+        return "unchanged"
+    if (not ORDER_REF.search(text) and not _HISTORICAL.search(decision_text)
+            and _CURRENT_CONTEXT.search(decision_text)
+            and (_SAME.search(decision_text) or _CURRENT.search(decision_text))):
+        return "current_basket"
     return "unspecified"
 
 
@@ -85,7 +135,7 @@ def clarification(context):
     return message
 
 
-def guard_tool(name, args, text, context):
+def guard_tool(name, args, text, context, *, pending_basket=False):
     """Return a direct clarification to block mutation, or None to permit dispatch.
 
     Explicit customer order numbers and uniquely selected full product names
@@ -101,9 +151,11 @@ def guard_tool(name, args, text, context):
     candidates = order_numbers(context)
     if state == "discussion":
         return "شنو هي التفاصيل اللي بغيتي نشرح ليك على المنتج؟"
-    if state == "amendment" and name != "amend_order":
+    if state == "amendment" and name != "amend_order" and not (pending_basket and not ORDER_REF.search(text or "")):
         return clarification(context)
     if name == "amend_order":
+        if state in {"unchanged", "current_basket"}:
+            return "الطلبية الحالية كتبقى بلا تغيير. واش بغيتي نعرض ليك الملخص ديالها؟"
         if args is None:
             return clarification(context)
         if state == "new":

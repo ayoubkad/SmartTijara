@@ -18,6 +18,7 @@ import pytest
 from app import main
 from app.channel_capabilities import OrderToolOutcome
 from app.checkout_context import order_outcome
+from whatsapp_test_support import approved_purchase_transport
 
 
 SELLER = "c4865f58-17cb-4fb8-a236-8eee3374adef"
@@ -41,13 +42,22 @@ async def seed_database():
     yield
 
 
+@pytest.fixture(autouse=True)
+def isolated_semantic_veto():
+    """Keep transport/idempotency characterizations isolated from semantic veto policy."""
+    with patch.object(main, "review_cart_completeness", AsyncMock(return_value=True)), \
+         patch.object(main, "review_informational_reply", AsyncMock(return_value=True)):
+        yield
+
+
 def wire_response(status, body):
-    return NS(status_code=status, json=lambda: body)
+    return NS(status_code=status, json=lambda **kwargs: body)
 
 
 def receipt(seller=SELLER, conversation=CONVERSATION, duplicate=False):
     return dict(id="d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10", orderNumber="CMD-000042",
-                status="CONFIRMED", sellerId=seller, conversationId=conversation, duplicate=duplicate)
+                status="CONFIRMED", sellerId=seller, conversationId=conversation, duplicate=duplicate,
+                currency="MAD", totalAmount="1350.00")
 
 
 def order_args(items=None, decision=None):
@@ -128,7 +138,7 @@ def test_submit_order_facade_keeps_existing_signature():
     expected = ["seller_id", "conversation_id", "user_id", "message_id", "delivery_name", "delivery_phone",
         "city", "address", "product_name", "target_product_id", "quantity", "agreed_unit_price", "items",
         "channel", "checkout_id", "request_id", "checkout_command", "current_text", "history", "custom_prompt",
-        "reply_language", "ai_epoch"]
+        "reply_language", "ai_epoch", "purchase_context"]
     assert list(signature.parameters) == expected
     assert all(signature.parameters[name].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD for name in expected[:13])
     assert all(signature.parameters[name].kind == inspect.Parameter.KEYWORD_ONLY for name in expected[13:])
@@ -136,7 +146,7 @@ def test_submit_order_facade_keeps_existing_signature():
     assert {name: signature.parameters[name].default for name in expected[8:]} == dict(
         product_name=None, target_product_id=None, quantity=1, agreed_unit_price=None, items=None,
         channel="WHATSAPP", checkout_id=None, request_id=None, checkout_command=None, current_text="",
-        history=None, custom_prompt="", reply_language=None, ai_epoch=None)
+        history=None, custom_prompt="", reply_language=None, ai_epoch=None, purchase_context=None)
     assert signature.return_annotation == str
 
 
@@ -154,8 +164,8 @@ async def test_whatsapp_key_uses_real_payload_and_preserves_reordered_split_and_
     assert payloads[0] == dict(sellerId=SELLER, conversationId=CONVERSATION, deliveryName="Synthetic recipient",
         deliveryPhone=PHONE, shippingCity="Synthetic city", shippingAddress="Synthetic address",
         city="Synthetic city", address="Synthetic address", idempotencyKey=LEGACY_CART_KEY, source="AI",
-        items=[dict(productId=PRODUCT, productName="Synthetic item A", quantity=3, agreedUnitPrice=12.5),
-               dict(productId=OTHER_PRODUCT, productName="Synthetic item B", quantity=2, agreedUnitPrice=0)])
+        items=[dict(productId=PRODUCT, productName="Synthetic item A", quantity=3, agreedUnitPrice="12.50"),
+               dict(productId=OTHER_PRODUCT, productName="Synthetic item B", quantity=2, agreedUnitPrice="0.00")])
     assert all(call.kwargs["timeout"] == 10.0 for call in dependencies.post.await_args_list)
 
 
@@ -205,7 +215,7 @@ async def test_instagram_command_and_duplicate_receipt_are_authoritative(depende
 async def test_item_alias_precedence_and_single_item_legacy_fields_reach_http_exactly(item, dependencies):
     await submit_cart([item])
     payload = dependencies.post.call_args.kwargs["json"]
-    expected_item = dict(productId=PRODUCT, productName="Aliased item", quantity=2, agreedUnitPrice=0)
+    expected_item = dict(productId=PRODUCT, productName="Aliased item", quantity=2, agreedUnitPrice="0.00")
     assert payload["items"] == [expected_item]
     assert {key: payload[key] for key in expected_item} == expected_item
     assert "sourceMessageId" not in payload and "aiEpoch" not in payload
@@ -218,7 +228,7 @@ async def test_scalar_order_candidate_keeps_legacy_fields_without_catalog_io(dep
         "Synthetic recipient", PHONE, "Synthetic city", "Synthetic address",
         product_name="Scalar item", target_product_id=PRODUCT, quantity=4, agreed_unit_price=15.75)
     payload = dependencies.post.call_args.kwargs["json"]
-    expected_item = dict(productId=PRODUCT, productName="Scalar item", quantity=4, agreedUnitPrice=15.75)
+    expected_item = dict(productId=PRODUCT, productName="Scalar item", quantity=4, agreedUnitPrice="15.75")
     assert payload["items"] == [expected_item]
     assert {key: payload[key] for key in expected_item} == expected_item
     dependencies.lookup.assert_not_awaited()
@@ -282,8 +292,7 @@ async def test_conflicting_model_order_decisions_fail_before_lookup_or_post(batc
     calls = [("submit_order", order_args()), ("submit_order_items", order_args(decision=decision))]
     dependencies.model.return_value = model_answer(list(reversed(calls)) if conflict_first else calls)
     result = await chat_entry(batch, texts=["Bonjour, oui confirmez cette commande."])
-    expected = order_outcome("BUSINESS_REJECTION", "CHECKOUT_CONFIRMATION_REQUIRED", current_text="Bonjour")
-    assert result["agent_reply"] == str(expected)
+    assert result["agent_reply"] == main._wa_safe_summary()
     assert result["generation_outcome"] == "SUCCESS"
     dependencies.model.assert_awaited_once()
     dependencies.lookup.assert_not_awaited()
@@ -319,16 +328,20 @@ async def test_both_chat_entries_preserve_real_409_outcome_without_model_rewrite
         captured.append(value)
         return value
 
-    with patch.object(main, "submit_order_to_gateway", AsyncMock(side_effect=observed_submit)):
+    with patch.object(main, "submit_order_to_gateway", AsyncMock(side_effect=observed_submit)), \
+         approved_purchase_transport(order_args()["items"], PRODUCTS, order_args()):
         result = await chat_entry(batch)
     assert len(captured) == 1 and isinstance(captured[0], OrderToolOutcome)
     assert captured[0].outcome == outcome and captured[0].rejection_code == reason
     assert result["agent_reply"] == str(captured[0])
     assert result["generation_outcome"] == "SUCCESS"
     assert result["media_url"] is None and result["media_type"] is None
-    dependencies.model.assert_awaited_once()
+    dependencies.model.assert_not_awaited()
     dependencies.post.assert_awaited_once()
-    dependencies.lookup.assert_awaited_once_with([PRODUCT], SELLER, strict=True)
+    expected_lookups = []
+    if reason in {"OUT_OF_STOCK", "INSUFFICIENT_STOCK"}:
+        expected_lookups.append((([PRODUCT], SELLER), {"strict": True}))
+    assert [(call.args, call.kwargs) for call in dependencies.lookup.await_args_list] == expected_lookups
     dependencies.append.assert_not_awaited()
 
 
@@ -355,19 +368,20 @@ async def test_in_flight_order_cancellation_propagates_and_restores_generation_c
             restored.append([var.get() for var in context_vars] == before)
 
     dependencies.post.side_effect = hanging_post
-    task = asyncio.create_task(turn())
-    try:
-        await asyncio.wait_for(post_started.wait(), timeout=2)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    finally:
-        if not task.done():
+    with approved_purchase_transport(order_args()["items"], PRODUCTS, order_args()):
+        task = asyncio.create_task(turn())
+        try:
+            await asyncio.wait_for(post_started.wait(), timeout=2)
             task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert restored == [True]
     dependencies.post.assert_awaited_once()
-    dependencies.model.assert_awaited_once()
+    dependencies.model.assert_not_awaited()
     dependencies.append.assert_not_awaited()
 
 
@@ -434,9 +448,11 @@ async def test_concurrent_single_and_batch_order_turns_keep_owned_context_and_pa
         return model_answer([("submit_order", order_args())])
 
     dependencies.model.side_effect = concurrent_model
-    first, second = await asyncio.wait_for(asyncio.gather(
-        chat_entry(False, seller=SELLER, conversation=CONVERSATION, source="source-single"),
-        chat_entry(True, seller=OTHER_SELLER, conversation=OTHER_CONVERSATION, source="source-batch")), timeout=3)
+    with approved_purchase_transport(order_args()["items"], PRODUCTS, order_args(), initial_delivery={}), \
+         patch.object(main, "review_mutation", AsyncMock(return_value=True)):
+        first, second = await asyncio.wait_for(asyncio.gather(
+            chat_entry(False, seller=SELLER, conversation=CONVERSATION, source="source-single"),
+            chat_entry(True, seller=OTHER_SELLER, conversation=OTHER_CONVERSATION, source="source-batch")), timeout=3)
     assert [first["generation_outcome"], second["generation_outcome"]] == ["SUCCESS", "SUCCESS"]
     payloads = {call.kwargs["json"]["sellerId"]: call.kwargs["json"] for call in dependencies.post.await_args_list}
     assert payloads[SELLER]["conversationId"] == CONVERSATION

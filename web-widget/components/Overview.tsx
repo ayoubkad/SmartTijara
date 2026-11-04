@@ -7,17 +7,19 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   Info,
-  Flame,
   Plus,
   ChevronRight,
   Loader2,
   ShoppingBag,
   MessageSquare,
   ArrowUpRight,
+  Bot,
+  CheckCircle2,
+  Users,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useDashboardOverview } from '@/hooks/useDashboardOverview';
-import { getWhatsAppConversionRate, StatsBar } from '@/components/overview/StatsBar';
+import { StatsBar } from '@/components/overview/StatsBar';
 import { OrdersChart } from '@/components/overview/OrdersChart';
 import api, { listConversations, type ConversationSummary, type PageResponse } from '@/lib/api';
 import { maskPhone } from '@/lib/phone';
@@ -69,6 +71,8 @@ export default function Overview() {
   const {
     data: recentConversationsData,
     isLoading: isConversationsLoading,
+    isError: isConversationsError,
+    refetch: refetchConversations,
   } = useQuery<PageResponse<ConversationSummary>>({
     queryKey: ['conversations', 'recent-overview', sellerId, generation],
     queryFn: () => listConversations('ALL', 0, 5),
@@ -80,6 +84,8 @@ export default function Overview() {
   const {
     data: productsData,
     isLoading: isProductsLoading,
+    isError: isProductsError,
+    refetch: refetchProducts,
   } = useQuery<PageResponse<Product>>({
     queryKey: ['products', 'top-overview', sellerId, generation],
     queryFn: async ({ signal }) => {
@@ -103,19 +109,8 @@ export default function Overview() {
   const customersCount = dashboardOverview?.customers_count ?? 0;
   const ordersDaily = dashboardOverview?.orders_daily ?? [];
 
-  // Conversion WhatsApp : clients acheteurs uniques / conversations reçues.
-  const conversionRate = getWhatsAppConversionRate(metrics);
-  const conversionDisplay = conversionRate !== null
-    ? `${conversionRate.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`
-    : '—';
-
-  // Panier moyen réel
-  const aovDisplay = metrics.average_order_value !== null
-    ? `${metrics.average_order_value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} MAD`
-    : '—';
-
   return (
-    <div className="ui-page text-encre">
+    <div className="ui-page commerce-overview text-encre">
       {/* ─── En-tête de Pilotage ─────────────────────────────────────────── */}
       <PageHeader title="Pilotage commercial" description="Vos ventes, vos clients et les actions à suivre."
         status={<Link href="/dashboard/settings"><Badge tone={isWhatsAppLoading || isWhatsAppError || whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' ? 'neutral' : whatsappStatus.whatsappConnected ? 'communication' : 'warning'}>
@@ -151,85 +146,49 @@ export default function Overview() {
         customersCount={customersCount}
         ordersDaily={ordersDaily}
         loading={isOverviewLoading}
+        unavailable={!dashboardOverview && !isOverviewLoading}
       />
 
       {/* ─── 2. Analytique & Performance COD ──────────────────────────────── */}
-      <section aria-label="Analytique des ventes" className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <section aria-label="Analytique des ventes" className="commerce-overview-grid">
         {/* Graphique des commandes réelles sur 7 jours */}
         <div className="lg:col-span-2">
-          <OrdersChart data={ordersDaily} loading={isOverviewLoading} />
+          <OrdersChart data={ordersDaily} loading={isOverviewLoading} unavailable={!dashboardOverview && !isOverviewLoading} trend={metrics.trend_percentage} />
         </div>
 
-        {/* Panneau Performance & COD */}
-        <div className="lg:col-span-1 bg-surface border border-bordure shadow-sm rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-bordure">
-              <h2 className="text-base font-semibold text-encre">Performance</h2>
-              <span className="text-xs font-medium text-muet">Paiement à la livraison</span>
-            </div>
-
-            <div className="mt-3 divide-y divide-border">
-              {/* Taux de conversion réel */}
-              <div className="py-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muet">Taux de conversion</span>
-                </div>
-                <p className="text-xl font-semibold text-encre mt-1">{conversionDisplay}</p>
-                <p className="text-xs text-muet mt-1">
-                  {metrics.whatsapp_conversations_count > 0
-                    ? `${metrics.converted_customers_count} client${metrics.converted_customers_count > 1 ? 's' : ''} acheteur${metrics.converted_customers_count > 1 ? 's' : ''} sur ${metrics.whatsapp_conversations_count} conversation${metrics.whatsapp_conversations_count > 1 ? 's' : ''} WhatsApp`
-                    : 'Disponible dès la première conversation WhatsApp'}
-                </p>
-              </div>
-
-              {/* Panier moyen réel */}
-              <div className="py-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muet">Panier moyen réel</span>
-                </div>
-                <p className="text-xl font-semibold text-encre mt-1">{aovDisplay}</p>
-                <p className="text-xs text-muet mt-1">
-                  {metrics.confirmed_orders_count > 0
-                    ? `Calculé sur ${metrics.confirmed_orders_count} vente${metrics.confirmed_orders_count > 1 ? 's' : ''} réelle${metrics.confirmed_orders_count > 1 ? 's' : ''}`
-                    : 'Disponible à la première commande confirmée'}
-                </p>
-              </div>
-
-              {/* Taux de livraison COD */}
-              <div className="py-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muet">Taux de livraison COD</span>
-                </div>
-                <p className="text-xl font-semibold text-muet mt-1">—</p>
-                <p className="text-xs text-muet mt-1">
-                  Disponible après l&apos;activation du suivi des livraisons
-                </p>
-              </div>
-            </div>
+        <section className="ui-card commerce-activity" aria-labelledby="activity-title">
+          <div className="commerce-panel-heading">
+            <h2 id="activity-title">Activité des conversations</h2>
+            <p>WhatsApp et Instagram</p>
           </div>
-
-          <div className="pt-4 border-t border-bordure mt-4">
-            <Link
-              href="/dashboard/customers"
-              className="w-full inline-flex items-center justify-center gap-2 text-xs font-semibold text-primaire hover:text-primaire-hover transition-colors"
-            >
-              <span>Consulter l&apos;historique complet des échanges</span>
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-        </div>
+          <dl className="commerce-activity__list">
+            {[
+              { label: 'Clients', value: customersCount, icon: Users, helper: 'Enregistrés dans votre espace' },
+              { label: 'Gérés par l’IA', value: metrics.ai_handling_count, icon: Bot, helper: 'Conversations en cours' },
+              { label: 'Résolus aujourd’hui', value: metrics.resolved_today_count, icon: CheckCircle2, helper: 'Échanges clôturés' },
+            ].map(({ label, value, icon: Icon, helper }) => (
+              <div key={label}>
+                <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                <dt><span>{label}</span><small>{helper}</small></dt>
+                <dd>{isOverviewLoading || !dashboardOverview ? '—' : value.toLocaleString('fr-FR')}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="commerce-activity__note">Suivi des livraisons COD : données indisponibles.</p>
+          <Link href="/dashboard/customers" className="commerce-panel-link">Ouvrir les conversations<ArrowUpRight className="h-4 w-4" aria-hidden="true" /></Link>
+        </section>
       </section>
 
       {/* ─── 3. Opérations & Catalogue ────────────────────────────────────── */}
-      <section aria-label="Opérations et Commandes" className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <section aria-label="Opérations et Commandes" className="commerce-overview-grid">
         {/* Tableau des Derniers Échanges */}
         <div className="lg:col-span-2 bg-surface border border-bordure shadow-sm rounded-xl p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h2 className="text-base font-semibold text-encre">Derniers Échanges & Commandes</h2>
+                <h2 className="text-base font-semibold text-encre">Derniers échanges</h2>
                 <p className="text-xs text-muet mt-0.5">
-                  Interactions clients enregistrées en direct via WhatsApp
+                  Conversations récentes · WhatsApp et Instagram
                 </p>
               </div>
               <Link
@@ -261,6 +220,11 @@ export default function Overview() {
                         </div>
                       </td>
                     </tr>
+                  ) : isConversationsError && recentConversations.length === 0 ? (
+                    <tr><td colSpan={4} className="py-8 text-center">
+                      <p role="status" className="text-sm text-muted-foreground">Les conversations sont temporairement indisponibles.</p>
+                      <button type="button" className="ui-button ui-button--secondary mt-3" onClick={() => void refetchConversations()}>Réessayer</button>
+                    </td></tr>
                   ) : recentConversations.length === 0 ? (
                     <tr>
                       <td colSpan={4} className="py-8 text-center text-muet">
@@ -268,7 +232,7 @@ export default function Overview() {
                           <MessageSquare className="h-8 w-8 text-muet/40" />
                           <p className="text-sm font-medium text-encre">Aucune conversation pour le moment</p>
                           <p className="text-xs text-muet">
-                            Les messages WhatsApp de vos clients apparaîtront ici automatiquement.
+                            Les messages de vos clients apparaîtront ici automatiquement.
                           </p>
                         </div>
                       </td>
@@ -288,7 +252,7 @@ export default function Overview() {
                         </td>
 
                         <td className="py-3.5 px-3 max-w-[220px]">
-                          <p className="truncate text-encre font-medium">
+                          <p dir="auto" className="truncate text-encre font-medium">
                             {conv.lastMessage || (conv.channel === 'INSTAGRAM' ? 'Nouvel échange Instagram' : 'Nouvel échange WhatsApp')}
                           </p>
                         </td>
@@ -314,41 +278,20 @@ export default function Overview() {
             <span>
               {recentConversations.length} conversation{recentConversations.length > 1 ? 's' : ''} affichée{recentConversations.length > 1 ? 's' : ''}
             </span>
-            <span className="font-medium text-encre">Paiement à la livraison (COD)</span>
+            <span>Les échanges les plus récents</span>
           </div>
         </div>
 
         {/* Actions Rapides & Top Produits */}
         <div className="lg:col-span-1 bg-surface border border-bordure shadow-sm rounded-xl p-5 flex flex-col justify-between space-y-6">
-          {/* Actions Rapides */}
-          <div>
-            <h2 className="text-base font-semibold text-encre mb-3">Actions Rapides</h2>
-            <div className="flex flex-col gap-2.5">
-              <Link
-                href="/dashboard/products"
-                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primaire hover:bg-primaire-hover px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Ajouter un produit</span>
-              </Link>
-              <Link
-                href="/dashboard/customers?status=HOT_LEAD"
-                className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-bordure bg-surface hover:bg-surface-hover px-4 py-2.5 text-sm font-semibold text-encre shadow-sm transition-colors"
-              >
-                <Flame className="h-4 w-4 text-or" />
-                <span>Voir les Leads chauds ({metrics.hot_leads_count})</span>
-              </Link>
-            </div>
-          </div>
-
-          {/* Produits en Catalogue */}
-          <div className="pt-4 border-t border-bordure">
+          {/* Aperçu du catalogue */}
+          <div className="min-w-0">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-muet">
-                Produits en Catalogue
+              <h3 className="text-base font-semibold text-encre">
+                Aperçu du catalogue
               </h3>
               <Link href="/dashboard/products" className="text-xs font-semibold text-primaire hover:underline">
-                Gérer ({products.length})
+                Gérer
               </Link>
             </div>
 
@@ -357,6 +300,11 @@ export default function Overview() {
                 <div className="py-4 text-center text-xs text-muet">
                   <Loader2 className="h-4 w-4 animate-spin mx-auto text-primaire mb-1" />
                   <span>Chargement du catalogue…</span>
+                </div>
+              ) : isProductsError && products.length === 0 ? (
+                <div className="py-4 text-center">
+                  <p role="status" className="text-sm text-muted-foreground">Catalogue temporairement indisponible.</p>
+                  <button type="button" className="ui-button ui-button--secondary mt-3" onClick={() => void refetchProducts()}>Réessayer</button>
                 </div>
               ) : products.length === 0 ? (
                 <div className="p-4 rounded-lg bg-fond border border-bordure text-center">
@@ -367,17 +315,15 @@ export default function Overview() {
                   </Link>
                 </div>
               ) : (
-                products.slice(0, 3).map((prod, index) => (
+                products.slice(0, 3).map((prod) => (
                   <div
                     key={prod.id}
                     className="flex items-center justify-between p-2.5 rounded-lg bg-fond border border-bordure hover:border-bordure/80 transition-colors"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface border border-bordure text-xs font-bold text-encre">
-                        {index + 1}
-                      </span>
+                      <ShoppingBag className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-encre truncate">
+                        <p dir="auto" className="text-sm font-medium text-encre break-words">
                           {prod.name}
                         </p>
                         <p className="text-xs text-muet mt-0.5">
@@ -396,10 +342,10 @@ export default function Overview() {
           <div className="pt-3 border-t border-bordure flex items-center justify-between text-xs text-muet">
             <div className="flex items-center gap-1.5">
               <span
-                className={`h-2 w-2 rounded-full ${dashboardOverview?.agent_online ? 'bg-ai animate-pulse' : 'bg-muet'}`}
+                className={`h-2 w-2 rounded-full ${dashboardOverview?.agent_online ? 'bg-ai' : 'bg-muet'}`}
               />
               <span className="font-medium text-encre">
-                {dashboardOverview?.agent_online ? 'Agent IA Actif' : 'Agent IA en Pause'}
+                {!dashboardOverview ? 'État IA indisponible' : dashboardOverview.agent_online ? 'Agent IA actif' : 'Agent IA en pause'}
               </span>
             </div>
             <Link

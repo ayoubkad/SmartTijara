@@ -1,12 +1,13 @@
 """Prepare and submit the order wire contract without persistence or intent inference."""
 import hashlib
 import json
-import math
 
 import httpx
+from app.checkout_context import gateway_json
+from app.trusted_basket import money_text
 
 def _valid_price(price):
-    return price is None or (type(price) in {int, float} and math.isfinite(price) and price >= 0)
+    return price is None or money_text(price, candidate=True) is not None
 
 
 def _gateway_item(item, fallback_name, price):
@@ -26,7 +27,7 @@ def _prepare_order_item(item, fallback_name):
     price = item.get("agreed_unit_price") if item.get("agreed_unit_price") is not None else item.get("agreedUnitPrice")
     if not _valid_price(price):
         return None, "VALIDATION_REJECTED"
-    return _gateway_item(item, fallback_name, price), None
+    return _gateway_item(item, fallback_name, money_text(price, candidate=True) if price is not None else None), None
 
 
 def prepare_order_items(items, legacy_item):
@@ -73,7 +74,7 @@ def interpret_order_response(response, seller_id, conversation_id, validate_rece
     """Require the existing bound receipt and retain gateway conflict classifications."""
     status = response.status_code
     try:
-        data = response.json()
+        data = gateway_json(response)
     except (ValueError, TypeError):
         data = None
     receipt = validate_receipt(data, status, seller_id, conversation_id)

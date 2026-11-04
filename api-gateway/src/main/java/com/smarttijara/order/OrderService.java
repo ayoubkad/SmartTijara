@@ -74,6 +74,7 @@ public class OrderService {
     private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
     private SellerOrderNotificationService sellerOrderNotifications;
     private CheckoutContextService checkoutContext;
+    private WhatsAppPurchaseService whatsAppPurchases;
     private OrderItemPreparationService itemPreparation;
 
     @Autowired
@@ -84,6 +85,11 @@ public class OrderService {
     @Autowired
     public void setCheckoutContext(CheckoutContextService checkoutContext) {
         this.checkoutContext = checkoutContext;
+    }
+
+    @Autowired
+    public void setWhatsAppPurchases(WhatsAppPurchaseService whatsAppPurchases) {
+        this.whatsAppPurchases = whatsAppPurchases;
     }
 
     @Autowired
@@ -166,7 +172,17 @@ public class OrderService {
                     return response;
                 });
             }
-            return createValidatedOrder(req, conversation);
+            if (whatsAppPurchases != null) {
+                return executeInTransaction(() -> {
+                    OrderDTOs.CreateOrderRequest canonical = whatsAppPurchases.authorize(req);
+                    Order existing = orderRepository.findBySellerIdAndIdempotencyKey(canonical.sellerId(), canonical.idempotencyKey()).orElse(null);
+                    OrderDTOs.OrderResponse response = existing == null ? createValidatedOrder(canonical, conversation)
+                            : OrderDTOs.OrderResponse.fromEntity(existing, true);
+                    whatsAppPurchases.consume(canonical, response);
+                    return response;
+                });
+            }
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "PURCHASE_AUTH_UNAVAILABLE");
         }
         return createValidatedOrder(req, null);
     }
@@ -202,6 +218,7 @@ public class OrderService {
 
         PreparedOrder prepared = itemPreparation.prepare(req.sellerId(), req.getEffectiveItems(),
                 aiOrder ? CatalogRequirement.REQUIRE_CATALOG : CatalogRequirement.ALLOW_CUSTOM);
+        if (aiOrder && !instagramOrder && whatsAppPurchases != null) whatsAppPurchases.verifyPrepared(req, prepared);
         List<PreparedItem> preparedItems = prepared.items();
         BigDecimal orderSubtotal = prepared.subtotal();
         BigDecimal orderDiscount = prepared.discount();
@@ -219,7 +236,7 @@ public class OrderService {
 
         // A confirmed quote already owns the durable conversation row lock. Reacquiring
         // Redis here could invert the existing manual checkout lock order.
-        if (req.checkoutId() == null && redisTemplate != null && StringUtils.hasText(lockTarget)) {
+        if (req.checkoutId() == null && req.purchaseId() == null && redisTemplate != null && StringUtils.hasText(lockTarget)) {
             int attempts = 0;
             int maxAttempts = 15; // 15 x 100ms = 1.5s total wait
             while (attempts < maxAttempts) {

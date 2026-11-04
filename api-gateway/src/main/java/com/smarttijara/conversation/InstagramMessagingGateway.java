@@ -7,4 +7,6 @@ import java.util.UUID;
 public interface InstagramMessagingGateway {
     String sendText(UUID sellerId, UUID integrationId, String recipientId, String text,
             Instant lastCustomerMessageAt);
+    String sendImage(UUID sellerId, UUID integrationId, String recipientId, String imageUrl,
+            Instant lastCustomerMessageAt);
 }

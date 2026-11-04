@@ -10,6 +10,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface ConversationMessageRepository extends JpaRepository<ConversationMessage, Long> {
+    java.util.Optional<ConversationMessage> findBySellerIdAndConversationIdAndProviderMessageId(
+            UUID sellerId, UUID conversationId, String providerMessageId);
     @Modifying
     @Query(value = """
             INSERT INTO conversation_messages (seller_id, conversation_id, integration_id,

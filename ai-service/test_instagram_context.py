@@ -48,6 +48,13 @@ def answer(text="SYNTHETIC_ORACLE_REPLY"):
         function_call=None, text=json.dumps({"reply_text": text}, ensure_ascii=False))]))])
 
 
+def informational_review(config):
+    if (config.system_instruction or "").startswith("Review an untrusted assistant reply"):
+        return NS(candidates=[NS(content=NS(role="model", parts=[NS(
+            function_call=None, text='{"classification":"INFORMATIONAL"}')]))])
+    return None
+
+
 @asynccontextmanager
 async def synthetic_provider_slot(provider, deadline):
     yield
@@ -83,7 +90,7 @@ async def capture_turn(req, oracle=None, catalog=None, active_orders=None):
     async def capture_provider(*, model, contents, config):
         calls.append({"model": model, "contents": serialize(copy.deepcopy(contents)),
                       "config": serialize(copy.deepcopy(config))})
-        return oracle(contents, config) if oracle else answer()
+        return informational_review(config) or (oracle(contents, config) if oracle else answer())
 
     catalog_data = catalog or (json.dumps(CATALOG, ensure_ascii=False), "chaussures", CATALOG)
     with patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(side_effect=capture_provider)) as sdk, \
@@ -140,7 +147,10 @@ async def test_contextual_scenarios_capture_the_actual_sdk_input(name, rows, cur
 
     result, calls = await capture_turn(request(rows, current), oracle)
     assert result["agent_reply"] == expected
-    assert len(calls) == 1
+    assert len(calls) == 2
+    reviewed = json.loads(calls[1]["contents"][0]["parts"][0]["text"])
+    assert reviewed["assistant_reply"] == expected
+    assert reviewed["current_customer_text"] == current
     record_synthetic_capture(name, calls, expected)
 
 
@@ -315,7 +325,7 @@ async def test_context_observability_does_not_cross_concurrent_turns(caplog):
 
     async def capture_provider(**kwargs):
         await asyncio.sleep(0)
-        return answer()
+        return informational_review(kwargs["config"]) or answer()
 
     with patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(side_effect=capture_provider)), \
          patch("app.main.check_and_increment_daily_quota", AsyncMock()), \
@@ -324,9 +334,10 @@ async def test_context_observability_does_not_cross_concurrent_turns(caplog):
          patch("app.main.get_active_orders_context", AsyncMock(return_value=None)):
         await asyncio.gather(chat_with_agent(first), chat_with_agent(second))
     ready = [record.message for record in caplog.records if "stage=AI_CONTEXT_READY" in record.message]
-    assert len(ready) == 2
-    first_ready = next(line for line in ready if f"request_id={REQUEST}" in line)
-    second_ready = next(line for line in ready if f"request_id={second_request_id}" in line)
+    assert len(ready) == 4
+    assert sum("invocation=2" in line for line in ready) == 2
+    first_ready = next(line for line in ready if f"request_id={REQUEST}" in line and "invocation=1" in line)
+    second_ready = next(line for line in ready if f"request_id={second_request_id}" in line and "invocation=1" in line)
     assert f"seller_id={SELLER_A} conversation_id={CONVERSATION_A}" in first_ready
     assert "history_message_count=1" in first_ready and "human_role_count=1" in first_ready
     assert f"seller_id={SELLER_B} conversation_id={CONVERSATION_B}" in second_ready
@@ -345,7 +356,7 @@ async def test_tool_followup_marks_every_real_model_bound_input_ready(caplog):
 
     async def capture_provider(*, model, contents, config):
         calls.append({"model": model, "contents": serialize(copy.deepcopy(contents)), "config": serialize(config)})
-        return tool_response if len(calls) == 1 else answer("Synthetic current stock is unavailable")
+        return informational_review(config) or (tool_response if len(calls) == 1 else answer("Synthetic current stock is unavailable"))
 
     with patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(side_effect=capture_provider)), \
          patch("app.main.check_and_increment_daily_quota", AsyncMock()), \
@@ -355,14 +366,14 @@ async def test_tool_followup_marks_every_real_model_bound_input_ready(caplog):
          patch("app.main.vector_db.search_store_products", AsyncMock(return_value=tool_catalog)), \
          patch("app.main.redis_store.set_value", AsyncMock()):
         await chat_with_agent(request([history("CUSTOMER", "Nike Air Max 270", 1)], "واش كاينة بالكحل؟"))
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert [item["role"] for item in calls[1]["contents"]] == ["user", "user", "model", "user"]
     response_body = calls[1]["contents"][-1]["parts"][0]["function_response"]["response"]["result"]
     assert "Nike Air Max 270" in response_body
     assert "150MAD" in response_body and "MAD MAD" not in response_body
     assert "OutOfStock" in response_body and "stock: 0" in response_body
     ready = [record.message for record in caplog.records if "stage=AI_CONTEXT_READY" in record.message]
-    assert len(ready) == 2 and "invocation=1" in ready[0] and "invocation=2" in ready[1]
+    assert len(ready) == 3 and all(f"invocation={index}" in line for index, line in enumerate(ready, 1))
     record_synthetic_capture("tool_followup_current_catalog", calls)
 
 

@@ -1,10 +1,11 @@
 """Synthetic contract regressions; Java remains the commerce transaction owner."""
 import json
 import logging
-from contextlib import nullcontext
+from contextlib import nullcontext, asynccontextmanager
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
+import time
 
 import httpx
 import pytest
@@ -43,7 +44,7 @@ async def test_owned_uuid_ignores_catalog_page_limit_and_never_changes_candidate
                 [{"product_id": PRODUCT, "quantity": 2, "agreed_unit_price": price}])
     lookup.assert_awaited_once_with([PRODUCT], SELLER, strict=True)
     catalog.assert_not_awaited()
-    assert result["outcome"] == "SUCCESS" and result["items"][0]["agreedUnitPrice"] == price
+    assert result["outcome"] == "SUCCESS" and result["items"][0]["agreedUnitPrice"] == (f"{price:.2f}" if price is not None else None)
     assert result["items"][0]["quantity"] == 2 and result["items"][0]["productId"] == PRODUCT
 
 
@@ -54,7 +55,7 @@ async def test_gateway_receives_exact_candidate_price_and_owns_its_rejection(pri
         result = await main.submit_order_to_gateway(SELLER, CONVERSATION, "synthetic-user", "synthetic-message",
                 "Synthetic", "212600000001", "Synthetic", "Synthetic",
                 items=[{"product_id": PRODUCT, "quantity": 2, "agreed_unit_price": price}], current_text="Bonjour")
-    assert post.call_args.kwargs["json"]["items"][0]["agreedUnitPrice"] == price
+    assert post.call_args.kwargs["json"]["items"][0]["agreedUnitPrice"] == (f"{price:.2f}" if price is not None else None)
     assert result.outcome == "BUSINESS_REJECTION" and result.rejection_code == "DISCOUNT_NOT_ALLOWED"
     post.assert_awaited_once()
 
@@ -94,7 +95,7 @@ async def test_name_resolution_follows_pages_and_detects_later_ambiguity(duplica
     (429, {}, ("TRANSIENT_FAILURE", None)), (429, {"code": "INVALID_PHONE"}, ("TRANSIENT_FAILURE", None)),
     (409, {}, ("AMBIGUOUS", None)), (409, {"code": "NEW_CODE"}, ("AMBIGUOUS", None)),
     (500, {}, ("AMBIGUOUS", None)), (503, {}, ("AMBIGUOUS", None)),
-    (409, {"code": []}, ("AMBIGUOUS", None)), (422, {}, ("BUSINESS_REJECTION", "VALIDATION_REJECTED")),
+    (409, {"code": []}, ("AMBIGUOUS", None)), (422, {}, ("AMBIGUOUS", None)),
 ])
 def test_shared_gateway_error_contract(status, body, expected):
     assert gateway_failure_outcome(status, body) == expected
@@ -201,13 +202,33 @@ async def test_prepare_preserves_candidate_price_aliases_and_java_rejection(shap
     assert sent["productId"] == PRODUCT and sent["quantity"] == 1
     assert ("agreedUnitPrice" in sent) == (price is not None)
     if price is not None:
-        assert sent["agreedUnitPrice"] == price
+        assert sent["agreedUnitPrice"] == f"{price:.2f}"
     if rejected:
         assert result.outcome == "BUSINESS_REJECTION" and result.rejection_code == "DISCOUNT_NOT_ALLOWED"
         assert "enregistrée et confirmée" not in result
     else:
         assert result["agent_reply"] == quote["summary"]
     post.assert_awaited_once(); model.assert_not_awaited()
+
+
+@asynccontextmanager
+async def authorized_adapter(items, products):
+    """Exercise adapter normalization within the real source-bound purchase gate."""
+    from whatsapp_test_support import approved_purchase_transport
+    with approved_purchase_transport(items, products, {}, initial_delivery={}):
+        async def run(calls, fragments=None, **kwargs):
+            req = main.ChatRequest(seller_id=SELLER, conversation_id=CONVERSATION, user_id="212600000009",
+                message_id="source-2", message="Synthetic delivery completion", ai_epoch=1,
+                source_timestamp=time.time()-1)
+            # WhatsApp's internal batch path attaches fragments after ingress validation.
+            req = req.model_copy(update={"message_fragments": fragments})
+            async def generate(deadline):
+                return await main.invoke_order_tools_to_gateway(calls, seller_id=SELLER,
+                    conversation_id=CONVERSATION, user_id=req.user_id, message_id=req.message_id,
+                    session_key="synthetic-session", message_fragments=fragments, ai_epoch=1,
+                    verify_mutation=AsyncMock(return_value=True), **kwargs)
+            return await main._run_chat_generation(req, generate, None)
+        yield run
 
 
 @pytest.mark.asyncio
@@ -219,39 +240,46 @@ async def test_alias_cart_localization_and_explicit_name_use_one_invocation(alia
             "quantity": 2, "agreedUnitPrice": 140,
             "confirmation": dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False)}
     call = NS(name=alias, args=args)
-    fragments = [main.BufferedMessage(type="text", content="Je commande Synthetic product", timestamp=1, message_id="source-1", seller_id=SELLER, sender_phone="212600000009"),
-                 main.BufferedMessage(type="text", content="3", timestamp=2, message_id="source-2", seller_id=SELLER, sender_phone="212600000009")] if buffered else None
+    fragments = [main.BufferedMessage(type="text", content="Je commande Synthetic product", timestamp=time.time()-2, message_id="source-1", ai_epoch=1, seller_id=SELLER, sender_phone="212600000009"),
+                 main.BufferedMessage(type="text", content="3", timestamp=time.time()-1, message_id="source-2", ai_epoch=1, seller_id=SELLER, sender_phone="212600000009")] if buffered else None
     expected_qty = 3 if buffered else 2
+    resolved = [{"product_id": PRODUCT, "product_name": "Synthetic product", "quantity": expected_qty, "agreed_unit_price": 140}]
+    products = [{"id": PRODUCT, "name": "Synthetic product", "price": 140}]
     outcome = order_outcome("BUSINESS_REJECTION", "PRICE_CHANGED", current_text="Bonjour")
-    with patch.object(main, "resolve_and_anchor_order_items", AsyncMock(return_value={"outcome": "SUCCESS", "items": []})) as resolver, \
+    with patch.object(main, "resolve_and_anchor_order_items", AsyncMock(return_value={"outcome": "SUCCESS", "items": resolved})) as resolver, \
          patch.object(main, "submit_order_to_gateway", AsyncMock(return_value=outcome)) as submit, \
          patch.object(main.redis_store, "get_value", AsyncMock(return_value=OTHER)) as memory:
-        result = await main.invoke_order_tools_to_gateway([call], seller_id=SELLER, conversation_id=CONVERSATION,
-                user_id="212600000009", message_id="source-2", session_key="synthetic-session", current_text="Bonjour",
-                history=[], custom_prompt="Synthetic", reply_language="fr", message_fragments=fragments)
+        async with authorized_adapter(resolved, products) as run:
+            result = await run([call], fragments, current_text="Bonjour", history=[], custom_prompt="Synthetic", reply_language="fr")
     memory.assert_not_awaited()
     candidate = resolver.call_args.kwargs["raw_items"][0]
-    assert candidate["product_name"] == "Synthetic product" and candidate["product_id"] is None
-    assert candidate["quantity"] == expected_qty and candidate["agreed_unit_price"] == 140
+    assert candidate["product_name"] == "Synthetic product" and candidate["product_id"] == PRODUCT
+    assert candidate["quantity"] == expected_qty and candidate["agreed_unit_price"] == "140.00"
     submit.assert_awaited_once()
     assert submit.call_args.kwargs["reply_language"] == "fr"
     assert submit.call_args.kwargs["current_text"] == "Bonjour" and submit.call_args.kwargs["history"] == []
     assert submit.call_args.kwargs["delivery_phone"] == "212600000001"
+    assert submit.call_args.kwargs["purchase_context"]["status"] == "APPROVED"
     assert result is outcome
 
 
 @pytest.mark.asyncio
 async def test_multiple_tool_calls_are_one_complete_cart_and_one_submission():
-    calls = [NS(name="submit_order", args={"product_name": "Synthetic A", "quantity": 1}),
+    calls = [NS(name="submit_order", args={"product_name": "Synthetic A", "quantity": 1,
+                "delivery_name": "Synthetic recipient", "delivery_phone": "212600000001", "city": "Rabat", "address": "Synthetic address"}),
              NS(name="submit_order_items", args={"items": [{"product_name": "Synthetic B", "quantity": 2}]})]
+    resolved = [{"product_id": PRODUCT, "product_name": "Synthetic A", "quantity": 1, "agreed_unit_price": 100},
+                {"product_id": OTHER, "product_name": "Synthetic B", "quantity": 2, "agreed_unit_price": 200}]
+    products = [{"id": item["product_id"], "name": item["product_name"], "price": item["agreed_unit_price"]} for item in resolved]
     for call in calls:
         call.args["confirmation"] = dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False)
-    with patch.object(main, "resolve_and_anchor_order_items", AsyncMock(return_value={"outcome": "SUCCESS", "items": []})) as resolver, \
+    with patch.object(main, "resolve_and_anchor_order_items", AsyncMock(return_value={"outcome": "SUCCESS", "items": resolved})) as resolver, \
          patch.object(main, "submit_order_to_gateway", AsyncMock(return_value="synthetic-result")) as submit:
-        await main.invoke_order_tools_to_gateway(calls, seller_id=SELLER, conversation_id=CONVERSATION,
-                user_id="212600000001", message_id="synthetic-source", session_key="synthetic-session")
+        async with authorized_adapter(resolved, products) as run:
+            await run(calls)
     assert len(resolver.call_args.kwargs["raw_items"]) == 2
     submit.assert_awaited_once()
+    assert submit.call_args.kwargs["purchase_context"]["status"] == "APPROVED"
 
 
 @pytest.mark.asyncio

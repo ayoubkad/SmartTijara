@@ -182,8 +182,8 @@ class ConversationChannelPostgresTest {
         UUID id = new UUID(0, 2000);
         try {
             transaction.executeWithoutResult(tx -> dispatch.takeover(sellerId, id));
-            Boolean accepted = transaction.execute(tx -> dispatch.dispatchWhatsAppAiReply(sellerId,
-                    "212600000000", "Reply", null, null, false));
+            Boolean accepted = dispatch.dispatchWhatsAppAiReply(sellerId,
+                    "212600000000", "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "synthetic-source");
             assertThat(accepted).isFalse();
             verifyNoInteractions(evolution);
             assertThat(jdbc.queryForObject("SELECT status FROM conversations WHERE id=?", String.class, id))
@@ -200,7 +200,7 @@ class ConversationChannelPostgresTest {
         var releaseProvider = new CountDownLatch(1);
         var attemptedTakeover = new CountDownLatch(1);
         var completedTakeover = new CountDownLatch(1);
-        when(evolution.sendTextMessage(sellerId, "212600000000@s.whatsapp.net", "Reply")).thenAnswer(invocation -> {
+        when(evolution.sendTextMessageOnce(sellerId, "212600000000@s.whatsapp.net", "Reply")).thenAnswer(invocation -> {
             enteredProvider.countDown();
             if (!releaseProvider.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Provider fixture release timed out");
             return true;
@@ -208,8 +208,8 @@ class ConversationChannelPostgresTest {
         var transaction = new TransactionTemplate(transactionManager);
         UUID id = new UUID(0, 2000);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            var sending = executor.submit(() -> transaction.execute(tx -> dispatch.dispatchWhatsAppAiReply(sellerId,
-                    "212600000000", "Reply", null, null, false)));
+            var sending = executor.submit(() -> dispatch.dispatchWhatsAppAiReply(sellerId,
+                    "212600000000", "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "synthetic-source"));
             assertThat(enteredProvider.await(10, TimeUnit.SECONDS)).isTrue();
             var takeover = executor.submit(() -> transaction.execute(tx -> {
                 attemptedTakeover.countDown();
@@ -282,6 +282,7 @@ class ConversationChannelPostgresTest {
                 org.mockito.ArgumentMatchers.anyString())).thenReturn(1L);
         var evolution = mock(EvolutionApiService.class);
         var dispatch = new ConversationService(conversations, mock(SellerRepository.class), redis, evolution, new ObjectMapper());
+        wireDurableDispatch(dispatch);
         var history = new ConversationHistoryService(dispatch, redis);
         var transaction = new TransactionTemplate(transactionManager);
         try (var executor = Executors.newFixedThreadPool(2)) {
@@ -298,8 +299,8 @@ class ConversationChannelPostgresTest {
             assertThat(routed.aiEpoch()).isZero();
             assertThat(takeover.get(5, TimeUnit.SECONDS).status()).isEqualTo("HUMAN_TAKEN");
             assertThat(epoch.get()).isEqualTo(1);
-            Boolean oldReplyAccepted = transaction.execute(tx -> dispatch.dispatchWhatsAppAiReply(sellerId, "212600000000", "Old reply",
-                    null, null, false, id, routed.aiEpoch()));
+            Boolean oldReplyAccepted = dispatch.dispatchWhatsAppAiReply(sellerId, "212600000000", "Old reply",
+                    null, null, false, id, routed.aiEpoch(), AiReplyMetadata.LEGACY, "synthetic-new-source");
             assertThat(oldReplyAccepted).isFalse();
             assertThat(jdbc.queryForObject("SELECT last_message FROM conversations WHERE id=?", String.class, id))
                     .isEqualTo("Synthetic inbound");
@@ -315,7 +316,20 @@ class ConversationChannelPostgresTest {
         var redis = mock(StringRedisTemplate.class);
         when(redis.execute(org.mockito.ArgumentMatchers.any(org.springframework.data.redis.core.script.RedisScript.class),
                 org.mockito.ArgumentMatchers.anyList())).thenReturn(1L);
-        return new ConversationService(conversations, sellers, redis, evolution, new ObjectMapper());
+        var values = mock(org.springframework.data.redis.core.ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(org.mockito.ArgumentMatchers.anyString())).thenReturn("0");
+        var dispatch = new ConversationService(conversations, sellers, redis, evolution, new ObjectMapper());
+        wireDurableDispatch(dispatch);
+        return dispatch;
+    }
+
+    private void wireDurableDispatch(ConversationService dispatch) {
+        dispatch.setWhatsAppOutboundPersistence(jdbc, transactionManager);
+        var purchases = mock(com.smarttijara.order.WhatsAppPurchaseService.class);
+        when(purchases.replyCurrent(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+        dispatch.setWhatsAppPurchases(purchases);
     }
 
     private void cleanupCommittedFixtures() {

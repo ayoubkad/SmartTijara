@@ -18,7 +18,7 @@ public class RealtimeTimingFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        if (RealtimeDiagnostics.enabled() && request.getRequestURI().startsWith("/api/chat/webhook/")) {
+        if (request.getRequestURI().startsWith("/api/chat/webhook/")) {
             request.setAttribute(RealtimeDiagnostics.RECEIVED_AT_ATTRIBUTE, System.currentTimeMillis());
         }
         chain.doFilter(request, response);

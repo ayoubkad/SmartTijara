@@ -11,6 +11,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -52,6 +53,7 @@ class SellerOrderNotificationPostgresTest {
         registry.add("spring.datasource.password", postgres::getPassword);
     }
     @Autowired OrderService orders;
+    @Autowired WhatsAppPurchaseService purchases;
     @Autowired SellerOrderNotificationService notifications;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
@@ -425,7 +427,23 @@ class SellerOrderNotificationPostgresTest {
     }
 
     @Test void whatsappAiCheckoutStillUsesTheSharedConfirmedOrderReservation() {
-        var order = orders.createOrder(orderRequest("whatsapp-ai-confirmation", "AI", "0600000004"));
+        String selection = "synthetic-selection-" + UUID.randomUUID();
+        purchases.recordCustomerSource(seller, conversation, 0, selection,
+                "Je sélectionne deux articles", Instant.now().minusSeconds(2));
+        var quote = purchases.quote(new WhatsAppPurchaseService.QuoteRequest(seller, conversation, selection, 0L, null,
+                List.of(new OrderDTOs.OrderItemRequest(product, "Synthetic catalog item", 2)),
+                "Synthetic buyer", "0600000004", "Rabat", "Synthetic address"));
+        purchases.summarySent(seller, conversation, quote.summary());
+        String approval = "synthetic-approval-" + UUID.randomUUID();
+        purchases.recordCustomerSource(seller, conversation, 0, approval,
+                "Je confirme ce panier", Instant.now().plusSeconds(1));
+        purchases.review(new WhatsAppPurchaseService.ReviewRequest(seller, conversation, approval, 0L,
+                quote.purchaseId(), quote.fingerprint(), "APPROVE", approval));
+        var request = new OrderDTOs.CreateOrderRequest(seller, conversation, "whatsapp-ai-confirmation",
+                "Synthetic buyer", "0600000004", null, "Rabat", "Synthetic address", null, null, null, null,
+                List.of(new OrderDTOs.OrderItemRequest(product, "Synthetic catalog item", 2)), "AI", null,
+                approval, UUID.randomUUID(), 0L, quote.purchaseId(), quote.fingerprint());
+        var order = orders.createOrder(request);
         assertConfirmed(order.id());
         assertThat(status(order.id())).isEqualTo("QUEUED");
         verifyNoInteractions(transport);

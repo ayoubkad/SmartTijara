@@ -50,7 +50,7 @@ function setup({ delayDetail = false } = {}) {
     './hooks/useConversationStream': { useConversationStream: handlers => { streamHandlers = handlers; return 'live'; } },
     './components/ConversationRow': { ConversationRow: Row }, './components/CustomerHeader': { CustomerHeader: Header },
     './components/CustomerContextDialog': { CustomerContextDialog: () => null },
-    './components/ChatBubble': { ChatBubble: ({ message }) => { messageRenders.push({ channel: url.searchParams.get('channel'), id: message.id, deliveryStatus: message.deliveryStatus }); return React.createElement('p', { 'data-message': message.id, 'data-delivery-status': message.deliveryStatus }, message.content); } },
+    './components/ChatBubble': { ChatBubble: ({ message }) => { messageRenders.push({ channel: url.searchParams.get('channel'), id: message.id, deliveryStatus: message.deliveryStatus }); return React.createElement('p', { 'data-message': message.id, 'data-delivery-status': message.deliveryStatus, 'data-media-revision': message.mediaRevision, 'data-attachment-status': message.attachments?.[0]?.status, 'data-created-at': message.createdAt }, message.content); } },
     './components/LoadingState': { LoadingState: ({ label }) => React.createElement('p', null, label) },
     './components/EmptyState': { EmptyState: () => React.createElement('p', null, 'Empty') },
     './components/NewCustomerDialog': { NewCustomerDialog: () => null }, './components/EditCustomerDialog': { EditCustomerDialog: EditDialog },
@@ -245,5 +245,38 @@ test('legacy WhatsApp AI events without provider status still update their own p
     assert.equal(env.renderer.root.findAllByProps({ 'data-message': 'synthetic-wa-ai' }).length, 1);
     await env.switchChannel('INSTAGRAM');
     assert.equal(env.renderer.root.findAllByProps({ 'data-message': 'synthetic-wa-ai' }).length, 0);
+  } finally { env.unmount(); }
+});
+
+test('image-only Instagram SSE enriches the same bubble and survives an older history snapshot', async () => {
+  const env = setup({ delayDetail: true });
+  const pending = { id: 'synthetic-image', role: 'CUSTOMER', content: '', createdAt: '2026-01-02T00:00:00Z', mediaRevision: 1,
+    attachments: [{ id: 'synthetic-attachment', position: 0, providerType: 'image', mediaType: 'image', status: 'PENDING', revision: 1 }] };
+  try {
+    await env.mount(); await env.switchChannel('INSTAGRAM');
+    await env.emit(handlers => handlers.onMessage('ig-a', pending));
+    await env.emit(handlers => handlers.onMessage('ig-a', { ...pending, mediaRevision: 2, createdAt: '2099-01-01T00:00:00Z', attachments: [{ ...pending.attachments[0], status: 'READY', revision: 2 }] }));
+    await env.resolve(env.detailRequests.find(request => request.id === 'ig-a'), { summary: summary('ig-a', 'INSTAGRAM'), messages: [pending], nextCursor: null });
+    await env.emit(handlers => handlers.onMessage('ig-a', pending));
+    const images = env.renderer.root.findAllByProps({ 'data-message': pending.id });
+    assert.equal(images.length, 1);
+    assert.equal(images[0].props['data-media-revision'], 2);
+    assert.equal(images[0].props['data-attachment-status'], 'READY');
+    assert.equal(images[0].props['data-created-at'], pending.createdAt);
+  } finally { env.unmount(); }
+});
+
+test('a newer attachment revision cannot downgrade a terminal Instagram delivery in the workspace', async () => {
+  const env = setup();
+  const sent = { id: 'synthetic-sent-image', role: 'AI', content: 'Synthetic image', createdAt: '2026-01-02T00:00:00Z', deliveryStatus: 'SENT', mediaRevision: 1,
+    attachments: [{ id: 'synthetic-outbound-attachment', position: 0, providerType: 'image', mediaType: 'image', status: 'PENDING', revision: 1 }] };
+  try {
+    await env.mount(); await env.switchChannel('INSTAGRAM');
+    await env.emit(handlers => handlers.onMessage('ig-a', sent));
+    await env.emit(handlers => handlers.onMessage('ig-a', { ...sent, deliveryStatus: 'SENDING', mediaRevision: 2, attachments: [{ ...sent.attachments[0], status: 'READY', revision: 2 }] }));
+    const image = env.renderer.root.findByProps({ 'data-message': sent.id });
+    assert.equal(image.props['data-delivery-status'], 'SENT');
+    assert.equal(image.props['data-media-revision'], 2);
+    assert.equal(image.props['data-attachment-status'], 'READY');
   } finally { env.unmount(); }
 });

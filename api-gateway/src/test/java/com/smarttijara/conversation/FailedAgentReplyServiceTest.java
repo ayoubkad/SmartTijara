@@ -4,14 +4,44 @@ import static org.mockito.Mockito.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.smarttijara.webhook.EvolutionApiService;
+import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
 
 class FailedAgentReplyServiceTest {
+    @Test void scheduledHousekeepingRetainsHistoricalEvidenceWithoutAnyProviderDispatch() {
+        var repository = mock(FailedAgentReplyRepository.class);
+        var evolution = mock(EvolutionApiService.class);
+        var conversations = mock(ConversationService.class);
+        var redis = mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked") var values = mock(org.springframework.data.redis.core.ValueOperations.class);
+        @SuppressWarnings("unchecked") ObjectProvider<FailedAgentReplyService> self = mock(ObjectProvider.class);
+        var service = new FailedAgentReplyService(repository, evolution, conversations, redis, self);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(self.getObject()).thenReturn(service);
+        var ordinary = new FailedAgentReply();
+        ordinary.setId(1L); ordinary.setAgentReply("Historical reply"); ordinary.setErrorReason("ResourceAccessException");
+        var degraded = new FailedAgentReply();
+        degraded.setId(2L); degraded.setGenerationOutcome("DEGRADED"); degraded.setFailureCategory("TIMEOUT");
+        when(repository.findByResolvedFalseOrderByCreatedAtAsc(any())).thenReturn(List.of(ordinary, degraded));
+
+        service.retryFailedReplies();
+
+        assertThat(ordinary.isResolved()).isTrue();
+        assertThat(degraded.isResolved()).isTrue();
+        assertThat(ordinary.getAgentReply()).isEqualTo("Historical reply");
+        assertThat(ordinary.getErrorReason()).isEqualTo("ResourceAccessException");
+        assertThat(degraded.getFailureCategory()).isEqualTo("TIMEOUT");
+        verify(repository).save(ordinary);
+        verify(repository).save(degraded);
+        verify(repository, never()).deleteById(any());
+        verifyNoInteractions(evolution, conversations);
+    }
+
     @Test void failedDegradedReplyRetainsClassificationAndIsTerminalInsteadOfAutomaticallyResent() {
         FailedAgentReplyRepository repository = mock(FailedAgentReplyRepository.class);
         ConversationService conversations = mock(ConversationService.class);
@@ -32,7 +62,8 @@ class FailedAgentReplyServiceTest {
         assertThat(record.getAiEpoch()).isEqualTo(3L);
         record.setId(7L);
         service.tryDeliverReply(record);
-        verify(repository).deleteById(7L);
+        verify(repository, times(2)).save(record);
+        verify(repository, never()).deleteById(any());
         verifyNoInteractions(conversations, evolution);
     }
 
@@ -51,20 +82,17 @@ class FailedAgentReplyServiceTest {
         reply.setSellerId(UUID.randomUUID());
         reply.setPhone("212600000000");
         reply.setAgentReply("تم تعديل الطلب ديالك CMD-000069 بنجاح.");
-        when(conversations.dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
-                "تم تعديل الطلب ديالك بنجاح.", null, null, false)).thenReturn(true);
-
         service.tryDeliverReply(reply);
 
-        verify(conversations).dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(),
-                "تم تعديل الطلب ديالك بنجاح.", null, null, false);
-        verifyNoInteractions(evolution);
-        verify(repository).deleteById(69L);
+        verifyNoInteractions(conversations, evolution);
+        verify(repository).save(reply);
+        verify(repository, never()).deleteById(any());
+        assertThat(reply.isResolved()).isTrue();
         assertThat(reply.getAgentReply()).contains("CMD-000069");
     }
 
     @Test
-    void unavailableWhatsAppKeepsPendingReplyWithoutProviderDispatch() {
+    void unavailableWhatsAppCannotReviveAHistoricalAmbiguousReply() {
         FailedAgentReplyRepository repository = mock(FailedAgentReplyRepository.class);
         EvolutionApiService evolution = mock(EvolutionApiService.class);
         ConversationService conversations = mock(ConversationService.class);
@@ -76,16 +104,15 @@ class FailedAgentReplyServiceTest {
         reply.setSellerId(UUID.randomUUID());
         reply.setPhone("212600000000");
         reply.setAgentReply("Reply");
-        doThrow(new ResponseStatusException(HttpStatus.CONFLICT, "WHATSAPP_UNAVAILABLE"))
-                .when(conversations).dispatchWhatsAppAiReply(reply.getSellerId(), reply.getPhone(), "Reply", null, null, false);
-
         service.tryDeliverReply(reply);
 
-        verifyNoInteractions(evolution, repository, self);
+        verifyNoInteractions(evolution, conversations, self);
+        verify(repository).save(reply);
+        assertThat(reply.isResolved()).isTrue();
     }
 
     @Test
-    void explicitNoticeIntentIsPersistedAndReusedForGuardedRetry() {
+    void explicitNoticeIntentIsPreservedAsTerminalEvidenceWithoutRetry() {
         FailedAgentReplyRepository repository = mock(FailedAgentReplyRepository.class);
         EvolutionApiService evolution = mock(EvolutionApiService.class);
         ConversationService conversations = mock(ConversationService.class);
@@ -98,11 +125,12 @@ class FailedAgentReplyServiceTest {
         var saved = org.mockito.ArgumentCaptor.forClass(FailedAgentReply.class);
         verify(repository).save(saved.capture());
         assertThat(saved.getValue().isEscalationNotice()).isTrue();
-        when(conversations.dispatchWhatsAppAiReply(seller, "212600000000", "Notice", null, null, true)).thenReturn(true);
+        assertThat(saved.getValue().isResolved()).isTrue();
         saved.getValue().setId(1L);
         service.tryDeliverReply(saved.getValue());
-        verify(conversations).dispatchWhatsAppAiReply(seller, "212600000000", "Notice", null, null, true);
-        verify(repository).deleteById(1L);
+        verifyNoInteractions(conversations, evolution);
+        verify(repository, times(2)).save(saved.getValue());
+        verify(repository, never()).deleteById(any());
     }
 
     @Test
@@ -117,12 +145,13 @@ class FailedAgentReplyServiceTest {
         var reply = new FailedAgentReply();
         reply.setId(2L); reply.setSellerId(UUID.randomUUID()); reply.setPhone("212600000000"); reply.setAgentReply("Reply");
         service.tryDeliverReply(reply);
-        verify(repository).deleteById(2L);
-        verifyNoInteractions(evolution);
+        verify(repository).save(reply);
+        assertThat(reply.isResolved()).isTrue();
+        verifyNoInteractions(evolution, conversations);
     }
 
     @Test
-    void capturedConversationEpochIsPersistedAndRetriedWithoutLosingOwnership() {
+    void capturedConversationEpochIsPreservedWithoutInventingASourceForReplay() {
         FailedAgentReplyRepository repository = mock(FailedAgentReplyRepository.class);
         ConversationService conversations = mock(ConversationService.class);
         @SuppressWarnings("unchecked") ObjectProvider<FailedAgentReplyService> self = mock(ObjectProvider.class);
@@ -135,9 +164,11 @@ class FailedAgentReplyServiceTest {
         verify(repository).save(saved.capture());
         assertThat(saved.getValue().getAiConversationId()).isEqualTo(conversation);
         assertThat(saved.getValue().getAiEpoch()).isEqualTo(3L);
+        assertThat(saved.getValue().isResolved()).isTrue();
         saved.getValue().setId(3L);
         service.tryDeliverReply(saved.getValue());
-        verify(conversations).dispatchWhatsAppAiReply(seller, "212600000000", "Reply", null, null, false, conversation, 3L);
-        verify(repository).deleteById(3L);
+        verifyNoInteractions(conversations);
+        verify(repository, times(2)).save(saved.getValue());
+        verify(repository, never()).deleteById(any());
     }
 }

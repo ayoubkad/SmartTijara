@@ -24,6 +24,7 @@ import com.smarttijara.notification.SmsNotificationService;
 import com.smarttijara.webhook.WhatsAppRedisStatePublisher;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.UUID;
@@ -165,6 +166,23 @@ class MessageProcessingServiceTest {
         EvolutionWebhookPayload.WebhookMessage message = new EvolutionWebhookPayload.WebhookMessage(key, "Test", content, status);
         EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null);
         return new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
+    }
+
+    @Test
+    void persistsTheHttpIngressReceiptTimeBeforePublishingTheWorkerEvent() throws Exception {
+        Instant ingress = Instant.parse("2026-10-23T10:00:00Z");
+        Instant occurred = Instant.ofEpochSecond(1792749600);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"key\":{\"id\":\"" + messageId
+                + "\"},\"messageTimestamp\":1792749600}}");
+        when(historyService.recordIncomingMessage(eq(sellerId), eq(senderPhone), anyString(), eq(messageText),
+                anyString(), eq(messageId), eq(occurred), eq(ingress)))
+                .thenReturn(new com.smarttijara.conversation.ConversationHistoryService.InboundRouting(conversationId, 0));
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+        messageProcessingService.processIncomingMessage(sellerId, createPayload(null, messageText), raw, ingress);
+        var ordered = org.mockito.Mockito.inOrder(historyService, streamOperations);
+        ordered.verify(historyService).recordIncomingMessage(eq(sellerId), eq(senderPhone), anyString(), eq(messageText),
+                anyString(), eq(messageId), eq(occurred), eq(ingress));
+        ordered.verify(streamOperations).add(eq("chat:events"), any(Map.class));
     }
 
     @Test

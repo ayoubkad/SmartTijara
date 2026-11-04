@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Tuple, cast
 import redis.asyncio as aioredis
 from app.config import ALLOWED_MEDIA_TYPES, sanitize_log_value
 from app.customer_messages import sanitize_customer_message
+from app.checkout_context import gateway_json
 from app.metrics import CHAT_DEBOUNCE_TASKS, REDIS_STREAM_LAG, REDIS_STREAM_PENDING, CHAT_DEAD_LETTER_LENGTH
 
 log = logging.getLogger(__name__)
@@ -1005,6 +1006,7 @@ class ChatWorker:
                     message_id=last_effective_msg_id,
                     customer_context=customer_context,
                     ai_epoch=msg.ai_epoch,
+                    source_timestamp=msg.timestamp,
                 )
                 ai_data = await asyncio.wait_for(chat_with_agent(chat_req, deadline=deadline),
                                                  timeout=AI_INFERENCE_TIMEOUT_SECONDS)
@@ -1105,12 +1107,10 @@ class ChatWorker:
                         self._fallback_dispatch_result(sb_resp), ai_data.get("failure_category"))
             except httpx.HTTPStatusError as http_err:
                 if degraded:
-                    self._trace_fallback_dispatch(ai_data.get("request_id"), "WHATSAPP", "FAILED", ai_data.get("failure_category"))
-                    await self._sync_terminal_failure(seller_id, sender_phone)
-                    return
-                log.error(
-                    f"🚨 [Delivery Desync Panic] Failed to dispatch AI message to WhatsApp. Status: {http_err.response.status_code}. Correlation ID: {uuid.uuid4().hex[:8]}")
-                await self._send_managed_error_reply(seller_id, sender_phone, last_effective_msg_id, last_msg)
+                    self._trace_fallback_dispatch(ai_data.get("request_id"), "WHATSAPP", "UNKNOWN", ai_data.get("failure_category"))
+                # An HTTP error is not proof that the Gateway did not reserve or
+                # send this intent. Its durable result owns recovery.
+                log.warning("WHATSAPP_REPLY_DISPATCH result=UNKNOWN status=%s", http_err.response.status_code)
                 return
             except Exception as net_err:
                 if degraded:
@@ -1118,9 +1118,7 @@ class ChatWorker:
                     # its acknowledgement was lost. Never enqueue another text.
                     self._trace_fallback_dispatch(ai_data.get("request_id"), "WHATSAPP", "UNKNOWN", ai_data.get("failure_category"))
                     return
-                log.error(
-                    f"🚨 [Delivery Desync Panic] Network error dispatching AI message to Gateway. Error: {net_err}. Correlation ID: {uuid.uuid4().hex[:8]}")
-                await self._send_managed_error_reply(seller_id, sender_phone, last_effective_msg_id, last_msg)
+                log.warning("WHATSAPP_REPLY_DISPATCH result=UNKNOWN reason=%s", type(net_err).__name__)
                 return
 
         except ProviderGenerationError:
@@ -1218,7 +1216,7 @@ class ChatWorker:
             safe_request = "UNAVAILABLE"
         stage = {"STARTED": "AI_FALLBACK_SEND_STARTED", "SENT": "AI_FALLBACK_SEND_SUCCEEDED",
                  "FAILED": "AI_FALLBACK_SEND_FAILED"}.get(result, "AI_FALLBACK_DISPATCH_"+result)
-        safe_category = category if category in {"QUOTA_OR_RATE_LIMIT", "TEMPORARY_PROVIDER_ERROR", "TIMEOUT"} else "UNKNOWN"
+        safe_category = category if category in {"QUOTA_OR_RATE_LIMIT", "TEMPORARY_PROVIDER_ERROR", "TIMEOUT", "INVALID_RESPONSE"} else "UNKNOWN"
         log.info("event=ai_fallback_send request_id=%s channel=%s stage=%s result=%s failure_category=%s timestamp_ms=%d",
                  safe_request, channel, stage, result, safe_category, int(time.time()*1000),
                  extra={"safe_ai_trace": True})
@@ -1242,6 +1240,8 @@ class ChatWorker:
     async def _execute_instagram_batch(self, messages, deadline: Optional[float]):
         from app.main import ChatRequest, ChatMessageFragment, chat_with_agent
         from app.instagram_source_policy import partition_sources, media_dependent_question, safe_clarification, LEGACY_ATTACHMENT
+        from app.instagram_reply import (image_unavailable_reply, instagram_order_receipt, instagram_product_image,
+                                         instagram_image_delivery_content, instagram_image_not_attempted)
 
         message = messages[0]
         request_id = message.request_id
@@ -1270,7 +1270,7 @@ class ChatWorker:
                                        json=claim_payload,
                                        timeout=INTERNAL_HTTP_TIMEOUT_SECONDS)
             response.raise_for_status()
-            turn = response.json()
+            turn = gateway_json(response)
             self._trace_instagram(turn.get("requestId", request_id), "AI_BATCH_CLAIM_COMPLETED",
                                   "CLAIMED" if turn.get("result") == "CLAIMED" else "SKIPPED",
                                   int((time.monotonic()-claim_started)*1000))
@@ -1364,6 +1364,11 @@ class ChatWorker:
             if "غادي نحولك لواحد من فريقنا" in reply:
                 await self._fail_instagram_turn(message, request_id, "AI_HANDOFF")
                 return
+            receipt = instagram_order_receipt(result, message.seller_id, str(message.conversation_id))
+            product_image = instagram_product_image(result) if receipt is None else None
+            media_proposed = result.get("media_url") is not None or result.get("media_type") is not None
+            if media_proposed:
+                reply = image_unavailable_reply(semantic_text)
             # One provider text send. A codepoint is never split at the 1000-byte
             # boundary, and excess text never creates additional Meta messages.
             reply = sanitize_customer_message(reply)
@@ -1378,24 +1383,36 @@ class ChatWorker:
             degraded = result.get("generation_outcome") == "DEGRADED"
             if degraded:
                 self._trace_fallback_dispatch(request_id, "INSTAGRAM", "STARTED", result.get("failure_category"))
+            reply_payload = {"sellerId": message.seller_id, "channel": "INSTAGRAM",
+                             "conversationId": str(message.conversation_id), "sourceMessageId": message.message_id,
+                             "requestId": str(request_id), "agentReply": reply,
+                             "generationOutcome": result.get("generation_outcome", "SUCCESS"),
+                             "failureCategory": result.get("failure_category") if degraded else None}
+            if not degraded and receipt is not None:
+                reply_payload["orderId"] = receipt["id"]
+            elif product_image is not None:
+                reply_payload.update(product_image)
             send_response = await self._post(f"{self._gateway_base_url()}/api/internal/chat/send-reply",
-                                            json={"sellerId": message.seller_id, "channel": "INSTAGRAM",
-                                                  "conversationId": str(message.conversation_id),
-                                                  "sourceMessageId": message.message_id,
-                                                  "requestId": str(request_id), "agentReply": reply,
-                                                  "generationOutcome": result.get("generation_outcome", "SUCCESS"),
-                                                  "failureCategory": result.get("failure_category") if degraded else None},
+                                            json=reply_payload,
                                             timeout=DISPATCH_HTTP_TIMEOUT_SECONDS)
             send_response.raise_for_status()
+            if product_image is not None and instagram_image_not_attempted(send_response, reply_payload):
+                # The Gateway committed the owned claim's terminal failure before
+                # returning this proof. Do not send again or overwrite its state.
+                self._trace_instagram(request_id, "OUTBOUND_GATEWAY", "NOT_ATTEMPTED")
+                return
             if degraded:
                 self._trace_fallback_dispatch(request_id, "INSTAGRAM", self._fallback_dispatch_result(send_response),
                                              result.get("failure_category"))
             self._trace_instagram(request_id, "OUTBOUND_GATEWAY", self._fallback_dispatch_result(send_response))
+            delivered_image_content = instagram_image_delivery_content(send_response) if product_image is not None else None
             if (not degraded and self._fallback_dispatch_result(send_response) == "SENT"
-                    and "product_reference" in result):
+                    and "product_reference" in result
+                    and (not media_proposed or delivered_image_content is not None)):
                 from app.main import remember_presented_product
                 await remember_presented_product(request,
-                    None if presentation_truncated else result["product_reference"], reply)
+                    None if presentation_truncated else result["product_reference"],
+                    delivered_image_content if product_image is not None else reply)
         except (asyncio.TimeoutError, TimeoutError):
             if dispatch_started:
                 # The gateway owns durable send outcome. Its HTTP response may

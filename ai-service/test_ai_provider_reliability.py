@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 from google.genai import types
 from app import main
+from whatsapp_test_support import approved_purchase_transport
 from test_instagram_ai import ai_request
 from test_instagram_context import answer
 
@@ -32,11 +33,14 @@ def failure(status):
 
 @pytest.fixture(autouse=True)
 def configured_provider(monkeypatch):
+    """Isolate provider retry accounting from separately tested semantic vetoes."""
     monkeypatch.setenv('MOCK_DELIVERY_MODE', 'false')
     monkeypatch.delenv('BACKUP_LLM_API_KEY', raising=False)
     monkeypatch.delenv('BACKUP_LLM_URL', raising=False)
     with patch.object(main, 'check_and_increment_daily_quota', AsyncMock()), \
          patch.object(main, 'ai_provider_slot', slot), \
+         patch.object(main, 'review_cart_completeness', AsyncMock(return_value=True)), \
+         patch.object(main, 'review_informational_reply', AsyncMock(return_value=True)), \
          patch.object(main, '_provider_retry_wait', return_value=(0.01, 'TEST_BACKOFF')):
         yield
 
@@ -182,12 +186,18 @@ async def test_read_only_tool_timeout_is_observable_and_not_replayed(caplog):
 ])
 async def test_completed_tool_then_final_model_retry_never_reexecutes_tool(channel, tool_name):
     from test_shared_fallback import generate
+    from app.channel_capabilities import OrderToolOutcome
     args = ({'query': 'SYNTHETIC_PRODUCT'} if tool_name == 'search_store' else
             {'items':[{'product_id':'synthetic-product','quantity':1}],
              'delivery_phone':'212600000001','delivery_name':'SYNTHETIC',
              'city':'Marrakech','address':'SYNTHETIC'})
     if tool_name == 'submit_order':
         args['confirmation'] = dict(intent='CONFIRM_ORDER', explicit_approval=True, requested_changes=False, ambiguous=False)
+        args['items'] = [dict(product_id='dfc1efb4-28b9-42b0-804d-9971f96ec441',
+                            product_name='Synthetic item', quantity=1, agreed_unit_price=10.0)]
+    purchase = (approved_purchase_transport(args['items'], [dict(id=args['items'][0]['product_id'],
+                    name='Synthetic item', price=10)], args, initial_delivery={})
+                if tool_name == 'submit_order' else nullcontext())
     fc=NS(name=tool_name,args=args)
     initial=NS(candidates=[NS(content=NS(role='model',parts=[NS(function_call=fc)]))])
     attempts=iter([initial,failure(503),answer()])
@@ -204,10 +214,12 @@ async def test_completed_tool_then_final_model_retry_never_reexecutes_tool(chann
          patch.object(main,'get_langfuse',return_value=None), \
          patch.object(main,'has_product_intent',return_value=False), \
          patch.object(main,'guard_tool',return_value=None), \
-         patch.object(main,'resolve_and_anchor_order_items',AsyncMock(return_value={'outcome':'SUCCESS','items':[]})), \
-         patch.object(main,'submit_order_to_gateway',AsyncMock(return_value='SYNTHETIC_DURABLE_TOOL_RESULT')) as submit, \
+         patch.object(main,'resolve_and_anchor_order_items',AsyncMock(return_value={'outcome':'SUCCESS','items':args.get('items',[])})), \
+         patch.object(main,'review_mutation',AsyncMock(return_value=True)), \
+         patch.object(main,'submit_order_to_gateway',AsyncMock(return_value=OrderToolOutcome(
+             'SYNTHETIC_DURABLE_TOOL_RESULT', outcome='BUSINESS_REJECTION'))) as submit, \
          patch.object(main,'amend_order_to_gateway',AsyncMock(return_value='SYNTHETIC_DURABLE_TOOL_RESULT')) as amend, \
-         patch.object(main.vector_db,'search_store_products',AsyncMock(return_value=[])) as search:
+         patch.object(main.vector_db,'search_store_products',AsyncMock(return_value=[])) as search, purchase:
         result = await generate(channel, message='synthetic request catalogue')
     selected = {'submit_order': submit, 'amend_order': amend, 'search_store': search}[tool_name]
     selected.assert_awaited_once()
@@ -215,6 +227,10 @@ async def test_completed_tool_then_final_model_retry_never_reexecutes_tool(chann
         if tool is not selected:
             tool.assert_not_awaited()
     assert result['generation_outcome'] == 'SUCCESS'
+    if tool_name == 'submit_order':
+        assert len(snapshots) == 1
+        assert result['agent_reply'] == 'SYNTHETIC_DURABLE_TOOL_RESULT'
+        return
     assert len(snapshots)==3
     # Final invocation retries its existing function response, never initial input.
     assert len(snapshots[1])==len(snapshots[2])==3

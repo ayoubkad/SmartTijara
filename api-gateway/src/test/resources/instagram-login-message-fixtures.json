@@ -132,7 +132,7 @@
         ]
       }
     },
-    "expectedKind": "UNSUPPORTED_MEDIA",
+    "expectedKind": "SUPPORTED_MEDIA",
     "expectedSubtype": "IMAGE",
     "expectedAttachmentCount": 1
   },

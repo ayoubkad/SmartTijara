@@ -16,7 +16,7 @@ IG_ORDER_REJECTION = "INSTAGRAM_AI_ORDER_UNSUPPORTED"
 IG_ORDER_INSTRUCTION = """<instagram_order_capabilities>
 Instagram uses the shared checkout/order pipeline. Collect the actual product, quantity, recipient name, delivery phone, city and address from this conversation.
 The Instagram participant/account identifier is never a phone number. Never invent any delivery field or use a username as a phone.
-When all fields have been supplied by the customer, call prepare_checkout to obtain an authoritative catalog quote and confirmation summary. Preparing checkout never creates an order.
+Call prepare_checkout when the customer selects products and quantities, including an unambiguous contextual follow-up. It persists the reviewed selection before delivery is complete. Omit unknown delivery fields and ask naturally for them. Only when all delivery fields have been supplied by the customer does the adapter obtain an authoritative Gateway quote and confirmation summary. Preparing checkout never creates an order.
 For prepare_checkout, purchase_intent describes the contextual purchase proposal with exactly intent and ambiguous, without identifiers. NEW_PURCHASE_INTENT with ambiguous=false means the customer is starting an independent purchase, interpreted from the full chronological conversation and any preceding product discovery. It does not require a fixed phrase or the word "new". A product choice or request for delivery before its new summary can express purchase intent, never CONFIRM_ORDER.
 Use FOLLOW_UP for discussion or status of an existing order. Use UNCLEAR with ambiguous=true for a refusal, requested change, question, conditional or conflicting response, or insufficient evidence of an independent purchase. A prior checkout's approval never starts or confirms another checkout. Starting a purchase only prepares a fresh summary; explicit approval after that summary is sent remains required.
 Only the gateway can decide that the customer explicitly confirmed a previously SENT canonical summary. submit_order is available ONLY when the authoritative checkout context is READY for this exact customer turn.
@@ -69,7 +69,7 @@ def instagram_order_instruction(channel, checkout_context=None):
         state = "NONE"
     extra = ("The gateway verified the customer confirmation for this exact source turn. Call submit_order; its canonical stored command cannot be changed by tool arguments."
              if state == "READY" else
-             "submit_order is unavailable for this turn. Collect missing delivery fields and use prepare_checkout for a complete candidate; ask the customer to confirm the resulting summary.")
+             "submit_order is unavailable for this turn. Use prepare_checkout to preserve selected products and quantities, collect missing delivery fields, then ask the customer to confirm the resulting canonical summary.")
     return IG_ORDER_INSTRUCTION + "\nAUTHORITATIVE_CHECKOUT_STATE=" + state + "\n" + extra
 
 

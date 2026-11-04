@@ -3,6 +3,8 @@ package com.smarttijara.conversation;
 import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.instagram.InstagramProperties;
 import com.smarttijara.instagram.InstagramSourceMetadata;
+import com.smarttijara.instagram.InstagramMessageAttachment;
+import com.smarttijara.instagram.InstagramProductImageDelivery;
 import com.smarttijara.order.CheckoutContextService;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -48,6 +50,14 @@ public class ConversationAiTurnService {
     private final AtomicBoolean dispatching = new AtomicBoolean();
     private AiReplyMetrics replyMetrics;
     private CheckoutContextService checkoutContext;
+    private ConversationMediaRepository media;
+    private InstagramProductImageDelivery productImages;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMedia(ConversationMediaRepository media, InstagramProductImageDelivery productImages) {
+        this.media = media;
+        this.productImages = productImages;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setCheckoutContext(CheckoutContextService checkoutContext) { this.checkoutContext = checkoutContext; }
@@ -122,6 +132,7 @@ public class ConversationAiTurnService {
                         return (UUID) row.get("ai_request_id");
                     }
                     event.put("messageType", sourceMetadata.semanticText() ? "text"
+                            : sourceMetadata.kind() == InstagramSourceMetadata.Kind.SUPPORTED_MEDIA ? "image"
                             : sourceMetadata.kind() == InstagramSourceMetadata.Kind.UNKNOWN_EVENT ? "unknown" : "unsupported");
                     event.put("sourceKind", sourceMetadata.kind().name());
                     event.put("sourceSubtype", sourceMetadata.subtype().name());
@@ -277,9 +288,7 @@ public class ConversationAiTurnService {
                             request.conversationId(), fresh.get(0).messageId(), batchId));
             return new BatchClaimResponse("CLAIMED", "AI_MANAGED", batchId,
                     ConversationDTOs.ConversationSummary.fromEntity(conversation, 0), history,
-                    chronologicalSources.stream().map(item -> new SourceMessage(item.messageId(), item.source().content(), item.source().occurredAt(),
-                            item.source().metadata().kind().name(), item.source().metadata().subtype().name(),
-                            item.source().metadata().attachmentCount())).toList(),
+                    chronologicalSources.stream().map(item -> sourceMessage(request.sellerId(), request.conversationId(), item)).toList(),
                     fresh.get(0).messageId(), checkout,
                     checkoutIntakeHistory(conversation, first.id(), earliestTurn.occurredAt()));
         });
@@ -376,11 +385,87 @@ public class ConversationAiTurnService {
 
     public String sendReply(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId,
             String text, AiReplyMetadata metadata) {
+        return sendReply(sellerId, conversationId, sourceMessageId, requestId, text, metadata, null, false);
+    }
+
+    public String sendProductImage(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId,
+            UUID productId, String imageUrl, AiReplyMetadata metadata) {
+        InstagramProductImageDelivery.ProductImage productImage;
+        try {
+            if (!properties.isMediaEnabled() || productImages == null || media == null || metadata.degraded())
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "INSTAGRAM_IMAGE_UNAVAILABLE");
+            productImage = productImages.prepare(sellerId, productId, imageUrl);
+        } catch (RuntimeException preparationFailure) {
+            return rejectProductImage(sellerId, conversationId, sourceMessageId, requestId);
+        }
+        return sendReply(sellerId, conversationId, sourceMessageId, requestId, productImage.content(), metadata, productImage, false);
+    }
+
+    /** Prove non-attempt only while excluding every competing reservation for this owned source. */
+    public String rejectProductImage(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId) {
+        if (requestId == null || sourceMessageId == null || sourceMessageId.isBlank())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_AI_REPLY");
+        return independentTransaction.execute(tx -> {
+            Conversation conversation = owned(sellerId, conversationId);
+            Source source = source(sellerId, conversationId, sourceMessageId);
+            if (source == null || !requestId.equals(source.requestId()))
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "AI_SOURCE_UNAVAILABLE");
+            requireCanonicalSource(sellerId, conversationId, source, requestId);
+            if (!"GENERATING".equals(source.status())) return "SKIPPED";
+            Boolean reserved = jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM conversation_messages
+                        WHERE seller_id=? AND conversation_id=? AND source_message_id=? AND role='AI')
+                    """, Boolean.class, sellerId, conversationId, sourceMessageId);
+            if (!Boolean.FALSE.equals(reserved)) return "SKIPPED";
+            markBatch(sellerId, conversationId, requestId, "FAILED");
+            escalate(conversation);
+            stage("INSTAGRAM_MEDIA_SEND_FAILED", requestId, "NOT_ATTEMPTED", "MEDIA_PRE_SEND_REJECTED");
+            return "NOT_ATTEMPTED";
+        });
+    }
+
+    public String sendOrderReceipt(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId,
+            UUID orderId, String languageHint, AiReplyMetadata metadata) {
+        if (metadata.degraded()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_ORDER_RECEIPT");
+        List<String> receipts = jdbc.query("""
+                SELECT o.order_number,o.total_amount,o.currency FROM orders o JOIN conversations c ON c.id=o.conversation_id AND c.seller_id=o.seller_id
+                WHERE o.id=? AND o.seller_id=? AND o.conversation_id=? AND o.status='CONFIRMED' AND c.channel='INSTAGRAM'
+                    AND c.checkout_context->>'orderId'=? AND c.checkout_context->>'integrationId'=c.integration_id::text
+                    AND EXISTS(SELECT 1 FROM seller_integrations i WHERE i.id=c.integration_id
+                        AND (c.checkout_context->>'generation')::bigint=i.connection_generation)
+                """, (row, index) -> {
+                    var amount = row.getBigDecimal("total_amount");
+                    if (amount == null || amount.signum() < 0 || !"MAD".equals(row.getString("currency")))
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_ORDER_RECEIPT");
+                    String number = "#CMD-" + String.format(java.util.Locale.ROOT, "%06d", row.getLong("order_number"));
+                    String total = amount.setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString() + " MAD";
+                    if (languageHint != null && languageHint.matches("(?s).*[\\p{IsArabic}].*"))
+                        return "تم تسجيل وتأكيد طلبك " + ".\nالمجموع: " + total;
+                    if (languageHint != null && languageHint.toLowerCase(java.util.Locale.ROOT).contains("your order"))
+                        return "Your order " + number + " has been recorded and confirmed.\nTotal: " + total;
+                    return "Votre commande " + number + " a été enregistrée et confirmée.\nTotal : " + total;
+                }, orderId, sellerId, conversationId, orderId.toString());
+        if (receipts.size() != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_ORDER_RECEIPT");
+        String result = sendReply(sellerId, conversationId, sourceMessageId, requestId, receipts.get(0), metadata, null, true);
+        if ("SENT".equals(result)) stage("INSTAGRAM_ORDER_CONFIRMATION_SENT", requestId, result, "PERSISTED_ORDER_RECEIPT");
+        return result;
+    }
+
+    public String deliveredContent(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId) {
+        return jdbc.query("""
+                SELECT content FROM conversation_messages WHERE seller_id=? AND conversation_id=? AND source_message_id=?
+                    AND ai_request_id=? AND role='AI' AND delivery_status='SENT'
+                """, (row, index) -> row.getString("content"), sellerId, conversationId, sourceMessageId, requestId)
+                .stream().findFirst().orElse(null);
+    }
+
+    private String sendReply(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId,
+            String text, AiReplyMetadata metadata, InstagramProductImageDelivery.ProductImage productImage, boolean verifiedReceipt) {
         metadata = AiReplyMetadata.from(metadata.generationOutcome(), metadata.failureCategory());
         final AiReplyMetadata classification = metadata;
         if (requestId == null || text == null || text.isBlank() || text.length() > 8000)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_AI_REPLY");
-        String reply = CustomerMessageSanitizer.forCustomer(text);
+        String reply = verifiedReceipt ? text : CustomerMessageSanitizer.forCustomer(text);
         Prepared prepared = independentTransaction.execute(tx -> {
             Conversation conversation = owned(sellerId, conversationId);
             Source source = source(sellerId, conversationId, sourceMessageId);
@@ -400,6 +485,8 @@ public class ConversationAiTurnService {
                     reply, Timestamp.from(now), sourceMessageId, requestId, requestId.toString(),
                     classification.generationOutcome(), classification.failureCategory());
             if (inserted == 0) return null;
+            if (productImage != null) media.attachProduct(sellerId, conversationId, temporaryId, productImage.productId(),
+                    productImage.url(), productImage.mimeType(), productImage.sizeBytes());
             jdbc.update("UPDATE conversation_messages SET ai_updated_at=NOW() WHERE seller_id=? AND conversation_id=? AND ai_request_id=? AND role='CUSTOMER'",
                     sellerId, conversationId, requestId);
             publishReplyUpdate(conversation, temporaryId, reply, "SENDING", now, requestId.toString(), classification);
@@ -416,15 +503,20 @@ public class ConversationAiTurnService {
             Conversation conversation = owned(sellerId, conversationId);
             Source source = source(sellerId, conversationId, sourceMessageId);
             if (source == null || !requestId.equals(source.requestId()) || !"GENERATING".equals(source.status())
-                    || !properties.isEnabled() || !eligible(conversation)) {
+                    || !properties.isEnabled() || !eligible(conversation) || !connected(conversation)) {
                 finishFailed(conversation, source, prepared, reply, requestId, "CONVERSATION_NOT_AI_MANAGED", false);
                 return "SKIPPED";
             }
             stage("INSTAGRAM_SEND_STARTED", requestId, "STARTED", "AI_MANAGED");
             if (classification.degraded()) stage("AI_FALLBACK_SEND_STARTED", requestId, "STARTED", classification.failureCategory());
+            boolean providerAttempted = false;
             try {
-                String providerId = sender.sendText(sellerId, conversation.getIntegrationId(),
-                        conversation.getProviderExternalId(), reply, conversation.getLastCustomerMessageAt());
+                if (productImage != null) productImages.verifyCurrent(sellerId, productImage);
+                if (productImage != null) stage("INSTAGRAM_MEDIA_SEND_STARTED", requestId, "STARTED", "CATALOG_IMAGE");
+                providerAttempted = true;
+                String providerId = productImage == null
+                        ? sender.sendText(sellerId, conversation.getIntegrationId(), conversation.getProviderExternalId(), reply, conversation.getLastCustomerMessageAt())
+                        : sender.sendImage(sellerId, conversation.getIntegrationId(), conversation.getProviderExternalId(), productImage.url(), conversation.getLastCustomerMessageAt());
                 if (providerId == null || providerId.isBlank() || providerId.length() > 512)
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "INVALID_PROVIDER_MESSAGE_ID");
                 int updated = jdbc.update("""
@@ -436,11 +528,13 @@ public class ConversationAiTurnService {
                 publishReplyUpdate(conversation, providerId, reply, "SENT", prepared.occurredAt(), requestId.toString(), classification);
                 return "SENT";
             } catch (RuntimeException failure) {
+                if (productImage != null) stage("INSTAGRAM_MEDIA_SEND_FAILED", requestId, "FAILED", safeSendReason(failure));
                 finishFailed(conversation, source, prepared, reply, requestId, safeSendReason(failure), true);
-                return "UNKNOWN";
+                return providerAttempted ? "UNKNOWN" : "NOT_ATTEMPTED";
             }
         });
         if ("SENT".equals(sendOutcome)) {
+            if (productImage != null) stage("INSTAGRAM_MEDIA_SEND_SUCCESS", requestId, "SENT", "PROVIDER_ACCEPTED");
             stage("INSTAGRAM_SEND_SUCCESS", requestId, "SENT", "PROVIDER_ACCEPTED");
             if (classification.degraded()) stage("AI_FALLBACK_SEND_SUCCEEDED", requestId, "SENT", classification.failureCategory());
             if (replyMetrics != null) replyMetrics.sent("INSTAGRAM", classification);
@@ -680,7 +774,19 @@ public class ConversationAiTurnService {
     public record HistoryMessage(String role, String content, Instant createdAt) {
         public HistoryMessage(String role, String content) { this(role, content, null); }
     }
-    public record SourceMessage(String id, String content, Instant createdAt, String sourceKind, String sourceSubtype, Integer attachmentCount) {
+    private SourceMessage sourceMessage(UUID sellerId, UUID conversationId, BoundSource item) {
+        var attachments = media == null ? List.<InstagramMessageAttachment>of() : media.attachments(sellerId, conversationId, item.messageId());
+        return new SourceMessage(item.messageId(), item.source().content(), item.source().occurredAt(),
+                item.source().metadata().kind().name(), item.source().metadata().subtype().name(), item.source().metadata().attachmentCount(),
+                attachments.isEmpty() ? null : attachments,
+                attachments.isEmpty() ? null : attachments.stream().mapToLong(InstagramMessageAttachment::revision).sum());
+    }
+
+    public record SourceMessage(String id, String content, Instant createdAt, String sourceKind, String sourceSubtype, Integer attachmentCount,
+            List<InstagramMessageAttachment> attachments, Long mediaRevision) {
+        public SourceMessage(String id, String content, Instant createdAt, String sourceKind, String sourceSubtype, Integer attachmentCount) {
+            this(id, content, createdAt, sourceKind, sourceSubtype, attachmentCount, null, null);
+        }
         public SourceMessage(String id, String content, Instant createdAt) { this(id, content, createdAt, null, null, null); }
     }
     private record Source(long id, String content, Instant occurredAt, String status, UUID requestId, Instant updatedAt,

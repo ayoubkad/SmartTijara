@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app import main
+from app.pending_basket import PendingBasketStore
 from app.chat_worker import chat_worker
+from test_pending_basket import MemoryRedis
 from test_instagram_ai import buffered, claim, response
 from test_instagram_sequential_orders import NEW_PURCHASE, fresh_context
 
@@ -27,6 +29,14 @@ SUMMARY = 'Synthetic new summary; please confirm.'
 @pytest.fixture(autouse=True)
 async def seed_database():
     yield  # Never connects to an existing DB in this module.
+
+
+@pytest.fixture(autouse=True)
+def isolated_semantic_veto():
+    """Keep identity proofs isolated; dedicated suites exercise real semantic vetoes."""
+    with patch.object(main, "review_cart_completeness", AsyncMock(return_value=True)), \
+         patch.object(main, "review_informational_reply", AsyncMock(return_value=True)):
+        yield
 
 
 def answer(tool=None, args=None, product=PRODUCT, reply='Synthetic product presentation'):
@@ -58,6 +68,7 @@ def io():
     quote = dict(status='AWAITING_CONFIRMATION', summary=SUMMARY,
                  checkoutId='e72ea7e9-92e3-465e-aae4-bf19a69b8e17')
     with ExitStack() as stack:
+        stack.enter_context(patch.object(main, "PendingBasketStore", return_value=PendingBasketStore(MemoryRedis())))
         def mock(owner, name, **kw):
             return stack.enter_context(patch.object(owner, name, AsyncMock(**kw)))
         yield NS(cache=cache,
@@ -69,7 +80,7 @@ def io():
             lookup=mock(main.postgres_db, 'get_products_by_ids', side_effect=owned),
             page=mock(main.postgres_db, 'get_seller_products', return_value=CATALOG),
             model=mock(main, 'call_gemini_with_retry'),
-            post=mock(main, 'http_post', return_value=NS(status_code=200, json=lambda: quote)))
+            post=mock(main, 'http_post', return_value=NS(status_code=200, json=lambda **kwargs: quote)))
 
 
 @pytest.mark.asyncio

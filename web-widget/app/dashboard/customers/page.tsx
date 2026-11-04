@@ -52,7 +52,7 @@ import { ChannelTabs } from './components/ChannelTabs';
 import { conversationChannel, channelLabel } from './utils/channelNavigation';
 import { conversationIdKey } from './utils/conversationIdKey';
 import { getMessagePresentation } from './utils/messagePresentation';
-import { upsertDeliveryMessage } from './utils/upsertDeliveryMessage';
+import { upsertDeliveryMessage, upsertMediaMessage } from './utils/upsertDeliveryMessage';
 import { useConversationStream } from './hooks/useConversationStream';
 import { ConversationRow } from './components/ConversationRow';
 import { CustomerHeader } from './components/CustomerHeader';
@@ -166,7 +166,7 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
       let newMap = new Map(state);
       action.messages.forEach((msg, idx) => {
         const id = msg.id || `msg-init-${idx}-${msg.createdAt || Date.now()}`;
-        const reconciled = upsertDeliveryMessage(newMap, { ...msg, id });
+        const reconciled = upsertDeliveryMessage(newMap, { ...msg, id }) ?? upsertMediaMessage(newMap, { ...msg, id });
         if (reconciled) {
           newMap = reconciled;
           return;
@@ -179,7 +179,7 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
       let newMap = new Map(state);
       action.messages.forEach((msg, idx) => {
         const id = msg.id || `msg-page-${idx}-${msg.createdAt || Date.now()}`;
-        const reconciled = upsertDeliveryMessage(newMap, { ...msg, id });
+        const reconciled = upsertDeliveryMessage(newMap, { ...msg, id }) ?? upsertMediaMessage(newMap, { ...msg, id });
         if (reconciled) {
           newMap = reconciled;
           return;
@@ -191,7 +191,7 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
     case 'UPSERT': {
       const { message } = action;
       if (!message.id) return state;
-      const reconciled = upsertDeliveryMessage(state, message);
+      const reconciled = upsertDeliveryMessage(state, message) ?? upsertMediaMessage(state, message);
       if (reconciled) {
         if (reconciled === state) return state;
         markRealtime('state_updated_at', message.id);
@@ -553,7 +553,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       if (deletedConversationIds.current.has(convKey)) return;
       updateMessagePreview(conversationId, message);
 
-      if (conversationIdKey(selectedIdRef.current) === convKey && message.role && message.content?.trim()) {
+      if (conversationIdKey(selectedIdRef.current) === convKey && message.role && (message.content?.trim() || message.attachments?.length)) {
         dispatchMessages({ type: 'UPSERT', message, conversationId });
       }
       if (selectedIdRef.current === conversationId) void queryClient.invalidateQueries({ queryKey: customerOrderQueryKey(session, conversationId) });
@@ -1033,7 +1033,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                                         <span>{currDateStr}</span>
                                       </div>
                                   )}
-                                  <ChatBubble message={message} {...getMessagePresentation(messages, index)} />
+                                  <ChatBubble message={message} conversationId={selectedConversation.id} {...getMessagePresentation(messages, index)} />
                                 </React.Fragment>
                             );
                           })}

@@ -127,12 +127,21 @@ public class InstagramApiClient {
     }
 
     public String sendText(String accountId, String recipientId, String text, String accessToken) {
+        return sendMessage(accountId, recipientId, Map.of("text", text), accessToken);
+    }
+
+    public String sendImage(String accountId, String recipientId, String imageUrl, String accessToken) {
+        return sendMessage(accountId, recipientId,
+                Map.of("attachment", Map.of("type", "image", "payload", Map.of("url", imageUrl))), accessToken);
+    }
+
+    private String sendMessage(String accountId, String recipientId, Map<String, Object> message, String accessToken) {
         var responseStatus = new AtomicInteger();
         try {
             JsonNode result = request(() -> {
                 var response = client.post().uri(graph(accountId + "/messages", Map.of()))
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken).contentType(MediaType.APPLICATION_JSON)
-                        .body(Map.of("recipient", Map.of("id", recipientId), "message", Map.of("text", text)))
+                        .body(Map.of("recipient", Map.of("id", recipientId), "message", message))
                         .retrieve().onStatus(status -> !status.isError(),
                                 (request, httpResponse) -> responseStatus.set(httpResponse.getStatusCode().value()))
                         .toEntity(JsonNode.class);

@@ -199,6 +199,10 @@ def test_historical_explicit_customer_reference_is_accepted_only_internally():
     ("amend_order", "bdel quantité f ASUS ROG Zephyrus G14"),
 ])
 async def test_single_and_batch_tool_calls_keep_id_while_final_response_hides_it(batch, tool, customer_text):
+    from app import main
+    from app.checkout_context import order_outcome
+    from whatsapp_test_support import approved_purchase_transport
+    from test_whatsapp_purchase import decision
     args = {"order_number": ORDER, "desired_items": [{"product_id": PRODUCT, "quantity": 2}]} if tool == "amend_order" else {
         "delivery_name": "Client", "delivery_phone": "212712345678", "city": "Casa", "address": "Centre",
         "items": [{"product_id": PRODUCT, "product_name": "ASUS ROG Zephyrus G14", "quantity": 1}],
@@ -219,24 +223,36 @@ async def test_single_and_batch_tool_calls_keep_id_while_final_response_hides_it
         mock("redis_store.get_value", return_value=None)
         mock("redis_store.set_value")
         mock("postgres_db.get_products_by_ids", return_value=[{"id": PRODUCT, "name": "ASUS ROG Zephyrus G14", "price": 18700}])
-        submit = mock("submit_order_to_gateway", return_value="تم تسجيل طلبك بنجاح.")
+        receipt = dict(id="d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10", orderNumber=ORDER,
+                       sellerId=SELLER, conversationId=CONVERSATION, status="CONFIRMED", duplicate=False)
+        success = order_outcome("SUCCESS", receipt=receipt, channel="WHATSAPP")
+        submit = mock("submit_order_to_gateway", return_value=success)
         amend = mock("amend_order_to_gateway", return_value=json.dumps({"orderNumber": ORDER, "amended": True}))
+        if tool == "submit_order":
+            # Completion after source-bound approval; a selection alone cannot authorize.
+            stack.enter_context(approved_purchase_transport(args["items"],
+                [{"id": PRODUCT, "name": "ASUS ROG Zephyrus G14", "price": 18700}], args, initial_delivery={}))
+            customer_text = "Client, Casa, Centre, 212712345678"
+            llm.side_effect = [model_response(tool=tool, args=args), decision("CONTINUE")]
         if batch:
             message = BufferedMessage(type="text", content=customer_text, timestamp=1000, seller_id=SELLER,
                                       sender_phone="212612345678", message_id="M2")
-            result = await chat_with_agent_batch([message], SELLER, "212612345678", conversation_id=CONVERSATION)
+            result = await main.chat_with_agent_batch([message], SELLER, "212612345678", conversation_id=CONVERSATION)
         else:
-            result = await chat_with_agent(ChatRequest(seller_id=SELLER, user_id="212612345678", message=customer_text,
+            result = await main.chat_with_agent(ChatRequest(seller_id=SELLER, user_id="212612345678", message=customer_text,
                                                        conversation_id=CONVERSATION, message_id="M2"))
     assert "CMD-" not in result["agent_reply"]
-    assert "18 700 MAD" in result["agent_reply"]
     if tool == "amend_order":
+        assert "18 700 MAD" in result["agent_reply"]
         amend.assert_awaited_once()
         assert amend.call_args.args[-1]["order_number"] == ORDER
         assert ORDER in str(llm.call_args_list[-1].kwargs["contents"][-1].parts[0].function_response.response)
         submit.assert_not_awaited()
     else:
         submit.assert_awaited_once()
+        assert result["agent_reply"] == str(success)
+        assert submit.await_args.kwargs["purchase_context"]["status"] == "APPROVED"
+        assert success.receipt["orderNumber"] == ORDER
 
 
 @pytest.mark.parametrize("batch", [False, True])

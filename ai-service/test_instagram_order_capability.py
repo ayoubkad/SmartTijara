@@ -13,6 +13,15 @@ from app.channel_capabilities import (
 from test_instagram_ai import ai_request
 
 
+@pytest.fixture(autouse=True)
+def isolated_semantic_veto():
+    """Keep capability proofs isolated; dedicated suites exercise real semantic vetoes."""
+    from app import main
+    with patch.object(main, "review_cart_completeness", AsyncMock(return_value=True)), \
+         patch.object(main, "review_informational_reply", AsyncMock(return_value=True)):
+        yield
+
+
 def model_reply(text):
     return NS(candidates=[NS(content=NS(role="model", parts=[NS(function_call=None,
                                                                text=json.dumps({"reply_text": text}))]))])
@@ -260,4 +269,4 @@ async def test_whatsapp_successful_gateway_receipt_behavior_is_unchanged():
             items=[{"product_id": "dfc1efb4-28b9-42b0-804d-9971f96ec441", "product_name": "Synthetic item", "quantity": 1}],
         )
     assert isinstance(reply, OrderToolOutcome) and reply.outcome == "SUCCESS"
-    assert reply == "تم تسجيل طلبك بنجاح. سيتم التواصل معك قريباً لتأكيد التوصيل."
+    assert reply == "تسجلات الطلبية ديالك بنجاح!\nغادي نتواصلو معاك قريباً باش نأكدو التوصيل."

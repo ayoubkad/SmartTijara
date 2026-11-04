@@ -6,6 +6,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Set;
+import java.util.List;
+import java.util.ArrayList;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 
 /** Instagram Login shapes documented at instagram-platform/webhooks/examples. Never fetches media. */
@@ -15,7 +18,10 @@ public final class InstagramInboundClassifier {
             "is_deleted", "is_unsupported", "quick_reply", "reply_to", "referral");
     private InstagramInboundClassifier() {}
 
-    public record Classified(InstagramSourceMetadata metadata, String content) {}
+    public record Classified(InstagramSourceMetadata metadata, String content,
+            List<InstagramMessageAttachment.Descriptor> attachments) {
+        public Classified(InstagramSourceMetadata metadata, String content) { this(metadata, content, List.of()); }
+    }
 
     public static Classified classify(JsonNode event) {
         JsonNode message = event.path("message");
@@ -37,6 +43,8 @@ public final class InstagramInboundClassifier {
         boolean malformed = (message.has("text") && !message.path("text").isTextual())
                 || (message.has("attachments") && !attachments.isArray());
         int count = attachments.isArray() ? attachments.size() : 0;
+        if (count > 20) throw new IllegalArgumentException("Too many Instagram attachments");
+        List<InstagramMessageAttachment.Descriptor> descriptors = new ArrayList<>();
         InstagramSourceMetadata.Subtype subtype = InstagramSourceMetadata.Subtype.TEXT;
         boolean unknown = false;
         if (attachments.isArray()) for (JsonNode attachment : attachments) {
@@ -48,6 +56,12 @@ public final class InstagramInboundClassifier {
             unknown |= current == InstagramSourceMetadata.Subtype.UNKNOWN;
             subtype = subtype == InstagramSourceMetadata.Subtype.TEXT ? current
                     : subtype == current ? subtype : InstagramSourceMetadata.Subtype.MIXED;
+            String providerType = attachment.path("type").asText("");
+            if (!providerType.matches("[a-z_]{1,40}")) providerType = "unknown";
+            String locator = current == InstagramSourceMetadata.Subtype.IMAGE ? payload.path("url").asText(null) : null;
+            if (locator != null && locator.length() > 8192) locator = null;
+            descriptors.add(new InstagramMessageAttachment.Descriptor(UUID.randomUUID(), descriptors.size(), providerType,
+                    "image".equals(providerType) ? "image" : null, locator));
         }
         if (count == 0 && malformed) subtype = InstagramSourceMetadata.Subtype.UNKNOWN;
         if (count == 0 && !malformed) {
@@ -62,14 +76,20 @@ public final class InstagramInboundClassifier {
             else if (message.has("referral") || event.has("referral")) subtype = InstagramSourceMetadata.Subtype.UNKNOWN;
             else if (message.path("is_unsupported").asBoolean()) subtype = InstagramSourceMetadata.Subtype.META_UNSUPPORTED;
         }
-        if (!text.isBlank()) return normalized(InstagramSourceMetadata.Kind.SUPPORTED_TEXT, subtype, count, text);
-        if (count > 0) return normalized(unknown ? InstagramSourceMetadata.Kind.UNKNOWN_EVENT
-                : InstagramSourceMetadata.Kind.UNSUPPORTED_MEDIA, unknown ? InstagramSourceMetadata.Subtype.UNKNOWN : subtype, count, "");
+        if (!text.isBlank()) return withAttachments(normalized(InstagramSourceMetadata.Kind.SUPPORTED_TEXT, subtype, count, text), descriptors);
+        if (count > 0) return withAttachments(normalized(unknown ? InstagramSourceMetadata.Kind.UNKNOWN_EVENT
+                : descriptors.stream().anyMatch(value -> "image".equals(value.mediaType()) && value.locator() != null)
+                        ? InstagramSourceMetadata.Kind.SUPPORTED_MEDIA : InstagramSourceMetadata.Kind.UNSUPPORTED_MEDIA,
+                unknown ? InstagramSourceMetadata.Subtype.UNKNOWN : subtype, count, ""), descriptors);
         if (subtype == InstagramSourceMetadata.Subtype.REFERRAL) return auxiliary(subtype);
         if (message.path("text").isTextual() && text.isBlank() && subtype == InstagramSourceMetadata.Subtype.TEXT && unknownKeyCount(message) == 0)
             return ignored(InstagramSourceMetadata.Subtype.EMPTY);
         return normalized(InstagramSourceMetadata.Kind.UNKNOWN_EVENT,
                 subtype == InstagramSourceMetadata.Subtype.META_UNSUPPORTED ? subtype : InstagramSourceMetadata.Subtype.UNKNOWN, 0, "");
+    }
+
+    private static Classified withAttachments(Classified classified, List<InstagramMessageAttachment.Descriptor> descriptors) {
+        return new Classified(classified.metadata(), classified.content(), List.copyOf(descriptors));
     }
 
     private static InstagramSourceMetadata.Subtype attachmentSubtype(String type) {

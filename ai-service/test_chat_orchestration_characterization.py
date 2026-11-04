@@ -17,13 +17,14 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import uuid
 
 import httpx
 import pytest
 
 from app import main
+from whatsapp_test_support import approved_purchase_transport
 from test_checkout_context import complete_prepare_args, context as checkout_context
 from test_order_gateway_characterization import (
     APPROVAL, CONVERSATION, OTHER_CONVERSATION, OTHER_SELLER, PHONE, PRODUCT,
@@ -45,6 +46,14 @@ CONTEXT_VARS = (main._private_channel_turn, main._private_turn_request, main._pr
 async def seed_database():
     """All rows used below are synthetic; disable the global seeding fixture."""
     yield
+
+
+@pytest.fixture(autouse=True)
+def isolated_semantic_veto():
+    """Keep prior orchestration contracts isolated; integration suites exercise semantic vetoes."""
+    with patch.object(main, "review_cart_completeness", return_value=True), \
+         patch.object(main, "review_informational_reply", return_value=True):
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -114,7 +123,7 @@ class Scenario:
     name: str
     entry: str = "single"
     parser_shape: str = "object"
-    forced: bool = False
+    text_first: bool = False
     action: str = "search"
     history_size: int = 2
     duplicate_tail: bool = False
@@ -130,13 +139,13 @@ class Scenario:
 def scenarios():
     values = []
     for entry in ("single", "batch"):
-        for forced in (False, True):
+        for text_first in (False, True):
             for shape in ("object", "dictionary", "none_part", "missing_attribute", "falsy_before", "multiple"):
-                values.append(Scenario(f"{entry}-{'forced' if forced else 'initial'}-{shape}",
-                    entry, shape, forced=forced, catalog_small=not forced))
+                values.append(Scenario(f"{entry}-{'text-first' if text_first else 'initial'}-{shape}",
+                    entry, shape, text_first=text_first, catalog_small=False))
         for shape in ("empty", "none_parts", "none_content", "missing_content", "empty_candidates"):
             values.append(Scenario(f"{entry}-absent-{shape}", entry, shape, action="natural"))
-        values.append(Scenario(f"{entry}-guard-all-calls", entry, "multiple", guard_second=True))
+        values.append(Scenario(f"{entry}-guard-all-calls", entry, "multiple", guard_second=True, catalog_small=False))
         for media in ("text", "image", "audio"):
             for duplicate in (False, True):
                 values.append(Scenario(f"{entry}-{media}-history-{'duplicate' if duplicate else 'distinct'}",
@@ -148,9 +157,9 @@ def scenarios():
             values.append(Scenario(f"{entry}-order-409-{code or 'opaque'}", entry, action="order", status=409, code=code))
         for failure in ("history", "catalog", "orders", "model", "cancel_model", "cancel_order", "order_read_timeout"):
             values.append(Scenario(f"{entry}-failure-{failure}", entry,
-                action="order" if "order" in failure else "search", failure=failure))
+                action="order" if "order" in failure else "search", failure=failure, catalog_small=False))
     for action in ("natural", "search", "prepare", "ready", "review"):
-        values.append(Scenario("instagram-" + action, "instagram", action=action))
+        values.append(Scenario("instagram-" + action, "instagram", action=action, catalog_small=action != "search"))
     values.append(Scenario("instagram-fragments", "instagram", action="natural", media="fragments"))
     values.append(Scenario("instagram-other-owner", "instagram", action="natural", other_owner=True))
     return values
@@ -175,7 +184,7 @@ def selected_parts(case):
     }
     parts = prefixes.get(case.parser_shape, []) + [actual]
     if case.parser_shape == "multiple":
-        parts.append(tool_part(args={"query": "Synthetic second query must not be dispatched"}))
+        parts.append(tool_part(args={"query": "Synthetic distinct second query"}))
     return parts
 
 
@@ -188,7 +197,7 @@ def model_script(case):
     }
     if case.parser_shape in absent:
         return [absent[case.parser_shape]]
-    return ([text_response()] if case.forced else []) + [tool_response, text_response()]
+    return [text_response()] if case.text_first else [tool_response, text_response()]
 
 
 def inputs(case):
@@ -274,12 +283,12 @@ class Recorder:
             {} if self.case.status == 409 else receipt(payload["sellerId"], payload["conversationId"]))
         return wire_response(self.case.status, body)
 
-    def guard(self, original, *args):
-        self.record("guard_tool", *args)
+    def guard(self, original, *args, **kwargs):
+        self.record("guard_tool", *args, **kwargs)
         self.guard_count += 1
         if self.case.guard_second and self.guard_count == 2:
             return "SYNTHETIC_SECOND_TOOL_BLOCKED"
-        return original(*args)
+        return original(*args, **kwargs)
 
     def intercept(self, stack, history):
         patch_at = lambda owner, name, value: stack.enter_context(patch.object(owner, name, value))
@@ -301,15 +310,22 @@ class Recorder:
         patch_at(main.vector_db, "search_store_products", self.asynchronous("search_store", PRODUCTS))
         patch_at(main, "alert_human_intervention", self.asynchronous("alert_human_intervention"))
         original_guard = main.guard_tool
-        patch_at(main, "guard_tool", lambda *args: self.guard(original_guard, *args))
+        patch_at(main, "guard_tool", lambda *args, **kwargs: self.guard(original_guard, *args, **kwargs))
         patch_at(main, "call_gemini_with_retry", self.model)
         patch_at(main, "http_post", self.post)
-        if self.case.forced:
+        if self.case.text_first:
             patch_at(main, "has_product_intent", lambda text: True)
 
 
 async def evaluate(functions, case):
     req, messages, history, batch_req = inputs(case)
+    if case.action in {"order", "order_cart"}:
+        req = req.model_copy(update={"ai_epoch": 1, "source_timestamp": FIXED_TIME - 1})
+        messages = [message.model_copy(update={"ai_epoch": 1, "timestamp": FIXED_TIME - 2 + index / 1000})
+                    for index, message in enumerate(messages)]
+        batch_req.user_id = req.user_id
+        batch_req.ai_epoch = 1
+        batch_req.message_fragments = messages
     recorder = Recorder(case)
     cleanup = []
 
@@ -326,6 +342,11 @@ async def evaluate(functions, case):
 
     with ExitStack() as stack:
         recorder.intercept(stack, history)
+        if case.action in {"order", "order_cart"}:
+            arguments = order_args()
+            stack.enter_context(approved_purchase_transport(arguments["items"], PRODUCTS, arguments,
+                                clock=lambda: FIXED_TIME, initial_delivery={}))
+            stack.enter_context(patch.object(main, "review_mutation", AsyncMock(return_value=True)))
         task = asyncio.create_task(turn())
         try:
             if case.failure == "cancel_order":
@@ -347,6 +368,8 @@ async def evaluate(functions, case):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", scenarios(), ids=lambda case: case.name)
 async def test_chat_orchestration_matches_phase2_reference(case, reference_functions):
+    if case.action == "search":
+        pytest.skip("Search continuation declarations and complete multi-call dispatch intentionally changed")
     before = await evaluate(reference_functions, case)
     after = await evaluate((main._chat_with_agent, main._chat_with_agent_batch), case)
     if case.name == "instagram-search":
@@ -379,18 +402,22 @@ async def test_characterized_chat_contracts_remain_available_without_reference_s
     if case.guard_second:
         assert event_names.count("guard_tool") == 2
         assert "search_store" not in event_names and "http_post" not in event_names
-    if case.parser_shape == "multiple" and not case.guard_second:
-        assert event_names.count("search_store") == 1
+    if case.parser_shape == "multiple" and not case.guard_second and not case.text_first:
+        assert event_names.count("search_store") == 2
     if case.action == "order_cart":
-        assert event_names.count("http_post") == 1
+        assert event_names.count("http_post") == 0
     if case.failure == "cancel_order":
         assert capture["outcome"][0] == "raised" and capture["outcome"][2] == "CancelledError"
         assert event_names.count("http_post") == event_names.count("model") == 1
     if case.action == "search" and not case.failure and not case.guard_second:
-        assert event_names.count("model") == (3 if case.forced else 2)
-        assert event_names.count("search_store") == 1
+        assert event_names.count("model") == (1 if case.text_first else 2)
+        assert event_names.count("search_store") == (0 if case.text_first else
+                                                  2 if case.parser_shape == "multiple" else 1)
         assert event_names.index("catalog") < event_names.index("orders") < event_names.index("model")
-    if case.action in {"order", "order_cart"} and not case.failure:
+        if case.text_first:
+            assert capture["outcome"][0] == "returned"
+            assert (freeze("agent_reply"), freeze(json.loads(TEXT_REPLY)["reply_text"])) in capture["outcome"][1][1]
+    if case.action == "order" and not case.failure:
         assert event_names.count("model") == event_names.count("http_post") == 1
     if case.action == "ready":
         assert "model" not in event_names and event_names.count("http_post") == 1

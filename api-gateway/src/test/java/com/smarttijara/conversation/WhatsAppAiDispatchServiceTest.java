@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.AuthDTOs;
 import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
+import com.smarttijara.order.WhatsAppPurchaseService;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.time.Instant;
 import java.util.Optional;
@@ -35,9 +36,26 @@ class WhatsAppAiDispatchServiceTest {
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     private final ConversationService service = new ConversationService(repository, sellers, redis, evolution, new ObjectMapper());
     private Conversation conversation;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+    private final org.springframework.transaction.PlatformTransactionManager transactions = mock(org.springframework.transaction.PlatformTransactionManager.class);
+    private final java.util.Set<String> reservedSources = new java.util.HashSet<>();
+
 
     @BeforeEach
     void setUp() {
+        service.setWhatsAppOutboundPersistence(jdbc, transactions);
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> new org.springframework.transaction.support.SimpleTransactionStatus());
+        when(jdbc.update(anyString(), any(Object[].class))).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            Object[] args = (Object[]) invocation.getRawArguments()[1];
+            return sql.contains("INSERT INTO conversation_messages") ? (reservedSources.add((String) args[4]) ? 1 : 0) : 1;
+        });
+        var values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(anyString())).thenReturn("0");
+        var purchases = mock(WhatsAppPurchaseService.class);
+        service.setWhatsAppPurchases(purchases);
+        when(purchases.replyCurrent(eq(seller), eq(id), anyString())).thenReturn(true);
         conversation = new Conversation();
         conversation.setId(id);
         conversation.setSellerId(seller);
@@ -54,18 +72,18 @@ class WhatsAppAiDispatchServiceTest {
         var owner = new Seller();
         owner.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.READY);
         when(sellers.findById(seller)).thenReturn(Optional.of(owner));
-        when(evolution.sendTextMessage(seller, phone + "@s.whatsapp.net", "Reply")).thenReturn(true);
+        when(evolution.sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply")).thenReturn(true);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"AI_HANDLING", "HOT_LEAD"})
     void acceptedReplyIsRecordedOnlyAfterLockedEligibilityAndProviderAcceptance(String status) {
         conversation.setStatus(status);
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false)).isTrue();
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isTrue();
         var order = inOrder(repository, evolution, redis);
         order.verify(repository).findOwnedWhatsAppIdByPhone(seller, phone);
-        order.verify(repository).lockBySellerIdAndId(seller, id);
-        order.verify(evolution).sendTextMessage(seller, phone + "@s.whatsapp.net", "Reply");
+        order.verify(repository, times(2)).lockBySellerIdAndId(seller, id);
+        order.verify(evolution).sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply");
         order.verify(redis).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
         order.verify(repository).save(conversation);
         assertThat(conversation.getLastMessageRole()).isEqualTo("AI");
@@ -79,7 +97,7 @@ class WhatsAppAiDispatchServiceTest {
         var metrics = new SimpleMeterRegistry(); service.setReplyMetrics(new AiReplyMetrics(metrics));
         when(evolution.sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Safe fallback")).thenReturn(true);
         when(redis.execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(1L);
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Safe fallback", null, null, false, null, null, metadata)).isTrue();
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Safe fallback", null, null, false, id, 0L, metadata, "source-1")).isTrue();
         var payload = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(redis).execute(any(RedisScript.class), anyList(), anyString(), anyString(), payload.capture());
         var stored = new ObjectMapper().readTree(payload.getValue());
@@ -97,13 +115,12 @@ class WhatsAppAiDispatchServiceTest {
         var metrics = new SimpleMeterRegistry(); service.setReplyMetrics(new AiReplyMetrics(metrics));
         when(evolution.sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Safe fallback"))
                 .thenThrow(new org.springframework.web.client.ResourceAccessException("Synthetic timeout"));
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone,
-                "Safe fallback", null, null, false, null, null, metadata)).isInstanceOf(org.springframework.web.client.ResourceAccessException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Safe fallback", null, null, false, id, 0L, metadata, "source-1")).isInstanceOf(org.springframework.web.client.ResourceAccessException.class);
         assertThat(metrics.get("smarttijara.ai.fallback.send.failed").tag("channel", "WHATSAPP").counter().count()).isEqualTo(1);
         assertThat(metrics.find("smarttijara.ai.fallback.sent").counter()).isNull();
         verify(evolution, times(1)).sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Safe fallback");
         verify(evolution, never()).sendTextMessage(any(), anyString(), anyString());
-        verifyNoInteractions(redis);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
         assertThat(conversation.getLastMessageRole()).isEqualTo("CUSTOMER");
     }
 
@@ -111,17 +128,18 @@ class WhatsAppAiDispatchServiceTest {
     @ValueSource(strings = {"HUMAN_TAKEN", "RESOLVED", "REQUIRES_ATTENTION"})
     void degradedReplyNeverBypassesHumanOrClosedOwnership(String status) {
         conversation.setStatus(status);
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Safe fallback", null, null, false, null, null,
-                AiReplyMetadata.from("DEGRADED", "QUOTA_OR_RATE_LIMIT"))).isFalse();
-        verifyNoInteractions(evolution, redis);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Safe fallback", null, null, false, id, 0L, AiReplyMetadata.from("DEGRADED", "QUOTA_OR_RATE_LIMIT"), "source-1")).isFalse();
+        verifyNoInteractions(evolution);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"HUMAN_TAKEN", "RESOLVED", "REQUIRES_ATTENTION"})
     void ordinaryReplyCannotSendInHumanOrClosedStates(String status) {
         conversation.setStatus(status);
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false)).isFalse();
-        verifyNoInteractions(evolution, redis);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
+        verifyNoInteractions(evolution);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
         verify(repository, never()).save(any());
         assertThat(conversation.getLastMessageRole()).isEqualTo("CUSTOMER");
     }
@@ -129,25 +147,45 @@ class WhatsAppAiDispatchServiceTest {
     @Test
     void explicitEscalationNoticeMayAcknowledgeAttentionWithoutDowngradingIt() {
         conversation.setStatus("REQUIRES_ATTENTION");
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, true)).isTrue();
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, true, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isTrue();
         assertThat(conversation.getStatus()).isEqualTo("REQUIRES_ATTENTION");
+    }
+
+    @Test void sameOwnedSourceCannotDispatchTwice() {
+        var values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(anyString())).thenReturn("0");
+        var purchases = mock(WhatsAppPurchaseService.class);
+        service.setWhatsAppPurchases(purchases);
+        when(purchases.replyCurrent(seller, id, "source-1")).thenReturn(true);
+        when(evolution.sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply")).thenReturn(true);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isTrue();
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
+    }
+
+    @Test void legacyUnboundDispatchCannotReachProvider() {
+        assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("INVALID_AI_SOURCE_BINDING");
+        verifyNoInteractions(evolution);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"HUMAN_TAKEN", "RESOLVED"})
     void evenEscalationNoticeCannotBypassMerchantOwnershipOrClosedState(String status) {
         conversation.setStatus(status);
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, true)).isFalse();
-        verifyNoInteractions(evolution, redis);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, true,
+                id, 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
+        verifyNoInteractions(evolution);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
     }
 
     @Test
     void providerFailureCannotCreateSuccessfulAiHistoryOrPreview() {
-        when(evolution.sendTextMessage(seller, phone + "@s.whatsapp.net", "Reply"))
+        when(evolution.sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply"))
                 .thenThrow(new RuntimeException("Synthetic provider timeout"));
-        assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false))
+        assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1"))
                 .isInstanceOf(RuntimeException.class);
-        verifyNoInteractions(redis);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
         verify(repository, never()).save(any());
         assertThat(conversation.getLastMessage()).isEqualTo("Existing customer question");
         assertThat(conversation.getLastMessageId()).isEqualTo("source-1");
@@ -155,25 +193,62 @@ class WhatsAppAiDispatchServiceTest {
 
     @Test
     void mockOrUnacceptedDeliveryCannotCreateSuccessfulHistory() {
-        when(evolution.sendTextMessage(seller, phone + "@s.whatsapp.net", "Reply")).thenReturn(false);
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false)).isFalse();
-        verifyNoInteractions(redis);
+        when(evolution.sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply")).thenReturn(false);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void anOlderCustomerSourceCannotDispatchItsStaleQuoteAfterANewerInbound() {
+        var purchases = mock(WhatsAppPurchaseService.class);
+        service.setWhatsAppPurchases(purchases);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "older-source")).isFalse();
+        verify(purchases).replyCurrent(seller, id, "older-source");
+        verify(purchases, never()).summarySent(any(), any(), anyString());
+        verifyNoInteractions(evolution);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void onlyAProviderAcceptedCurrentReplyCanMarkTheQuotePresented() {
+        var purchases = mock(WhatsAppPurchaseService.class);
+        service.setWhatsAppPurchases(purchases);
+        when(purchases.replyCurrent(seller, id, "current-source")).thenReturn(true);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "current-source")).isTrue();
+        var ordered = inOrder(purchases, evolution);
+        ordered.verify(purchases, times(2)).replyCurrent(seller, id, "current-source");
+        ordered.verify(evolution).sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply");
+        ordered.verify(purchases).summarySent(seller, id, "Reply");
+    }
+
+    @Test
+    void anUnacceptedCurrentReplyCannotMarkTheQuotePresented() {
+        var purchases = mock(WhatsAppPurchaseService.class);
+        service.setWhatsAppPurchases(purchases);
+        when(purchases.replyCurrent(seller, id, "current-source")).thenReturn(true);
+        when(evolution.sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply")).thenReturn(false);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "current-source")).isFalse();
+        verify(purchases, never()).summarySent(any(), any(), anyString());
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
         verify(repository, never()).save(any());
     }
 
     @Test
     void postAcceptancePersistenceFailureIsDistinguishedFromRetryableDeliveryFailure() {
         when(repository.save(conversation)).thenThrow(new RuntimeException("Synthetic save failure"));
-        assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false))
+        assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1"))
                 .isInstanceOfSatisfying(ResponseStatusException.class, exception ->
                         assertThat(exception.getReason()).isEqualTo("WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED"));
-        verify(evolution).sendTextMessage(seller, phone + "@s.whatsapp.net", "Reply");
+        verify(evolution).sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply");
     }
 
     @Test
     void anotherSellerCannotDispatchTheKnownPhone() {
-        assertThat(service.dispatchWhatsAppAiReply(UUID.randomUUID(), phone, "Reply", null, null, false)).isFalse();
-        verifyNoInteractions(evolution, redis);
+        assertThat(service.dispatchWhatsAppAiReply(UUID.randomUUID(), phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
+        verifyNoInteractions(evolution);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
     }
 
     @ParameterizedTest
@@ -193,7 +268,7 @@ class WhatsAppAiDispatchServiceTest {
                 "REQUIRES_ATTENTION", 50, false, "source-1", null);
         assertThat(result.status()).isEqualTo(status);
         assertThat(conversation.getLastMessage()).isEqualTo("Existing customer question");
-        verifyNoInteractions(redis);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
         verify(repository, never()).save(any());
     }
 
@@ -217,7 +292,7 @@ class WhatsAppAiDispatchServiceTest {
         assertThat(result.status()).isEqualTo(status);
         assertThat(conversation.getLastMessage()).isEqualTo("Existing customer question");
         assertThat(conversation.getLastMessageId()).isEqualTo("later-human-or-ai-reply");
-        verifyNoInteractions(redis);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
         verify(repository, never()).save(any());
     }
 
@@ -226,15 +301,16 @@ class WhatsAppAiDispatchServiceTest {
         @SuppressWarnings("unchecked") ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(ConversationService.whatsAppAiEpochKey(seller, id))).thenReturn("1");
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L)).isFalse();
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
         verifyNoInteractions(evolution);
         verify(repository, never()).save(any());
     }
 
     @Test
     void recreatedConversationWithSamePhoneCannotReceiveOldConversationReply() {
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, UUID.randomUUID(), 0L)).isFalse();
-        verifyNoInteractions(evolution, redis);
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, UUID.randomUUID(), 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
+        verifyNoInteractions(evolution);
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -242,8 +318,8 @@ class WhatsAppAiDispatchServiceTest {
         @SuppressWarnings("unchecked") ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(ConversationService.whatsAppAiEpochKey(seller, id))).thenReturn("2");
-        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 2L)).isTrue();
-        verify(evolution).sendTextMessage(seller, phone + "@s.whatsapp.net", "Reply");
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 2L, AiReplyMetadata.LEGACY, "source-1")).isTrue();
+        verify(evolution).sendTextMessageOnce(seller, phone + "@s.whatsapp.net", "Reply");
     }
 
     @Test
@@ -263,7 +339,8 @@ class WhatsAppAiDispatchServiceTest {
         @SuppressWarnings("unchecked") ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(ConversationService.whatsAppAiEpochKey(seller, id))).thenReturn("invalid");
-        assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L))
+        conversation.setStatus("AI_HANDLING");
+        assertThatThrownBy(() -> service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1"))
                 .isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(evolution);
     }
@@ -286,9 +363,49 @@ class WhatsAppAiDispatchServiceTest {
         stale.setId(1L); stale.setSellerId(seller); stale.setPhone(phone); stale.setAgentReply("Old generated reply");
         stale.setAiConversationId(id); stale.setAiEpoch(0L);
         dlq.tryDeliverReply(stale);
-        verify(replies).deleteById(1L);
+        verify(replies).save(stale);
+        assertThat(stale.isResolved()).isTrue();
+        verify(replies, never()).deleteById(any());
         verifyNoInteractions(evolution);
         assertThat(conversation.getLastMessageRole()).isEqualTo("CUSTOMER");
         verify(redis, times(1)).execute(any(RedisScript.class), anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CUSTOMER", "AI"})
+    void explicitReleaseResumesAttentionConversationWithoutSendingOrRevivingOldGeneration(String lastRole) {
+        conversation.setStatus(MessageClassifier.REQUIRES_ATTENTION);
+        conversation.setLastMessageRole(lastRole);
+        @SuppressWarnings("unchecked") ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(ConversationService.whatsAppAiEpochKey(seller, id))).thenReturn("1");
+        when(redis.execute(any(RedisScript.class), anyList())).thenReturn(1L);
+
+        service.takeover(seller, id);
+        var summary = service.release(seller, id);
+
+        assertThat(summary.status()).isEqualTo(MessageClassifier.AI_HANDLING);
+        assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.AI_HANDLING);
+        assertThat(conversation.getPreviousStatus()).isNull();
+        assertThat(conversation.getLastMessageRole()).isEqualTo(lastRole);
+        assertThat(conversation.getLastMessage()).isEqualTo("Existing customer question");
+        assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isFalse();
+        verify(repository, times(2)).save(conversation);
+        verify(redis, times(1)).execute(any(RedisScript.class), anyList());
+        verifyNoInteractions(evolution);
+    }
+
+    @Test
+    void automaticReleaseStillPreservesRequiresAttentionWithoutMerchantDecision() {
+        conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+        conversation.setPreviousStatus(MessageClassifier.REQUIRES_ATTENTION);
+        when(repository.findStuckHumanTakenConversations(any(Instant.class))).thenReturn(java.util.List.of(conversation));
+
+        service.autoReleaseStuckConversations();
+
+        assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.REQUIRES_ATTENTION);
+        assertThat(conversation.getPreviousStatus()).isNull();
+        verify(repository).save(conversation);
+        verifyNoInteractions(evolution);
     }
 }

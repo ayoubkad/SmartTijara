@@ -112,6 +112,96 @@ class InstagramIntegrationServiceTest {
     }
 
     @Test
+    void imageSendUsesTheOwnedIntegrationAndReturnsItsProviderIdWithoutSendingText() {
+        String image = "https://res.cloudinary.com/synthetic/image/upload/catalog.png";
+        when(api.sendImage("17841401", "12345", image, "test-token")).thenReturn("mid.image.sent");
+        assertThat(service.sendImage(seller, id, "12345", image, now.minus(Duration.ofHours(24)).plusSeconds(1)))
+                .isEqualTo("mid.image.sent");
+        verify(store).seller(seller);
+        verify(cipher).decrypt(connected.ciphertext(), connected.encryptionContext());
+        verify(api, times(1)).sendImage("17841401", "12345", image, "test-token");
+        verify(api, never()).sendText(anyString(), anyString(), anyString(), anyString());
+        verifyNoMoreInteractions(api);
+    }
+
+    @Test
+    void imageSendRejectsAnotherTenantIntegrationAndInvalidRecipientsBeforeTokenUse() {
+        String image = "https://res.cloudinary.com/synthetic/image/upload/catalog.png";
+        UUID otherSeller = UUID.randomUUID();
+        when(store.seller(otherSeller)).thenReturn(Optional.empty());
+        assertStatus(() -> service.sendImage(otherSeller, id, "12345", image, now),
+                HttpStatus.CONFLICT, "INSTAGRAM_UNAVAILABLE");
+        assertStatus(() -> service.sendImage(seller, UUID.randomUUID(), "12345", image, now),
+                HttpStatus.NOT_FOUND, "Instagram conversation is unavailable.");
+        for (String recipient : new String[]{null, "", "../other-account", "+212600000000", "1".repeat(81)}) {
+            assertStatus(() -> service.sendImage(seller, id, recipient, image, now),
+                    HttpStatus.NOT_FOUND, "Instagram conversation is unavailable.");
+        }
+        verifyNoInteractions(api, cipher);
+    }
+
+    @Test
+    void imageReplyWindowClosesAt24HoursAndRejectsMissingOrFutureCustomerTimes() {
+        String image = "https://res.cloudinary.com/synthetic/image/upload/catalog.png";
+        assertStatus(() -> service.sendImage(seller, id, "12345", image, now.minus(Duration.ofHours(24))),
+                HttpStatus.CONFLICT, "INSTAGRAM_REPLY_WINDOW_CLOSED");
+        assertStatus(() -> service.sendImage(seller, id, "12345", image, now.plusSeconds(61)),
+                HttpStatus.CONFLICT, "INSTAGRAM_REPLY_WINDOW_CLOSED");
+        assertStatus(() -> service.sendImage(seller, id, "12345", image, null),
+                HttpStatus.CONFLICT, "INSTAGRAM_REPLY_WINDOW_CLOSED");
+        verifyNoInteractions(api, cipher);
+    }
+
+    @Test
+    void imageSendRejectsAnExpiredConnectionBeforeDecryptingItsCredential() {
+        connected = integration(seller, now, now.minus(Duration.ofDays(60)));
+        when(store.seller(seller)).thenReturn(Optional.of(connected));
+        assertStatus(() -> service.sendImage(seller, id, "12345", "https://res.cloudinary.com/synthetic/catalog.png", now),
+                HttpStatus.CONFLICT, "INSTAGRAM_RECONNECT_REQUIRED");
+        verify(store).invalidate(connected, "TOKEN_EXPIRED");
+        verifyNoInteractions(api, cipher);
+    }
+
+    @Test
+    void imageSendRequiresReconnectWhenTheStoredCredentialCannotBeRead() {
+        when(cipher.decrypt(connected.ciphertext(), connected.encryptionContext())).thenThrow(new IllegalStateException("synthetic unavailable"));
+        assertStatus(() -> service.sendImage(seller, id, "12345", "https://res.cloudinary.com/synthetic/catalog.png", now),
+                HttpStatus.CONFLICT, "INSTAGRAM_RECONNECT_REQUIRED");
+        verify(store).invalidate(connected, "REAUTH_REQUIRED");
+        verifyNoInteractions(api);
+    }
+
+    @Test
+    void imageProviderAuthorizationFailureInvalidatesTheCredentialWithoutRetrying() {
+        when(api.sendImage(anyString(), anyString(), anyString(), anyString())).thenThrow(new InstagramApiException(190, 463));
+        assertStatus(() -> service.sendImage(seller, id, "12345", "https://res.cloudinary.com/synthetic/catalog.png", now),
+                HttpStatus.CONFLICT, "INSTAGRAM_RECONNECT_REQUIRED");
+        verify(store).invalidate(connected, "TOKEN_EXPIRED");
+        verify(api, times(1)).sendImage(anyString(), anyString(), anyString(), anyString());
+        verify(api, never()).sendText(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void ambiguousImageTransportFailureNeverRetriesOrFallsBackToText() {
+        when(api.sendImage(anyString(), anyString(), anyString(), anyString())).thenThrow(new InstagramApiException(0, 0,
+                InstagramApiException.FailureCategory.TRANSPORT_ERROR, 0, InstagramApiException.TransportCause.REQUEST_TIMEOUT));
+        assertStatus(() -> service.sendImage(seller, id, "12345", "https://res.cloudinary.com/synthetic/catalog.png", now),
+                HttpStatus.BAD_GATEWAY, "INSTAGRAM_TEMPORARILY_UNAVAILABLE");
+        verify(api, times(1)).sendImage(anyString(), anyString(), anyString(), anyString());
+        verify(api, never()).sendText(anyString(), anyString(), anyString(), anyString());
+        verify(store, never()).invalidate(any(), anyString());
+    }
+
+    @Test
+    void invalidImageRequestsNeverDecryptCredentialsOrReachTheProvider() {
+        for (String image : new String[]{null, "", "http://res.cloudinary.com/synthetic/catalog.png", "https://" + "x".repeat(8193)}) {
+            assertStatus(() -> service.sendImage(seller, id, "12345", image, now),
+                    HttpStatus.BAD_REQUEST, "INSTAGRAM_IMAGE_UNAVAILABLE");
+        }
+        verifyNoInteractions(api, cipher);
+    }
+
+    @Test
     void accountAlreadyOwnedByAnotherTenantCannotSubscribeOrSave() {
         when(api.exchangeCode("test-code")).thenReturn(new InstagramApiClient.Token("test-token", 5180000, InstagramApiClient.SCOPES));
         when(api.profile("test-token")).thenReturn(new InstagramApiClient.Profile("17841401", "merchant", "BUSINESS"));

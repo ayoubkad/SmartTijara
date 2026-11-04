@@ -19,6 +19,7 @@ from sentence_transformers import SentenceTransformer
 from google.genai import types
 from app.catalog_retrieval import (
     CatalogSearchUnavailable, catalog_keyword_query,
+    customer_category_constraint, normalize_catalog_text,
     is_catalog_browse_query, is_catalog_lowest_price_query, resolve_catalog_categories,
 )
 
@@ -267,9 +268,11 @@ class PostgresDB:
             return []
 
 
-    async def get_seller_categories(self, seller_id: str) -> List[str]:
+    async def get_seller_categories(self, seller_id: str, *, strict: bool = False) -> List[str]:
         await self._ensure_pool()
         if self.pool is None:
+            if strict:
+                raise CatalogSearchUnavailable("Catalog database unavailable")
             return []
         try:
             async with self.pool.acquire() as conn:
@@ -285,6 +288,8 @@ class PostgresDB:
                 return [r["category"] for r in rows if r.get("category")]
         except Exception as e:
             log.warning("Error fetching seller categories: %s", sanitize_log_value(e))
+            if strict:
+                raise CatalogSearchUnavailable("Catalog category lookup unavailable") from None
             return []
 
     async def get_seller_products(self, seller_id: str, limit: int = 100, offset: int = 0, *, strict: bool = False) -> List[Dict[str, Any]]:
@@ -572,6 +577,8 @@ class PgVectorStore:
         limit: int = 6,
         browse: bool = False,
         lowest_price: bool = False,
+        *,
+        customer_query: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Current relational facts, with exact, semantic, lexical and category search.
 
@@ -600,11 +607,23 @@ class PgVectorStore:
         query = str(query or "").strip()
         price_sorted = lowest_price or is_catalog_lowest_price_query(query)
         keywords = catalog_keyword_query(query, strip_price_intent=price_sorted)
-        available_categories = await self._postgres.get_seller_categories(seller_id)
+        try:
+            available_categories = await self._postgres.get_seller_categories(seller_id, strict=True)
+        except Exception as error:
+            raise CatalogSearchUnavailable("Catalog category lookup unavailable") from error
         matched_categories = resolve_catalog_categories(available_categories, query, category)
-        effective_categories = matched_categories or ([category.strip()] if category and category.strip() else [])
+        # Legacy internal callers have no provenance, so keep their resolved
+        # category constraint. Native searches pass original customer text:
+        # Gemini's category argument alone is only a hint, never customer consent.
+        constraint = (customer_category_constraint(available_categories, customer_query, category)
+                      if customer_query is not None else matched_categories if category and category.strip() else None)
+        if constraint == [] and customer_query is not None:
+            return []
+        effective_categories = constraint if constraint is not None else matched_categories
         browsing = browse or not query or is_catalog_browse_query(query) or (price_sorted and not keywords)
-        if browsing and not matched_categories:
+        if customer_query is not None and constraint is None:
+            effective_categories = []
+        elif browsing and not matched_categories and constraint is None:
             effective_categories = []
         category_filters = [value.replace("%", "\\%").replace("_", "\\_")
                             for value in effective_categories] or None
@@ -633,7 +652,7 @@ class PgVectorStore:
                 if not browsing:
                     # A category inferred from words in the product name must
                     # not hide an exact identity (for example Google Home Hub).
-                    exact_args = args if category and category.strip() else (
+                    exact_args = args if constraint is not None else (
                         seller_id, None, exclude_uuid, exclude_name_pattern, max_price,
                     )
                     rows = await conn.fetch(
@@ -651,6 +670,7 @@ class PgVectorStore:
                     return results(rows, "browse")
 
             embedding_failed = False
+            semantic_results = []
             if not price_sorted:
                 try:
                     embedding = await encode_query(query)
@@ -666,7 +686,7 @@ class PgVectorStore:
                             *args, embedding, VECTOR_SEARCH_MAX_DISTANCE, limit,
                         )
                         if rows:
-                            return results(rows, "semantic")
+                            semantic_results = results(rows, "semantic")
 
             keywords = keywords or query
             literal_pattern = "%" + keywords.replace("%", "\\%").replace("_", "\\_") + "%"
@@ -682,14 +702,31 @@ class PgVectorStore:
                     + " LIMIT $7",
                     *args, keywords, limit, literal_pattern,
                 )
+                if semantic_results:
+                    # A full set of literal name tokens is stronger identity
+                    # evidence than a nearby vector (S26 must not lose to S25).
+                    # Other lexical/category hits do not change vector ordering.
+                    name_tokens = set(keywords.split())
+                    strong = [row for row in rows if len(name_tokens) >= 2 and name_tokens.issubset(
+                        normalize_catalog_text(row["name"]).split())]
+                    merged = results(strong, "keyword") + semantic_results
+                    seen = set()
+                    unique = []
+                    for row in merged:
+                        if row["id"] not in seen:
+                            seen.add(row["id"])
+                            unique.append(row)
+                    return unique[:limit]
                 if rows:
                     return results(rows, "keyword")
                 # Context/category fallback is intentionally broader than the
                 # original query. Tool metadata prevents claiming absent specs.
-                if effective_categories:
+                fallback_categories = constraint if constraint is not None else matched_categories
+                if fallback_categories:
                     rows = await conn.fetch(
                         f"SELECT {projection} FROM products p {filters} {order} LIMIT $6",
-                        *args, limit,
+                        seller_id, [value.replace("%", "\\%").replace("_", "\\_") for value in fallback_categories],
+                        exclude_uuid, exclude_name_pattern, max_price, limit,
                     )
                     if rows:
                         return results(rows, "category")

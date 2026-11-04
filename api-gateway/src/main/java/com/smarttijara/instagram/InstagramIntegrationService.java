@@ -112,6 +112,19 @@ public class InstagramIntegrationService implements InstagramMessagingGateway {
         // Sends are never retried automatically: a transport timeout can occur after Meta accepted the message.
         return call(value, token -> api.sendText(value.accountId(), recipientId, text, token));
     }
+
+    @Override
+    public String sendImage(UUID sellerId, UUID integrationId, String recipientId, String imageUrl, Instant lastCustomerMessageAt) {
+        var value = requireConnected(sellerId);
+        if (!value.id().equals(integrationId) || recipientId == null || !recipientId.matches("[0-9]{1,80}"))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Instagram conversation is unavailable.");
+        Instant now = Instant.now(clock);
+        if (lastCustomerMessageAt == null || lastCustomerMessageAt.isAfter(now.plusSeconds(60))
+                || !lastCustomerMessageAt.plus(Duration.ofHours(24)).isAfter(now)) throw unavailable("INSTAGRAM_REPLY_WINDOW_CLOSED");
+        if (imageUrl == null || imageUrl.length() > 8192 || !imageUrl.startsWith("https://"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INSTAGRAM_IMAGE_UNAVAILABLE");
+        return call(value, token -> api.sendImage(value.accountId(), recipientId, imageUrl, token));
+    }
     @Scheduled(cron = "${smarttijara.instagram.renewal-cron:0 0 */6 * * *}")
     public void renewTokens() {
         if (!properties.isEnabled()) return;

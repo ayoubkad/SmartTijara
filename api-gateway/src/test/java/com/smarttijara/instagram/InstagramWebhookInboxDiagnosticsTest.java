@@ -11,6 +11,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.ConversationMediaRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -168,7 +170,7 @@ class InstagramWebhookInboxDiagnosticsTest {
     @Test void committedInsertKeepsExtractionAndLogsSavedOnlyAfterCommit() {
         inbox.accept(envelope(event()));
         verify(jdbc).update(argThat(sql -> sql.contains("ON CONFLICT(integration_id,provider_message_id) DO NOTHING")),
-                eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0));
+                eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0), isNull());
         assertThat(committed).isTrue();
         assertThat(logs().get(logs().size() - 1)).contains("INSTAGRAM_INBOX_PERSISTENCE", "result=SAVED", "request_id=" + requestId);
         assertThat(metrics.counter("instagram.webhook.received").count()).isEqualTo(1);
@@ -200,7 +202,32 @@ class InstagramWebhookInboxDiagnosticsTest {
                 .putObject("payload").put("url", "https://media.example.invalid/synthetic");
         inbox.accept(envelope(event));
         verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER),
-                eq("[Image Instagram — contenu non analysé]"), eq(Timestamp.from(NOW)), eq("UNSUPPORTED_MEDIA"), eq("IMAGE"), eq(1));
+                eq("[Image Instagram — contenu non analysé]"), eq(Timestamp.from(NOW)), eq("SUPPORTED_MEDIA"), eq("IMAGE"), eq(1), isNull());
+    }
+
+    @Test void imageLocatorIsEncryptedBeforeTheDurableInboxInsertAndBoundToItsAttachment() throws Exception {
+        String locator = "https://media.example.invalid/private-photo.jpg?signature=private-locator-secret";
+        var cipher = new IntegrationTokenCipher(InstagramSecurityTest.properties());
+        inbox.setMedia(new ConversationMediaRepository(jdbc, mapper, cipher));
+        ObjectNode event = event(); ObjectNode message = (ObjectNode) event.path("message");
+        message.remove("text");
+        message.putArray("attachments").addObject().put("type", "image").putObject("payload").put("url", locator);
+        inbox.accept(envelope(event));
+        ArgumentCaptor<String> sealed = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).update(argThat(sql -> sql.contains("attachment_descriptors") && sql.contains("?::jsonb")),
+                eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq("[Image Instagram — contenu non analysé]"),
+                eq(Timestamp.from(NOW)), eq("SUPPORTED_MEDIA"), eq("IMAGE"), eq(1), sealed.capture());
+        assertThat(sealed.getValue()).doesNotContain(locator, "private-locator-secret", "private-photo.jpg");
+        var descriptor = mapper.readTree(sealed.getValue()).get(0);
+        UUID attachmentId = UUID.fromString(descriptor.path("id").asText());
+        assertThat(descriptor.path("position").asInt()).isZero();
+        assertThat(descriptor.path("locator").asText()).startsWith("v1.");
+        assertThat(cipher.decrypt(descriptor.path("locator").asText(), ConversationMediaRepository.context(attachmentId)))
+                .isEqualTo(locator);
+        assertThatThrownBy(() -> cipher.decrypt(descriptor.path("locator").asText(),
+                ConversationMediaRepository.context(UUID.randomUUID()))).isInstanceOf(IllegalStateException.class);
+        assertThat(logs()).noneMatch(value -> value.contains(locator) || value.contains("private-locator-secret"));
+        verifyNoInteractions(conversations);
     }
 
     @Test void unknownMessageAttachmentIsPersistedAsUnknownWithoutAnAttachmentLabel() {
@@ -210,7 +237,7 @@ class InstagramWebhookInboxDiagnosticsTest {
         inbox.accept(envelope(event));
         verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER),
                 eq("[Contenu Instagram non identifié — décrivez votre demande par écrit]"), eq(Timestamp.from(NOW)),
-                eq("UNKNOWN_EVENT"), eq("UNKNOWN"), eq(1));
+                eq("UNKNOWN_EVENT"), eq("UNKNOWN"), eq(1), isNull());
     }
 
     @Test void referralWithTextKeepsOnlyItsUserTextAndBoundedMetadata() {
@@ -219,7 +246,7 @@ class InstagramWebhookInboxDiagnosticsTest {
                 .put("type", "OPEN_THREAD").putObject("ads_context_data").put("photo_url", "https://private.example.invalid/photo");
         inbox.accept(envelope(event));
         verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER),
-                eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("REFERRAL"), eq(0));
+                eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("REFERRAL"), eq(0), isNull());
     }
 
     @Test void reactionTargetMidDoesNotCreateAnotherCustomerMessage() {
@@ -233,7 +260,7 @@ class InstagramWebhookInboxDiagnosticsTest {
         ObjectNode event = event(); String content = CONTENT.repeat(600);
         ((ObjectNode) event.path("message")).put("text", content);
         inbox.accept(envelope(event));
-        verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(content.substring(0, 16000)), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0));
+        verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(content.substring(0, 16000)), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0), isNull());
     }
     @Test void sellerFoundIsNeverClaimedForMissingStoredOwner() {
         when(store.account(ACCOUNT)).thenReturn(Optional.of(integration("CONNECTED", NOW.plusSeconds(86400), null)));

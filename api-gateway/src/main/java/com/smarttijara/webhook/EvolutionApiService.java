@@ -21,12 +21,8 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Recover;
-import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
@@ -79,11 +75,8 @@ public class EvolutionApiService {
             name = "evolutionApi",
             fallbackMethod = "sendTextCircuitFallback"
     )
-    @Retryable(
-            value = {EvolutionApiException.class, ResourceAccessException.class},
-            maxAttempts = 2,
-            backoff = @Backoff(delay = 500)
-    )
+    // A transport exception can follow provider acceptance. Every caller gets
+    // one attempt; durable intent ownership belongs to the dispatching service.
     public boolean sendTextMessage(UUID sellerId, String userId, String text) {
         String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
         if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
@@ -222,46 +215,40 @@ public class EvolutionApiService {
         String resolvedMediaType = StringUtils.hasText(mediaType) ? mediaType.trim().toLowerCase(java.util.Locale.ROOT) : "image";
         String mimeType = resolveMimeType(mediaUrl, resolvedMediaType);
 
-        try {
-            String instanceName = resolveInstanceName(sellerId);
+        String instanceName = resolveInstanceName(sellerId);
 
-            JsonNode response = mediaRestClient.post()
-                    .uri(SEND_MEDIA_PATH, instanceName)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(new SendMediaRequest(userId, resolvedMediaType, mimeType, caption, mediaUrl.trim()))
-                    .retrieve()
-                    .onStatus(
-                            status -> status.value() == HttpStatus.BAD_REQUEST.value(),
-                            this::handleBadRequest
-                    )
-                    .onStatus(
-                            status -> status.value() == HttpStatus.NOT_FOUND.value(),
-                            this::handleInstanceNotFound
-                    )
-                    .onStatus(
-                            status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
-                            this::handleRateLimited
-                    )
-                    .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
-                    .body(JsonNode.class);
+        JsonNode response = mediaRestClient.post()
+                .uri(SEND_MEDIA_PATH, instanceName)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new SendMediaRequest(userId, resolvedMediaType, mimeType, caption, mediaUrl.trim()))
+                .retrieve()
+                .onStatus(
+                        status -> status.value() == HttpStatus.BAD_REQUEST.value(),
+                        this::handleBadRequest
+                )
+                .onStatus(
+                        status -> status.value() == HttpStatus.NOT_FOUND.value(),
+                        this::handleInstanceNotFound
+                )
+                .onStatus(
+                        status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
+                        this::handleRateLimited
+                )
+                .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
+                .body(JsonNode.class);
 
-            if (response != null) {
-                if (response.has("status") && "error".equalsIgnoreCase(response.get("status").asText())) {
-                    String errorMsg = response.has("message") ? response.get("message").asText() : "Evolution API returned 200 OK with internal error status.";
-                    throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
-                }
-                if (response.has("error")) {
-                    String errorMsg = response.get("error").isTextual() ? response.get("error").asText() : response.get("error").toString();
-                    throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
-                }
+        if (response != null) {
+            if (response.has("status") && "error".equalsIgnoreCase(response.get("status").asText())) {
+                String errorMsg = response.has("message") ? response.get("message").asText() : "Evolution API returned 200 OK with internal error status.";
+                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
             }
-            requireProviderAcceptance(response);
-            return true;
-        } catch (Exception mediaEx) {
-            log.warn("⚠️ [Media Delivery Failed - Fallback to Text] WhatsApp media dispatch failed for sellerId={}, userId={}: {}. Falling back to sendTextMessage.",
-                    sellerId, LogSanitizer.maskPhone(userId), mediaEx.getMessage());
-            return sendTextMessage(sellerId, userId, caption);
+            if (response.has("error")) {
+                String errorMsg = response.get("error").isTextual() ? response.get("error").asText() : response.get("error").toString();
+                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
+            }
         }
+        requireProviderAcceptance(response);
+        return true;
     }
 
     private static void requireProviderAcceptance(JsonNode response) {
@@ -295,31 +282,6 @@ public class EvolutionApiService {
         throw new EvolutionApiException(
                 HttpStatus.SERVICE_UNAVAILABLE,
                 "WhatsApp delivery is temporarily unavailable."
-        );
-    }
-
-    @Recover
-    public boolean recoverSendText(Exception exception, UUID sellerId, String userId, String text) {
-        meterRegistry.counter("gateway.evolution.send_failed").increment();
-        if (exception instanceof EvolutionApiException evolutionException) {
-            log.error(
-                    "Final failure sending WhatsApp message via Evolution sellerId={} userId={} status={} errorType={}",
-                    sellerId,
-                    LogSanitizer.maskPhone(userId),
-                    evolutionException.status(),
-                    exception.getClass().getSimpleName()
-            );
-        } else {
-            log.error(
-                    "Final failure sending WhatsApp message via Evolution due to connection/system issue sellerId={} userId={} errorType={}",
-                    sellerId,
-                    LogSanitizer.maskPhone(userId),
-                    exception.getClass().getSimpleName()
-            );
-        }
-        throw new EvolutionApiException(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                "Le service WhatsApp est temporairement indisponible. Veuillez réessayer plus tard."
         );
     }
 

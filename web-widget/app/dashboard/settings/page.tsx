@@ -17,6 +17,7 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  Link2,
   CreditCard
 } from 'lucide-react';
 
@@ -117,31 +118,32 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="ui-page mx-auto w-full max-w-6xl">
+    <div className="ui-page commerce-settings-page">
       <PageHeader title="Paramètres" description="Gérez vos connexions, votre profil et votre abonnement." />
-      <WhatsAppSettingsControls />
-      <InstagramSettingsControls />
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
-        <nav className="space-y-2 lg:sticky lg:top-6 lg:self-start" aria-label="Sections des paramètres">
-          <a href="#profile-details" className="flex w-full items-center gap-3 rounded-xl border border-bordure bg-white p-4 text-sm font-semibold text-primaire shadow-sm transition-colors hover:border-bordure hover:bg-fond">
-            <User className="h-5 w-5" />
-            Profil
-          </a>
-          <a href="#subscription-plan" className="flex w-full items-center gap-3 rounded-xl p-4 text-sm font-medium text-muted-foreground transition-colors hover:bg-white hover:text-foreground">
-            <CreditCard className="h-5 w-5" />
-            Abonnement
-          </a>
+      <div className="commerce-settings-grid">
+        <nav className="commerce-settings-nav" aria-label="Sections des paramètres">
+          <a href="#channel-connections"><Link2 className="h-4 w-4" aria-hidden="true" />Connexions</a>
+          <a href="#profile-details"><User className="h-4 w-4" aria-hidden="true" />Profil</a>
+          <a href="#subscription-plan"><CreditCard className="h-4 w-4" aria-hidden="true" />Abonnement</a>
         </nav>
 
         {/* Main Content Area */}
         <div className="min-w-0 space-y-6">
+          <section id="channel-connections" className="commerce-settings-connections" aria-labelledby="connections-title">
+            <div className="commerce-panel-heading">
+              <h2 id="connections-title">Connexions</h2>
+              <p>Retrouvez l’état de vos canaux de conversation.</p>
+            </div>
+            <WhatsAppSettingsControls />
+            <InstagramSettingsControls />
+          </section>
           {/* Profile Form Card */}
-          <section id="profile-details" className="scroll-mt-6 rounded-xl border border-border bg-white p-5 shadow-premium sm:p-6">
+          <section id="profile-details" className="ui-card scroll-mt-6 p-5 sm:p-6">
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-xl font-semibold tracking-tight text-foreground">Informations personnelles</h2>
+              <h2 className="text-base font-semibold text-foreground">Informations personnelles</h2>
               {success && (
-                <div className="flex items-center gap-2 rounded-full bg-success/10 px-4 py-1.5 text-sm font-semibold text-success animate-fade-in-up" role="status" aria-live="polite">
+                <div className="flex items-center gap-2 rounded-full bg-success/10 px-4 py-1.5 text-sm font-semibold text-success " role="status" aria-live="polite">
                   <CheckCircle2 className="h-4 w-4" />
                   {success}
                 </div>
@@ -149,7 +151,7 @@ export default function SettingsPage() {
             </div>
 
             {error && (
-              <div className="mb-8 flex items-start gap-3 rounded-2xl bg-destructive/10 p-4 text-sm font-medium text-destructive border border-red-100 animate-shake">
+              <div role="alert" className="mb-6 flex items-start gap-3 rounded-lg bg-destructive/10 p-4 text-sm font-medium text-destructive border border-destructive/20">
                 <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
                 <p>{error}</p>
               </div>
@@ -181,16 +183,17 @@ export default function SettingsPage() {
                     Adresse e-mail
                   </label>
                   <div className="relative">
-                    <Mail className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-300" />
+                    <Mail className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
                     <Input
                       id="email"
                       type="email"
-                      disabled
+                      readOnly
                       value={profile?.email || ''}
-                      className="w-full rounded-xl border border-border bg-muted py-3 pl-12 pr-4 text-sm text-muted-foreground cursor-not-allowed"
+                      aria-describedby="email-help"
+                      className="input-premium pl-12 text-muted-foreground"
                     />
                   </div>
-                  <p className="text-xs font-medium text-muted-foreground">L’adresse e-mail ne peut pas être modifiée ici.</p>
+                  <p id="email-help" className="text-xs font-medium text-muted-foreground">L’adresse e-mail ne peut pas être modifiée ici.</p>
                 </div>
 
                 <div className="space-y-2 sm:col-span-2">
@@ -217,7 +220,7 @@ export default function SettingsPage() {
                 </div>
 
                 {(formData.personalPhone || '').replace(/\D/g, '') !== (profile?.personalPhone || '').replace(/\D/g, '') && (
-                  <div className="space-y-2 sm:col-span-2 pt-2 animate-fade-in-up">
+                  <div className="space-y-2 sm:col-span-2 pt-2 ">
                     <div className="rounded-xl bg-warning/10 border border-warning/20 p-3 text-xs font-semibold text-warning flex items-center gap-2 mb-2">
                       <Shield className="h-4 w-4 shrink-0 text-warning" />
                       Confirmation requise car tu modifies ton numéro WhatsApp.
@@ -242,7 +245,7 @@ export default function SettingsPage() {
                 )}
               </div>
 
-              <div className="pt-4 border-t border-border flex justify-end">
+              <div className="commerce-form-footer justify-end">
                 <Button type="submit" variant="primary"
                   disabled={isPending}
 
@@ -264,14 +267,14 @@ export default function SettingsPage() {
           </section>
 
           {/* Subscription Info Card */}
-          <section id="subscription-plan" className="scroll-mt-6 rounded-xl border border-border bg-white p-5 shadow-premium sm:p-6">
+          <section id="subscription-plan" className="ui-card scroll-mt-6 p-5 sm:p-6">
             <div className="flex items-start gap-4">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-muted text-primary">
                 <Shield className="h-6 w-6" />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h3 className="text-lg font-semibold tracking-tight text-foreground">Abonnement</h3>
+                  <h2 className="text-base font-semibold text-foreground">Abonnement</h2>
                   <Badge tone="success" className="font-bold tracking-wide">
                     Actif
                   </Badge>

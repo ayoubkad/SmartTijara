@@ -64,6 +64,9 @@ class OrderServiceTest {
     @Mock
     private SellerOrderNotificationService sellerOrderNotifications;
 
+    @Mock
+    private WhatsAppPurchaseService whatsAppPurchases;
+
     private OrderService orderService;
 
     private final UUID sellerId = UUID.randomUUID();
@@ -134,6 +137,18 @@ class OrderServiceTest {
                 });
         org.mockito.Mockito.verifyNoInteractions(orderRepository, orderItemRepository, productRepository,
                 sellerRepository, redisTemplate, evolutionApiService);
+    }
+
+    @Test
+    void whatsappAiOrderWithoutPurchaseVerifierFailsClosedBeforeBusinessWrites() {
+        var request = new OrderDTOs.CreateOrderRequest(sellerId, UUID.randomUUID(), "missing-purchase-verifier",
+                "Synthetic buyer", "0612345678", null, "Rabat", "Synthetic address",
+                productId, "Synthetic product", 1, BigDecimal.TEN, null, "AI");
+
+        assertThatThrownBy(() -> orderService.createOrder(request))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getReason()).isEqualTo("PURCHASE_AUTH_UNAVAILABLE"));
+        verifyNoOrderOrProviderSideEffects();
     }
 
     @Test
@@ -1099,6 +1114,8 @@ class OrderServiceTest {
 
     @Test
     void aiOrderWithUncatalogedItem_throwsUncatalogedItemException() {
+        orderService.setWhatsAppPurchases(whatsAppPurchases);
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
         UUID conversationId = UUID.randomUUID();
         when(productRepository.findFirstBySellerIdAndNameIgnoreCase(sellerId, "Unknown Laptop Cooler"))
                 .thenReturn(Optional.empty());
@@ -1121,6 +1138,8 @@ class OrderServiceTest {
 
     @Test
     void aiOrderWith5Items_decrementsStockForEachItemAndPersists() {
+        orderService.setWhatsAppPurchases(whatsAppPurchases);
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
         UUID conversationId = UUID.randomUUID();
         Conversation aiConversation = new Conversation();
         aiConversation.setId(conversationId); aiConversation.setSellerId(sellerId);

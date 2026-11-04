@@ -74,8 +74,16 @@ public final class ConversationDTOs {
             String failureCategory,
             String sourceKind,
             String sourceSubtype,
-            Integer attachmentCount
+            Integer attachmentCount,
+            List<com.smarttijara.instagram.InstagramMessageAttachment> attachments,
+            Long mediaRevision
     ) {
+        public ChatMessage(String id, String role, String content, Instant createdAt,
+                String clientSideCorrelationId, String deliveryStatus, String generationOutcome, String failureCategory,
+                String sourceKind, String sourceSubtype, Integer attachmentCount) {
+            this(id, role, content, createdAt, clientSideCorrelationId, deliveryStatus, generationOutcome, failureCategory,
+                    sourceKind, sourceSubtype, attachmentCount, null, null);
+        }
         public ChatMessage(String id, String role, String content, Instant createdAt,
                 String clientSideCorrelationId, String deliveryStatus, String generationOutcome, String failureCategory) {
             this(id, role, content, createdAt, clientSideCorrelationId, deliveryStatus, generationOutcome, failureCategory,

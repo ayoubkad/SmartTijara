@@ -2,6 +2,7 @@ package com.smarttijara.instagram;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.ConversationMediaRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -32,6 +33,10 @@ public class InstagramWebhookInbox {
     private final Clock clock;
     private final InstagramProperties properties;
     private final AtomicBoolean draining = new AtomicBoolean();
+    private ConversationMediaRepository media;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMedia(ConversationMediaRepository media) { this.media = media; }
 
     public void accept(JsonNode root) {
         if (!"instagram".equals(root.path("object").asText()) || !root.path("entry").isArray()) {
@@ -92,10 +97,11 @@ public class InstagramWebhookInbox {
                         }
                         int inserted = jdbc.update("""
                                 INSERT INTO provider_webhook_inbox(integration_id,integration_generation,provider_message_id,sender_id,content,occurred_at,
-                                    source_kind,source_subtype,attachment_count)
-                                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(integration_id,provider_message_id) DO NOTHING
+                                    source_kind,source_subtype,attachment_count,attachment_descriptors)
+                                VALUES(?,?,?,?,?,?,?,?,?,?::jsonb) ON CONFLICT(integration_id,provider_message_id) DO NOTHING
                                 """, integration.id(), integration.generation(), mid, sender, content, Timestamp.from(Instant.ofEpochMilli(millis)),
-                                classified.metadata().kind().name(), classified.metadata().subtype().name(), classified.metadata().attachmentCount());
+                                classified.metadata().kind().name(), classified.metadata().subtype().name(), classified.metadata().attachmentCount(),
+                                media == null ? null : media.seal(classified.attachments()));
                         persistence.add(inserted == 0 ? InstagramWebhookTrace.Result.DUPLICATE : InstagramWebhookTrace.Result.SAVED);
                     }
                 }
@@ -160,15 +166,17 @@ public class InstagramWebhookInbox {
                                 || !row.get("integration_generation").equals(integrations.get(0).get("connection_generation"))
                                 || integrations.get(0).get("token_expires_at") == null
                                 || !((Timestamp) integrations.get(0).get("token_expires_at")).toInstant().isAfter(Instant.now(clock))) {
-                            jdbc.update("UPDATE provider_webhook_inbox SET status='IGNORED',content='' WHERE id=?", id); return true;
+                            jdbc.update("UPDATE provider_webhook_inbox SET status='IGNORED',content='',attachment_descriptors=NULL WHERE id=?", id); return true;
                         }
                         UUID sellerId = (UUID) integrations.get(0).get("seller_id");
                         var metadata = InstagramSourceMetadata.fromStored((String) row.get("source_kind"),
                                 (String) row.get("source_subtype"), row.get("attachment_count") == null ? null
                                         : ((Number) row.get("attachment_count")).intValue(), (String) row.get("content"));
-                        conversations.recordProviderMessage(sellerId, integrationId, "INSTAGRAM", (String) row.get("sender_id"),
+                        var conversation = conversations.recordProviderMessage(sellerId, integrationId, "INSTAGRAM", (String) row.get("sender_id"),
                                 (String) row.get("provider_message_id"), (String) row.get("content"), "CUSTOMER", ((Timestamp) row.get("occurred_at")).toInstant(), metadata);
-                        jdbc.update("UPDATE provider_webhook_inbox SET status='PROCESSED',content='' WHERE id=?", id);
+                        if (media != null && conversation != null && row.get("attachment_descriptors") != null)
+                            media.attachInbound(sellerId, conversation.id(), (String) row.get("provider_message_id"), row.get("attachment_descriptors").toString());
+                        jdbc.update("UPDATE provider_webhook_inbox SET status='PROCESSED',content='',attachment_descriptors=NULL WHERE id=?", id);
                         metrics.counter("instagram.message.processed").increment();
                         return true;
                     });

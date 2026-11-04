@@ -4,8 +4,14 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import com.smarttijara.conversation.ConversationAiTurnService;
+import com.smarttijara.conversation.AiReplyMetadata;
+import com.smarttijara.conversation.ConversationRepository;
+import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.InstagramMessagingGateway;
+import com.smarttijara.instagram.InstagramProperties;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -17,6 +23,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -50,8 +57,10 @@ class CheckoutContextPostgresTest {
     }
     @Autowired CheckoutContextService checkout;
     @Autowired OrderService orders;
+    @Autowired WhatsAppPurchaseService whatsAppPurchases;
     @Autowired SellerOrderNotificationService notifications;
     @Autowired ConversationAiTurnService turns;
+    @Autowired ConversationRepository conversationRepository;
     @Autowired com.smarttijara.conversation.ConversationService conversationService;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
@@ -153,6 +162,170 @@ class CheckoutContextPostgresTest {
         assertReason(() -> checkout.prepare(prepare(PHONE,"Rabat","Synthetic address")),"CHECKOUT_PURCHASE_INTENT_REQUIRED");
         assertNoOrder();
     }
+    @ParameterizedTest @ValueSource(strings={"0612345678","212612345678","+212 612 345 678","06 12-34-56-78"})
+    void sequentialPurchaseReusesOnlyThePersistedConfirmedDeliveryPhone(String phone) throws Exception {
+        var previous=consumePrevious();
+        var oldOrder=jdbc.queryForMap("SELECT * FROM orders WHERE seller_id=?",seller);
+        claim("Je veux acheter une nouvelle commande de Synthetic item");
+        var body=semanticPrepareBody(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false);
+        body.put("deliveryPhone",phone);
+        var proposal=mapper.treeToValue(body,CheckoutContextService.PrepareRequest.class);
+        var next=checkout.prepare(proposal);
+        assertThat(next.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(next.checkoutId()).isNotEqualTo(previous.checkoutId());
+        assertThat(next.orderCommand().deliveryPhone()).isEqualTo("212612345678");
+        assertThat(next.summary()).contains("••••5678");assertThat(next.confirmationEligible()).isFalse();
+        for(int attempt=0;attempt<2;attempt++) {
+            assertThat(checkout.prepare(proposal).checkoutId()).isEqualTo(next.checkoutId());
+            assertThat(checkout.context(contextRequest()).checkoutId()).isEqualTo(next.checkoutId());
+        }
+        assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertThat(jdbc.queryForMap("SELECT * FROM orders WHERE seller_id=?",seller)).isEqualTo(oldOrder);
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);
+        assertThat(stock()).isEqualTo(19);verifyNoInteractions(transport);
+    }
+    @Test void secondAndThirdPurchasesReuseVerifiedPhoneButEachRequireNewSummaryAndConfirmation() throws Exception {
+        var previous=consumePrevious();
+        var oldOrder=jdbc.queryForMap("SELECT * FROM orders WHERE seller_id=?",seller);
+        for(int purchase=2;purchase<=3;purchase++) {
+            claim("Je veux acheter une nouvelle commande de Synthetic item");
+            var next=checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+            assertThat(next.checkoutId()).isNotEqualTo(previous.checkoutId());
+            assertThat(next.summaryRequestId()).isNotEqualTo(previous.summaryRequestId());
+            assertThat(next.orderCommand().deliveryPhone()).isEqualTo("212612345678");
+            assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+            summarySent(next);claim("اه");approve(next);
+            var confirmed=orders.createOrder(command(next.checkoutId()));
+            assertThat(confirmed.deliveryPhone()).isEqualTo("212612345678");
+            assertThat(orders.createOrder(command(next.checkoutId())).id()).isEqualTo(confirmed.id());
+            assertThat(count("orders")).isEqualTo(purchase);
+            assertThat(count("seller_order_notifications")).isEqualTo(purchase);
+            assertThat(stock()).isEqualTo(20-purchase);previous=next;
+        }
+        assertThat(jdbc.queryForMap("SELECT * FROM orders WHERE id=?",oldOrder.get("id"))).isEqualTo(oldOrder);
+        assertThat(jdbc.queryForObject("SELECT customer_phone FROM conversations WHERE id=?",String.class,conversation)).isNull();
+        verifyNoInteractions(transport);
+    }
+    @Test void currentPurchaseCanReplaceVerifiedPhoneAndSubsequentReuseUsesTheNewConfirmedPhone() throws Exception {
+        var previous=consumePrevious();
+        var oldOrder=jdbc.queryForMap("SELECT * FROM orders WHERE seller_id=?",seller);
+        claim("Je veux acheter une nouvelle commande; mon nouveau numéro est 0698765432");
+        var body=semanticPrepareBody(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false);
+        body.put("deliveryPhone","0698765432");
+        var next=checkout.prepare(mapper.treeToValue(body,CheckoutContextService.PrepareRequest.class));
+        assertThat(next.orderCommand().deliveryPhone()).isEqualTo("212698765432");
+        summarySent(next);claim("اه");approve(next);orders.createOrder(command(next.checkoutId()));
+        claim("Je veux acheter une nouvelle commande de Synthetic item");
+        assertReason(() -> checkout.prepare(semanticPrepare(next.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false)),
+                "CHECKOUT_PHONE_NOT_PROVIDED");
+        var thirdBody=semanticPrepareBody(next.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false);
+        thirdBody.put("deliveryPhone","+212 698 765 432");
+        var third=checkout.prepare(mapper.treeToValue(thirdBody,CheckoutContextService.PrepareRequest.class));
+        assertThat(third.orderCommand().deliveryPhone()).isEqualTo("212698765432");
+        assertThat(third.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(jdbc.queryForMap("SELECT * FROM orders WHERE id=?",oldOrder.get("id"))).isEqualTo(oldOrder);
+        assertThat(count("orders")).isEqualTo(2);assertThat(stock()).isEqualTo(18);
+    }
+    @Test void replacementNumberInCurrentPurchaseCannotFallBackToTheOlderConfirmedPhone() throws Exception {
+        var previous=consumePrevious();claim("Je veux acheter une nouvelle commande; mon nouveau numéro est 0698765432");
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false)),
+                "CHECKOUT_PHONE_NOT_PROVIDED");
+        assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"Change mon numéro","Do not use my old phone","بدل نمرتي"})
+    void explicitPhoneInvalidationWithoutNewDigitsPreventsConfirmedPhoneReuse(String correction) throws Exception {
+        var previous=consumePrevious();claim("Je veux acheter une nouvelle commande de Synthetic item. "+correction);
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false)),
+                "CHECKOUT_PHONE_NOT_PROVIDED");
+        assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"Nouvelle commande, même numéro","Change le produit, garde le même numéro",
+            "My phone number has not changed","غير المنتج وخلي نفس الرقم","Je veux acheter un nouveau téléphone",
+            "Nouvelle commande sans changer mon numéro","Another order without changing my phone number","Don’t change my phone number"})
+    void sameNumberStatementWithoutDigitsCanReuseVerifiedPhoneForNewPurchase(String text) throws Exception {
+        var previous=consumePrevious();claim(text);
+        var next=checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        assertThat(next.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(next.orderCommand().deliveryPhone()).isEqualTo("212612345678");
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void retiredSuccessorQuoteCannotImplicitlyRevivePreviouslyReusedPhone() throws Exception {
+        var previous=consumePrevious();claim("Je veux acheter une nouvelle commande de Synthetic item");
+        var next=checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        summarySent(next);claim("Change le produit");
+        assertThat(review(next,new CheckoutContextService.Decision("MODIFY_ORDER",false,true,false)).reason()).isEqualTo("CHECKOUT_NOT_READY");
+        assertReason(() -> prepared(),"CHECKOUT_PHONE_NOT_PROVIDED");
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);verifyNoInteractions(transport);
+    }
+    @Test void unrelatedHistoricalPhoneCannotBeReusedEvenWhenAnotherPhoneWasConfirmed() throws Exception {
+        claim("Mon téléphone historique était 0698765432");
+        claim("Je veux acheter Synthetic item; téléphone "+PHONE);
+        var previous=consumePrevious();claim("Je veux acheter une nouvelle commande de Synthetic item");
+        var body=semanticPrepareBody(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false);
+        body.put("deliveryPhone","0698765432");
+        var proposal=mapper.treeToValue(body,CheckoutContextService.PrepareRequest.class);
+        assertReason(() -> checkout.prepare(proposal),"CHECKOUT_PHONE_NOT_PROVIDED");
+        assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"CANCELLED","SHIPPED","DELIVERED"})
+    void phoneReuseRequiresAnOrderThatIsStillConfirmed(String status) throws Exception {
+        var previous=consumePrevious();jdbc.update("UPDATE orders SET status=? WHERE seller_id=?",status,seller);
+        claim("Je veux acheter une nouvelle commande de Synthetic item");
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false)),
+                "CHECKOUT_PHONE_NOT_PROVIDED");
+        assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"FOREIGN_SELLER","FOREIGN_CONVERSATION"})
+    void pendingSuccessorCannotReusePhoneFromAForeignConfirmedOrder(String scope) throws Exception {
+        var previous=consumePrevious();var foreign=foreignConfirmedPhoneOrder("FOREIGN_SELLER".equals(scope));
+        try {
+            claim("Je veux acheter une nouvelle commande de Synthetic item");
+            var next=checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+            jdbc.update("UPDATE conversations SET checkout_context=jsonb_set(checkout_context,'{purchaseEvidence,previousCheckoutId}',to_jsonb(?::uuid)) WHERE id=?",
+                    foreign.checkoutId(),conversation);
+            assertReason(() -> prepared(),"CHECKOUT_PHONE_NOT_PROVIDED");
+            assertStoredCheckout(next);assertThat(stock()).isEqualTo(19);
+            assertThat(count("seller_order_notifications")).isEqualTo(1);verifyNoInteractions(transport);
+        } finally { deleteForeignPhoneOrder(foreign); }
+        assertThat(count("orders")).isEqualTo(1);
+    }
+    @ParameterizedTest @ValueSource(strings={"WRONG_KEY","WRONG_PHONE","CANCELLED","DELETED","WRONG_INTEGRATION","WRONG_GENERATION"})
+    void pendingSuccessorRechecksTheAuthoritativeOrderAndItsIntegrationForPhoneReuse(String invalidation) throws Exception {
+        var previous=consumePrevious();claim("Je veux acheter une nouvelle commande de Synthetic item");
+        var next=checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        switch(invalidation) {
+            case "WRONG_KEY" -> jdbc.update("UPDATE orders SET idempotency_key='checkout:unbound' WHERE seller_id=?",seller);
+            case "WRONG_PHONE" -> jdbc.update("UPDATE orders SET delivery_phone='212698765432' WHERE seller_id=?",seller);
+            case "CANCELLED" -> jdbc.update("UPDATE orders SET status='CANCELLED' WHERE seller_id=?",seller);
+            case "DELETED" -> jdbc.update("DELETE FROM orders WHERE seller_id=?",seller);
+            case "WRONG_INTEGRATION" -> jdbc.update("UPDATE conversations SET checkout_context=jsonb_set(checkout_context,'{integrationId}',to_jsonb(?::uuid)) WHERE id=?",UUID.randomUUID(),conversation);
+            case "WRONG_GENERATION" -> jdbc.update("UPDATE conversations SET checkout_context=jsonb_set(checkout_context,'{generation}',to_jsonb((checkout_context->>'generation')::bigint+1)) WHERE id=?",conversation);
+        }
+        assertReason(() -> prepared(),"CHECKOUT_PHONE_NOT_PROVIDED");
+        assertStoredCheckout(next);assertThat(stock()).isEqualTo(19);verifyNoInteractions(transport);
+    }
+    @ParameterizedTest @ValueSource(strings={"صفي عجبني هاد قفطان صفطو ليا", "صافي عجبني هذا القفطان الأخضر صفطو ليا"})
+    void explicitDarijaDeliveryRequestStartsIntakeWithoutAuthorizingAnOrder(String purchase) {
+        claim(purchase);
+        assertThat(checkout.context(contextRequest()).status()).isEqualTo("NONE");
+        claim("Synthetic buyer؛ رقم الهاتف "+PHONE+"؛ الرباط؛ Synthetic address");
+        var quote=prepared();
+        assertThat(quote.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(quote.orderCommand().deliveryPhone()).isEqualTo("212612345678");
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertNoOrder();
+        summarySent(quote);claim("اه");approve(quote);
+        assertThat(orders.createOrder(command(quote.checkoutId())).status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"صفي عجبني هاد قفطان", "صفي عجبني هاد قفطان ما صفطو ليا",
+            "لا صفي عجبني هاد قفطان صفطو ليا", "صفي عجبني هاد قفطان صفطو ليا ماشي دابا"})
+    void productAppreciationOrQualifiedDarijaRequestDoesNotStartAnIntake(String text) {
+        claim(text);checkout.context(contextRequest());
+        claim("رقم الهاتف "+PHONE);
+        assertReason(() -> prepared(),"CHECKOUT_PURCHASE_INTENT_REQUIRED");
+        assertNoOrder();
+    }
     @Test void fragmentedCurrentIntakeRetainsOnlyItsCustomerPhoneEvidence() {
         jdbc.update("UPDATE conversation_messages SET content='Je veux acheter Synthetic item' WHERE ai_request_id=?",request);
         assertThat(checkout.context(contextRequest()).status()).isEqualTo("NONE");
@@ -212,11 +385,157 @@ class CheckoutContextPostgresTest {
         review(quote,new CheckoutContextService.Decision("UNCLEAR",false,true,true));
         assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_NOT_READY");assertNoOrder();
     }
-    @Test void unclearTurnRequiresFreshRecapBeforeLaterApproval() {
+    @ParameterizedTest @ValueSource(strings={"ahe", "ahe, kan2aked nafs talaba bla taghyir", "نعم أؤكد نفس الطلب بلا تغيير",
+            "Je confirme la même commande sans modification", "Confirm the same order without changes", "ahe, je confirme sans changement"})
+    void freshConfirmationAfterUnclearReviewsSameValidCanonicalSummary(String confirmation) {
         var quote=prepared();summarySent(quote);claim("Synthetic commercial question");
+        var unclear=review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+        assertThat(unclear.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(unclear.checkoutId()).isEqualTo(quote.checkoutId());
+        assertThat(unclear.confirmationEligible()).isFalse();
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertNoOrder();
+        claim(confirmation);
+        var candidate=checkout.context(contextRequest());
+        assertThat(candidate.checkoutId()).isEqualTo(quote.checkoutId());
+        assertThat(candidate.summaryRequestId()).isEqualTo(quote.summaryRequestId());
+        assertThat(candidate.summary()).isEqualTo(quote.summary());
+        assertThat(candidate.confirmationEligible()).isTrue();
+        assertThat(candidate.status()).isEqualTo("AWAITING_CONFIRMATION");
+        approve(quote);
+        assertThat(checkout.context(contextRequest()).status()).isEqualTo("READY");
+        var first=orders.createOrder(command(quote.checkoutId()));
+        assertThat(orders.createOrder(command(quote.checkoutId())).id()).isEqualTo(first.id());
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);
+        assertThat(stock()).isEqualTo(19);verifyNoInteractions(transport);
+    }
+    @Test void repeatedUnclearReviewsNeverAuthorizeButAllowFreshIndependentConfirmation() {
+        var quote=prepared();summarySent(quote);
+        for (int turn=0;turn<3;turn++) {
+            claim("Synthetic ambiguous clarification "+turn);
+            assertThat(checkout.context(contextRequest()).confirmationEligible()).isTrue();
+            review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+            assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+            assertNoOrder();
+        }
+        claim("Synthetic clear independent approval");approve(quote);
+        assertThat(orders.createOrder(command(quote.checkoutId())).status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void unclearReviewedSourceCannotBeReclassifiedIntoApprovalWithoutFreshMessage() {
+        var quote=prepared();summarySent(quote);claim("Synthetic ambiguous response");
         review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+        assertThat(checkout.context(contextRequest()).confirmationEligible()).isFalse();
+        assertReason(() -> approve(quote),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertNoOrder();
+    }
+    @ParameterizedTest @ValueSource(strings={"before", "same", "after"})
+    void unclearRecoveryRequiresEventChronologyNotJustLaterInsertion(String chronology) {
+        var quote=prepared();summarySent(quote);
+        var boundary=java.time.Instant.now().minusSeconds(2);
+        jdbc.update("UPDATE conversation_messages SET occurred_at=?,created_at=?,ai_updated_at=? WHERE conversation_id=? AND role='AI'",
+                java.sql.Timestamp.from(boundary.minusSeconds(1)),java.sql.Timestamp.from(boundary.minusSeconds(1)),
+                java.sql.Timestamp.from(boundary.minusSeconds(1)),conversation);
+        claim("Synthetic ambiguous response");
+        jdbc.update("UPDATE conversation_messages SET occurred_at=? WHERE provider_message_id=?",
+                java.sql.Timestamp.from(boundary),source);
+        review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+        claim("Synthetic delayed clear approval");
+        var occurred=switch(chronology) {
+            case "before" -> boundary.minusMillis(1);
+            case "same" -> boundary;
+            case "after" -> boundary.plusMillis(1);
+            default -> throw new IllegalArgumentException("Unknown synthetic chronology");
+        };
+        jdbc.update("UPDATE conversation_messages SET occurred_at=? WHERE provider_message_id=?",
+                java.sql.Timestamp.from(occurred),source);
+        if (!"after".equals(chronology)) {
+            assertThat(checkout.context(contextRequest()).reason()).isEqualTo("CHECKOUT_REVIEW_CHANGED");
+            assertReason(() -> approve(quote),"CHECKOUT_REVIEW_CHANGED");
+            assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_REVIEW_CHANGED");
+            assertNoOrder();assertThat(stock()).isEqualTo(20);
+            return;
+        }
+        assertThat(checkout.context(contextRequest()).confirmationEligible()).isTrue();
+        approve(quote);
+        assertThat(orders.createOrder(command(quote.checkoutId())).status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);
+        assertThat(stock()).isEqualTo(19);verifyNoInteractions(transport);
+    }
+    @ParameterizedTest @ValueSource(strings={"missing", "role", "nonsemantic"})
+    void unclearRecoveryRequiresRetainedOwnedSemanticEvidence(String invalidation) {
+        var quote=prepared();summarySent(quote);claim("Synthetic ambiguous response");
+        review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+        switch(invalidation) {
+            case "missing" -> jdbc.update("DELETE FROM conversation_messages WHERE provider_message_id=?",source);
+            case "role" -> jdbc.update("UPDATE conversation_messages SET role='HUMAN',source_kind=NULL,source_subtype=NULL,attachment_count=NULL WHERE provider_message_id=?",source);
+            case "nonsemantic" -> jdbc.update("UPDATE conversation_messages SET source_kind='UNKNOWN_EVENT' WHERE provider_message_id=?",source);
+            default -> throw new IllegalArgumentException("Unknown synthetic evidence invalidation");
+        }
+        claim("Synthetic new clear approval");
+        assertThat(checkout.context(contextRequest()).reason()).isEqualTo("CHECKOUT_REVIEW_CHANGED");
+        assertReason(() -> approve(quote),"CHECKOUT_REVIEW_CHANGED");
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_REVIEW_CHANGED");
+        assertNoOrder();assertThat(stock()).isEqualTo(20);
+    }
+    @Test void unreviewedInterveningMessageStillBlocksConfirmationAfterUnclear() {
+        var quote=prepared();summarySent(quote);claim("Synthetic ambiguous response");
+        review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+        claim("Synthetic unreviewed quantity change");
         claim("Synthetic clear approval");
+        assertThat(checkout.context(contextRequest()).reason()).isEqualTo("CHECKOUT_REVIEW_CHANGED");
         assertReason(() -> approve(quote),"CHECKOUT_REVIEW_CHANGED");assertNoOrder();
+    }
+    @ParameterizedTest @ValueSource(strings={"MODIFY_ORDER","REJECT_ORDER"})
+    void explicitChangeOrRefusalAfterUnclearRetiresRecoveryEvidence(String intent) {
+        var quote=prepared();summarySent(quote);claim("Synthetic ambiguous response");
+        review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+        claim("Synthetic explicit change or refusal");
+        var declined=review(quote,new CheckoutContextService.Decision(intent,false,"MODIFY_ORDER".equals(intent),false));
+        assertThat(declined.status()).isEqualTo("NONE");
+        assertThat(jdbc.queryForObject("SELECT checkout_context->'reviewedSourceIds' FROM conversations WHERE id=?",String.class,conversation))
+                .isEqualTo("[]");
+        claim("Synthetic clear approval");
+        assertThat(checkout.context(contextRequest()).confirmationEligible()).isFalse();
+        assertThatThrownBy(() -> approve(quote)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> orders.createOrder(command(quote.checkoutId()))).isInstanceOf(ResponseStatusException.class);
+        assertNoOrder();assertThat(stock()).isEqualTo(20);
+    }
+    @ParameterizedTest @ValueSource(strings={"expired","reconnected","failed_summary","changed_summary","cancelled"})
+    void unclearRecoveryCannotReviveInvalidCanonicalCheckout(String invalidation) {
+        var quote=prepared();summarySent(quote);claim("Synthetic ambiguous response");
+        review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true));
+        switch (invalidation) {
+            case "expired" -> jdbc.update("UPDATE conversations SET checkout_context=jsonb_set(checkout_context,'{createdAt}',to_jsonb(NOW()-INTERVAL '25 hours')) WHERE id=?",conversation);
+            case "reconnected" -> jdbc.update("UPDATE seller_integrations SET connection_generation=connection_generation+1 WHERE id=?",integration);
+            case "failed_summary" -> jdbc.update("UPDATE conversation_messages SET delivery_status='FAILED' WHERE role='AI' AND conversation_id=?",conversation);
+            case "changed_summary" -> jdbc.update("UPDATE conversation_messages SET content='Synthetic different summary' WHERE role='AI' AND conversation_id=?",conversation);
+            case "cancelled" -> jdbc.update("UPDATE conversations SET checkout_context=jsonb_set(checkout_context,'{cancelledAt}',to_jsonb(NOW())) WHERE id=?",conversation);
+            default -> throw new IllegalArgumentException("Unknown synthetic invalidation");
+        }
+        claim("Synthetic clear approval");
+        assertThat(checkout.context(contextRequest()).confirmationEligible()).isFalse();
+        assertThatThrownBy(() -> approve(quote)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> orders.createOrder(command(quote.checkoutId()))).isInstanceOf(ResponseStatusException.class);
+        assertNoOrder();assertThat(stock()).isEqualTo(20);
+    }
+    @Test void unclearReviewWindowIsBoundedWithoutAuthorizingExcessSources() {
+        var quote=prepared();summarySent(quote);claim("Synthetic ambiguous response");
+        for (int fragment=1;fragment<201;fragment++) addSource("Synthetic ambiguous fragment "+fragment,request);
+        assertReason(() -> review(quote,new CheckoutContextService.Decision("UNCLEAR",false,false,true)),"CHECKOUT_REVIEW_CHANGED");
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertNoOrder();assertThat(stock()).isEqualTo(20);
+    }
+    @Test void legacyDraftWithoutReviewedSourceIdsRetainsNormalConfirmationBoundary() {
+        var quote=prepared();summarySent(quote);
+        jdbc.update("UPDATE conversations SET checkout_context=checkout_context-'reviewedSourceIds' WHERE id=?",conversation);
+        claim("Synthetic clear independent approval");
+        assertThat(checkout.context(contextRequest()).confirmationEligible()).isTrue();
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        approve(quote);
+        assertThat(orders.createOrder(command(quote.checkoutId())).status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
     }
     @Test void extraSourceAfterReviewCannotReuseApprovalOfSmallerBatch() {
         var quote=prepared();summarySent(quote);claim("Synthetic clear approval");approve(quote);
@@ -257,6 +576,68 @@ class CheckoutContextPostgresTest {
         notifications.dispatch(seller,order.id()); notifications.dispatch(seller,order.id());
         verify(transport,times(1)).sendTextMessageOnce(eq(seller),eq("synthetic-instance"),eq(PERSONAL),anyString());
         assertThat(jdbc.queryForObject("SELECT status FROM seller_order_notifications WHERE order_id=?",String.class,order.id())).isEqualTo("SENT");
+    }
+
+    @ParameterizedTest @ValueSource(strings={"ACCEPTED","AMBIGUOUS_TIMEOUT"})
+    void consumedCheckoutSendsItsAuthoritativeReceiptWithoutRepeatingOrderStockOrSellerNotification(String delivery) {
+        var context=checkout.prepare(prepareWithPrice(new BigDecimal("85.00"),2));
+        summarySent(context);claim("je confirme");approve(context);
+        var create=command(context.checkoutId());
+        var order=orders.createOrder(create);
+        assertThat(orders.createOrder(create).id()).isEqualTo(order.id());
+        assertThat(checkout.context(contextRequest()).status()).isEqualTo("CONSUMED");
+        var sender=mock(InstagramMessagingGateway.class);
+        var publications=mock(ConversationService.class);
+        var properties=new InstagramProperties();properties.setEnabled(true);
+        var receipts=new ConversationAiTurnService(jdbc,conversationRepository,publications,sender,redis,
+                Clock.systemUTC(),properties,transactionManager);
+        String expected="Votre commande #"+order.orderNumber()+" a été enregistrée et confirmée.\nTotal : 170.00 MAD";
+        when(sender.sendText(eq(seller),eq(integration),eq(PARTICIPANT),eq(expected),any())).thenAnswer(invocation -> {
+            assertThat(count("orders")).isEqualTo(1);
+            assertThat(count("seller_order_notifications")).isEqualTo(1);
+            assertThat(stock()).isEqualTo(18);
+            assertThat(jdbc.queryForObject("SELECT status FROM orders WHERE id=?",String.class,order.id())).isEqualTo("CONFIRMED");
+            if ("AMBIGUOUS_TIMEOUT".equals(delivery)) throw new org.springframework.web.client.ResourceAccessException("Synthetic ambiguous acknowledgment");
+            return "mid.authoritative.receipt";
+        });
+        String result=receipts.sendOrderReceipt(seller,conversation,source,request,order.id(),
+                "Votre commande #CMD-999999 total 0.01 MAD",AiReplyMetadata.LEGACY);
+        assertThat(result).isEqualTo("ACCEPTED".equals(delivery) ? "SENT" : "UNKNOWN");
+        assertThat(receipts.sendOrderReceipt(seller,conversation,source,request,order.id(),
+                "Duplicated reply",AiReplyMetadata.LEGACY)).isEqualTo("SKIPPED");
+        verify(sender,times(1)).sendText(eq(seller),eq(integration),eq(PARTICIPANT),eq(expected),any());
+        verify(sender,never()).sendImage(any(),any(),anyString(),anyString(),any());
+        assertThat(jdbc.queryForMap("""
+                SELECT content,delivery_status FROM conversation_messages
+                WHERE seller_id=? AND conversation_id=? AND source_message_id=? AND role='AI'
+                """,seller,conversation,source)).containsEntry("content",expected)
+                .containsEntry("delivery_status","ACCEPTED".equals(delivery) ? "SENT" : "FAILED");
+        notifications.dispatch(seller,order.id());notifications.dispatch(seller,order.id());
+        verify(transport,times(1)).sendTextMessageOnce(eq(seller),eq("synthetic-instance"),eq(PERSONAL),anyString());
+        assertThat(jdbc.queryForObject("SELECT status FROM seller_order_notifications WHERE order_id=?",String.class,order.id())).isEqualTo("SENT");
+        assertThat(jdbc.queryForObject("SELECT checkout_context->>'orderId' FROM conversations WHERE id=?",String.class,conversation))
+                .isEqualTo(order.id().toString());
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);assertThat(stock()).isEqualTo(18);
+        assertThat(jdbc.queryForObject("SELECT customer_phone FROM conversations WHERE id=?",String.class,conversation)).isNull();
+    }
+
+    @ParameterizedTest @ValueSource(strings={"RECONNECTED","UNBOUND_ORDER","FOREIGN_SELLER"})
+    void authoritativeReceiptQueryRejectsUnboundOrForeignConsumedOrder(String invalidation) {
+        var context=prepared();summarySent(context);claim("je confirme");approve(context);
+        var order=orders.createOrder(command(context.checkoutId()));
+        var sender=mock(InstagramMessagingGateway.class);
+        var properties=new InstagramProperties();properties.setEnabled(true);
+        var receipts=new ConversationAiTurnService(jdbc,conversationRepository,mock(ConversationService.class),sender,redis,
+                Clock.systemUTC(),properties,transactionManager);
+        if ("RECONNECTED".equals(invalidation))
+            jdbc.update("UPDATE seller_integrations SET connection_generation=connection_generation+1 WHERE id=?",integration);
+        if ("UNBOUND_ORDER".equals(invalidation))
+            jdbc.update("UPDATE conversations SET checkout_context=checkout_context-'orderId' WHERE id=?",conversation);
+        UUID owner="FOREIGN_SELLER".equals(invalidation) ? UUID.randomUUID() : seller;
+        assertReason(() -> receipts.sendOrderReceipt(owner,conversation,source,request,order.id(),
+                "Votre commande confirmée",AiReplyMetadata.LEGACY),"INVALID_ORDER_RECEIPT");
+        verifyNoInteractions(sender);
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
     }
     @ParameterizedTest @ValueSource(strings={"oui mais change la quantité","non","pas encore","I do not confirm","oui? prix?","oui, autre adresse",
             "اه ولكن بدل الكمية","لا ماشي اه","اه؟ الثمن؟"})
@@ -381,6 +762,72 @@ class CheckoutContextPostgresTest {
         assertReason(() -> approve(second),"CHECKOUT_CONFIRMATION_REQUIRED");
         assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);verifyNoInteractions(transport);
     }
+    @ParameterizedTest @CsvSource({"UNKNOWN_EVENT,true", "UNKNOWN_EVENT,false", "UNSUPPORTED_MEDIA,true", "UNSUPPORTED_MEDIA,false"})
+    void mixedPurchasePreparesFromTextOnlyAndRequiresIndependentConfirmation(String sourceKind,boolean mediaFirst) throws Exception {
+        var previous=consumePrevious();
+        UUID firstOrder=jdbc.queryForObject("SELECT id FROM orders WHERE seller_id=?",UUID.class,seller);
+        var firstSnapshot=jdbc.queryForMap("SELECT id,status,total_amount,delivery_phone,updated_at FROM orders WHERE id=?",firstOrder);
+        request=UUID.randomUUID();
+        String media;
+        String purchaseSource;
+        if(mediaFirst) {
+            source=addSource("Synthetic attachment",request);media=source;
+            purchaseSource=addSource("صفي عجبني هاد قفطان صفطو ليا؛ رقم الهاتف "+PHONE,request);
+        } else {
+            source=addSource("صفي عجبني هاد قفطان صفطو ليا؛ رقم الهاتف "+PHONE,request);purchaseSource=source;
+            media=addSource("Synthetic attachment",request);
+        }
+        jdbc.update("UPDATE conversation_messages SET source_kind=?,source_subtype=?,attachment_count=1 WHERE provider_message_id=?",
+                sourceKind,"UNKNOWN_EVENT".equals(sourceKind)?"UNKNOWN":"IMAGE",media);
+        var current=checkout.context(contextRequest());
+        assertThat(current.status()).isEqualTo("NONE");
+        assertThat(current.purchaseEvidence().previousCheckoutId()).isEqualTo(previous.checkoutId());
+        assertThat(current.purchaseEvidence().sourceMessageIds()).containsExactly(purchaseSource);
+        assertStoredCheckout(previous);
+        var proposal=semanticPrepare(previous.checkoutId(),current.purchaseEvidence().sourceMessageIds(),"NEW_PURCHASE_INTENT",false);
+        var next=checkout.prepare(proposal);
+        assertThat(next.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(next.checkoutId()).isNotEqualTo(previous.checkoutId());
+        assertThat(checkout.prepare(proposal).checkoutId()).isEqualTo(next.checkoutId());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM conversation_messages WHERE conversation_id=? AND ai_request_id=? AND role='CUSTOMER'",
+                Integer.class,conversation,request)).isEqualTo(2);
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);
+        assertThat(stock()).isEqualTo(19);
+        assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        summarySent(next);claim("اه");approve(next);
+        var confirmed=orders.createOrder(command(next.checkoutId()));
+        assertThat(confirmed.id()).isNotEqualTo(firstOrder);
+        assertThat(orders.createOrder(command(next.checkoutId())).id()).isEqualTo(confirmed.id());
+        assertThat(count("orders")).isEqualTo(2);assertThat(count("seller_order_notifications")).isEqualTo(2);
+        assertThat(stock()).isEqualTo(18);
+        assertThat(jdbc.queryForMap("SELECT id,status,total_amount,delivery_phone,updated_at FROM orders WHERE id=?",firstOrder)).isEqualTo(firstSnapshot);
+        verifyNoInteractions(transport);
+    }
+    @ParameterizedTest @ValueSource(strings={"UNKNOWN_EVENT", "UNSUPPORTED_MEDIA", "SUPPORTED_MEDIA"})
+    void mediaOnlyTurnCannotPrepareUsingAnEarlierTextPurchase(String sourceKind) throws Exception {
+        var previous=consumePrevious();
+        claim("Je veux une nouvelle commande; téléphone "+PHONE);
+        String purchaseSource=source;
+        claim("Synthetic attachment");
+        jdbc.update("UPDATE conversation_messages SET source_kind=?,source_subtype='IMAGE',attachment_count=1 WHERE provider_message_id=?",
+                sourceKind,source);
+        assertThat(checkout.context(contextRequest()).reason()).isEqualTo("CHECKOUT_SOURCE_UNAVAILABLE");
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(purchaseSource),"NEW_PURCHASE_INTENT",false)),
+                "CHECKOUT_SOURCE_UNAVAILABLE");
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"UNKNOWN_EVENT", "UNSUPPORTED_MEDIA"})
+    void attachmentCannotBeIncludedInNewPurchaseEvidence(String sourceKind) throws Exception {
+        var previous=consumePrevious();claim("Je veux acheter Synthetic item; téléphone "+PHONE);
+        String media=addSource("Synthetic attachment",request);
+        jdbc.update("UPDATE conversation_messages SET source_kind=? WHERE provider_message_id=?",sourceKind,media);
+        var current=checkout.context(contextRequest());
+        assertThat(current.purchaseEvidence().sourceMessageIds()).containsExactly(source);
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(source,media),"NEW_PURCHASE_INTENT",false)),
+                "CHECKOUT_NEW_PURCHASE_REQUIRED");
+        assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);
+        assertThat(stock()).isEqualTo(19);verifyNoInteractions(transport);
+    }
     @ParameterizedTest @ValueSource(strings={"FOLLOW_UP","UNCLEAR"})
     void semanticFollowUpAndUnclearNeverResetConsumedOrderEvenWithLegacyNewOrderWords(String intent) throws Exception {
         var previous=consumePrevious();
@@ -474,12 +921,15 @@ class CheckoutContextPostgresTest {
         else assertReason(() -> checkout.prepare(semanticPrepare(priorId,ids,"NEW_PURCHASE_INTENT",false)),"CHECKOUT_NEW_PURCHASE_REQUIRED");
         assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
     }
-    @Test void newPurchaseCannotResurrectDeliveryPhoneFromConsumedOrder() throws Exception {
+    @Test void newPurchaseCanReuseVerifiedDeliveryPhoneFromConsumedOrder() throws Exception {
         var previous=consumePrevious();claim("سلام بغيت ميزان 5kg");String firstSource=source;
         claim("اه عجبني هذا صيفطو ليا");
-        assertReason(() -> checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(firstSource,source),"NEW_PURCHASE_INTENT",false)),
-                "CHECKOUT_PHONE_NOT_PROVIDED");
-        assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+        var next=checkout.prepare(semanticPrepare(previous.checkoutId(),List.of(firstSource,source),"NEW_PURCHASE_INTENT",false));
+        assertThat(next.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(next.orderCommand().deliveryPhone()).isEqualTo("212612345678");
+        assertThat(next.checkoutId()).isNotEqualTo(previous.checkoutId());
+        assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertStoredCheckout(next);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
     }
     @Test void delayedOldCustomerActCannotBecomeANewPurchaseAfterConsumption() throws Exception {
         var previous=consumePrevious();claim("Nouvelle commande; téléphone "+PHONE);
@@ -638,6 +1088,271 @@ class CheckoutContextPostgresTest {
                 "CHECKOUT_NEW_PURCHASE_REQUIRED");
         assertStoredCheckout(previous);assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
     }
+    @Test void exactHistoricalLegacyShapeRecoversWithoutInventingApprovalAndRequiresIndependentConfirmation() throws Exception {
+        var previous=historicalLegacyPurchase(true,false);
+        var legacy=mapper.readTree(storedCheckoutJson());
+        for(String field:List.of("consumedAt","approval","approvedSourceIds","purchaseEvidence"))
+            assertThat(legacy.has(field)).as(field).isFalse();
+        claim("صفي صفطو ليا؛ رقم الهاتف "+PHONE);
+        var current=checkout.context(contextRequest());
+        assertThat(current.status()).isEqualTo("NONE");assertThat(current.successorRecovery()).isEqualTo("VERIFIED");
+        assertThat(current.purchaseEvidence().previousCheckoutId()).isEqualTo(previous.quote().checkoutId());
+        assertThat(current.purchaseEvidence().sourceMessageIds()).containsExactly(source);
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        var next=checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        assertThat(next.checkoutId()).isNotEqualTo(previous.quote().checkoutId());
+        assertThat(next.summaryRequestId()).isNotEqualTo(previous.quote().summaryRequestId());
+        assertThat(next.summary()).isNotBlank();assertThat(next.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(next.confirmationEligible()).isFalse();
+        assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);assertOldOrderUnchanged(previous);
+        summarySent(next);claim("اه");
+        assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        approve(next);var confirmed=orders.createOrder(command(next.checkoutId()));
+        assertThat(confirmed.id()).isNotEqualTo(previous.orderId());assertThat(confirmed.status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(orders.createOrder(command(next.checkoutId())).id()).isEqualTo(confirmed.id());
+        assertThat(count("orders")).isEqualTo(2);assertThat(count("seller_order_notifications")).isEqualTo(2);
+        assertThat(stock()).isEqualTo(18);assertOldOrderUnchanged(previous);
+        assertThat(jdbc.queryForObject("SELECT customer_phone FROM conversations WHERE id=?",String.class,conversation)).isNull();
+        verifyNoInteractions(transport);
+    }
+    @ParameterizedTest @CsvSource({"Où est mon ancienne commande ?,FOLLOW_UP,false","Quel est le prix ?,UNCLEAR,true",
+            "Nouvelle commande peut-être ?,NEW_PURCHASE_INTENT,true"})
+    void historicalLegacyContextCannotTreatFollowUpOrUncertainProposalAsNewPurchase(String text,String intent,boolean ambiguous) throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim(text+" téléphone "+PHONE);
+        assertThat(checkout.context(contextRequest()).successorRecovery()).isEqualTo("VERIFIED");
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),intent,ambiguous)),
+                "CHECKOUT_NEW_PURCHASE_REQUIRED");
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void legacyKeywordFallbackCannotRecoverWithoutSemanticProposalEvenWithoutContextFetch() {
+        var previous=historicalLegacyPurchase(true,false);claim("Je veux une nouvelle commande; téléphone "+PHONE);
+        assertReason(() -> prepared(),"CHECKOUT_NEW_PURCHASE_REQUIRED");
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"UNKNOWN_EVENT","UNSUPPORTED_MEDIA","SUPPORTED_MEDIA"})
+    void mediaOnlyLegacyFollowUpCannotReuseHistoricalTextOrDeliveryDetails(String kind) throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("Synthetic attachment");
+        jdbc.update("UPDATE conversation_messages SET source_kind=?,source_subtype='IMAGE',attachment_count=1 WHERE provider_message_id=?",kind,source);
+        var current=checkout.context(contextRequest());assertThat(current.status()).isEqualTo("NONE");
+        assertThat(current.purchaseEvidence()).isNull();
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false)),"CHECKOUT_SOURCE_UNAVAILABLE");
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @CsvSource({"STALE_CLAIM,CHECKOUT_SOURCE_UNAVAILABLE","STALE_REQUEST,CHECKOUT_SOURCE_UNAVAILABLE",
+            "TOKEN_EXPIRED,CHECKOUT_CONNECTION_CHANGED","RECONNECTED,CHECKOUT_CONNECTION_CHANGED",
+            "HUMAN_TAKEN,CHECKOUT_SOURCE_UNAVAILABLE","FOREIGN_SELLER,CHECKOUT_SOURCE_UNAVAILABLE",
+            "FOREIGN_CONVERSATION,CHECKOUT_SOURCE_UNAVAILABLE"})
+    void legacyRecoveryRetainsCurrentClaimTenantAndConnectionFences(String invalidation,String reason) throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);
+        var body=semanticPrepareBody(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false);
+        switch(invalidation) {
+            case "STALE_CLAIM" -> jdbc.update("UPDATE conversation_messages SET ai_updated_at=NOW()-INTERVAL '6 minutes' WHERE provider_message_id=?",source);
+            case "STALE_REQUEST" -> jdbc.update("UPDATE conversation_messages SET ai_request_id=? WHERE provider_message_id=?",UUID.randomUUID(),source);
+            case "TOKEN_EXPIRED" -> jdbc.update("UPDATE seller_integrations SET token_expires_at=NOW()-INTERVAL '1 minute' WHERE id=?",integration);
+            case "RECONNECTED" -> jdbc.update("UPDATE seller_integrations SET connection_generation=connection_generation+1 WHERE id=?",integration);
+            case "HUMAN_TAKEN" -> jdbc.update("UPDATE conversations SET status='HUMAN_TAKEN' WHERE id=?",conversation);
+            case "FOREIGN_SELLER" -> body.put("sellerId",UUID.randomUUID().toString());
+            case "FOREIGN_CONVERSATION" -> body.put("conversationId",UUID.randomUUID().toString());
+        }
+        var proposal=mapper.treeToValue(body,CheckoutContextService.PrepareRequest.class);
+        var current=checkout.context(proposal.contextRequest());assertThat(current.status()).isEqualTo("NONE");
+        assertThat(current.purchaseEvidence()).isNull();assertReason(() -> checkout.prepare(proposal),reason);
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void consumedTimestampWithoutApprovedSourcesUsesVerifiedLegacyRecoveryWithoutRewritingHistory() throws Exception {
+        var previous=historicalLegacyPurchase(true,true);claim("صفي عجبني هاد قفطان صفطو ليا؛ رقم الهاتف "+PHONE);
+        assertThat(mapper.readTree(previous.checkoutJson()).hasNonNull("consumedAt")).isTrue();
+        assertThat(mapper.readTree(previous.checkoutJson()).has("approvedSourceIds")).isFalse();
+        var current=checkout.context(contextRequest());assertThat(current.successorRecovery()).isEqualTo("VERIFIED");
+        assertThat(current.purchaseEvidence().sourceMessageIds()).containsExactly(source);
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());
+        var next=checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        assertThat(next.checkoutId()).isNotEqualTo(previous.quote().checkoutId());assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void legacyMixedTemplateBatchUsesTextEvidenceWithoutReclassifyingOrAuthorizingMixedApproval() throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);
+        String purchaseSource=source;String template=addSource("Synthetic template envelope",request);
+        jdbc.update("UPDATE conversation_messages SET source_kind='UNKNOWN_EVENT',source_subtype='UNKNOWN',attachment_count=1 WHERE provider_message_id=?",template);
+        jdbc.update("""
+                INSERT INTO conversation_message_attachments(id,message_id,position,provider_type,status)
+                SELECT ?,id,0,'template','UNSUPPORTED' FROM conversation_messages WHERE provider_message_id=?
+                """,UUID.randomUUID(),template);
+        var current=checkout.context(contextRequest());assertThat(current.successorRecovery()).isEqualTo("VERIFIED");
+        assertThat(current.purchaseEvidence().sourceMessageIds()).containsExactly(purchaseSource);
+        var next=checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(purchaseSource),"NEW_PURCHASE_INTENT",false));
+        assertThat(next.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(jdbc.queryForObject("SELECT source_kind FROM conversation_messages WHERE provider_message_id=?",String.class,template)).isEqualTo("UNKNOWN_EVENT");
+        assertThat(jdbc.queryForObject("SELECT provider_type FROM conversation_message_attachments WHERE message_id=(SELECT id FROM conversation_messages WHERE provider_message_id=?)",String.class,template)).isEqualTo("template");
+        summarySent(next);claim("اه");String mixed=addSource("Synthetic unknown envelope",request);
+        jdbc.update("UPDATE conversation_messages SET source_kind='UNKNOWN_EVENT' WHERE provider_message_id=?",mixed);
+        assertReason(() -> approve(next),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);assertOldOrderUnchanged(previous);
+    }
+    @Test void historicalLegacyRecoveryKeepsConcurrentPrepareAndConfirmationIdempotent() throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);
+        var proposal=semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false);
+        var prepareStart=new CountDownLatch(1);
+        try(var executor=Executors.newFixedThreadPool(2)) {
+            var first=executor.submit(() -> {prepareStart.await();return checkout.prepare(proposal);});
+            var second=executor.submit(() -> {prepareStart.await();return checkout.prepare(proposal);});
+            prepareStart.countDown();var next=first.get(10,TimeUnit.SECONDS);
+            assertThat(second.get(10,TimeUnit.SECONDS).checkoutId()).isEqualTo(next.checkoutId());
+            assertThat(checkout.prepare(proposal).checkoutId()).isEqualTo(next.checkoutId());
+            assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+            summarySent(next);claim("اه");approve(next);var command=command(next.checkoutId());
+            var confirmStart=new CountDownLatch(1);
+            var firstOrder=executor.submit(() -> {confirmStart.await();return orders.createOrder(command);});
+            var secondOrder=executor.submit(() -> {confirmStart.await();return orders.createOrder(command);});
+            confirmStart.countDown();assertThat(secondOrder.get(10,TimeUnit.SECONDS).id()).isEqualTo(firstOrder.get(10,TimeUnit.SECONDS).id());
+        }
+        assertThat(count("orders")).isEqualTo(2);assertThat(count("seller_order_notifications")).isEqualTo(2);
+        assertThat(stock()).isEqualTo(18);assertOldOrderUnchanged(previous);verifyNoInteractions(transport);
+    }
+    @Test void legacyRecoveryCannotAcceptOnlyPartOfTheCurrentSemanticBatch() throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);
+        String first=source;String second=addSource("زيد ليا وحدة أخرى",request);
+        var current=checkout.context(contextRequest());
+        assertThat(current.purchaseEvidence().sourceMessageIds()).containsExactly(first,second);
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(first),"NEW_PURCHASE_INTENT",false)),"CHECKOUT_NEW_PURCHASE_REQUIRED");
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void recoveredLegacyPurchaseCanBeFollowedByAThirdIndependentPurchase() throws Exception {
+        var first=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);
+        var second=checkout.prepare(semanticPrepare(first.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        summarySent(second);claim("اه");approve(second);var secondOrder=orders.createOrder(command(second.checkoutId()));
+        var secondSnapshot=jdbc.queryForMap("SELECT * FROM orders WHERE id=?",secondOrder.id());
+        claim("صفي عجبني هاد قفطان صفطو ليا؛ رقم الهاتف "+PHONE);
+        var third=checkout.prepare(semanticPrepare(second.checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        assertThat(third.checkoutId()).isNotIn(first.quote().checkoutId(),second.checkoutId());
+        assertThat(third.summaryRequestId()).isNotEqualTo(second.summaryRequestId());
+        assertReason(() -> orders.createOrder(command(third.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        summarySent(third);claim("اه");approve(third);var thirdOrder=orders.createOrder(command(third.checkoutId()));
+        assertThat(thirdOrder.id()).isNotIn(first.orderId(),secondOrder.id());
+        assertThat(jdbc.queryForMap("SELECT * FROM orders WHERE id=?",secondOrder.id())).isEqualTo(secondSnapshot);
+        assertThat(count("orders")).isEqualTo(3);assertThat(count("seller_order_notifications")).isEqualTo(3);
+        assertThat(stock()).isEqualTo(17);assertOldOrderUnchanged(first);
+    }
+    @Test void recoveredLegacyConfirmationRollsBackOnlyItsNewOrderAndStockReservation() throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);
+        var next=checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        summarySent(next);claim("اه");approve(next);
+        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            orders.createOrder(command(next.checkoutId()));transaction.setRollbackOnly();
+        });
+        assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);
+        assertThat(stock()).isEqualTo(19);assertThat(checkout.context(contextRequest()).status()).isEqualTo("READY");
+        assertStoredCheckout(next);assertOldOrderUnchanged(previous);verifyNoInteractions(transport);
+    }
+    @ParameterizedTest @ValueSource(strings={"NO_MARKER","UNBOUND_SOURCE","WRONG_REQUEST","WRONG_INTEGRATION","NOT_SENT",
+            "NON_SEMANTIC_SOURCE","SOURCE_AFTER_ORDER","FUTURE_MARKER","WRONG_ORDER_KEY","NON_CONFIRMED_ORDER"})
+    void unverifiableLegacyBoundaryCannotPublishPurchaseEvidenceOrRetireOldCheckout(String invalidation) throws Exception {
+        var previous=historicalLegacyPurchase(!"NO_MARKER".equals(invalidation),false);
+        switch(invalidation) {
+            case "UNBOUND_SOURCE" -> jdbc.update("UPDATE conversation_messages SET source_message_id='mid.unbound' WHERE conversation_id=? AND content='Synthetic order receipt'",conversation);
+            case "WRONG_REQUEST" -> jdbc.update("UPDATE conversation_messages SET ai_request_id=? WHERE conversation_id=? AND content='Synthetic order receipt'",UUID.randomUUID(),conversation);
+            case "WRONG_INTEGRATION" -> jdbc.update("UPDATE conversations SET checkout_context=jsonb_set(checkout_context,'{integrationId}',to_jsonb(?::uuid)) WHERE id=?",UUID.randomUUID(),conversation);
+            case "NOT_SENT" -> jdbc.update("UPDATE conversation_messages SET delivery_status='FAILED' WHERE conversation_id=? AND content='Synthetic order receipt'",conversation);
+            case "NON_SEMANTIC_SOURCE" -> jdbc.update("UPDATE conversation_messages SET source_kind='UNKNOWN_EVENT' WHERE provider_message_id=?",source);
+            case "SOURCE_AFTER_ORDER" -> jdbc.update("UPDATE conversation_messages SET occurred_at=NOW()-INTERVAL '1 day',created_at=NOW()-INTERVAL '1 day' WHERE provider_message_id=?",source);
+            case "FUTURE_MARKER" -> jdbc.update("UPDATE conversation_messages SET occurred_at=NOW()+INTERVAL '1 hour',created_at=NOW()+INTERVAL '1 hour',ai_updated_at=NOW()+INTERVAL '1 hour' WHERE conversation_id=? AND content='Synthetic order receipt'",conversation);
+            case "WRONG_ORDER_KEY" -> jdbc.update("UPDATE conversations SET checkout_context=jsonb_set(checkout_context,'{command,idempotencyKey}','\"checkout:unbound\"') WHERE id=?",conversation);
+            case "NON_CONFIRMED_ORDER" -> jdbc.update("UPDATE orders SET status='SHIPPED' WHERE id=?",previous.orderId());
+        }
+        String unchanged=storedCheckoutJson();var orderSnapshot=jdbc.queryForMap("SELECT * FROM orders WHERE id=?",previous.orderId());
+        claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);var current=checkout.context(contextRequest());
+        assertThat(current.status()).isEqualTo("NONE");assertThat(current.successorRecovery()).isEqualTo("REQUIRED");
+        assertThat(current.purchaseEvidence()).isNull();
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false)),
+                "WRONG_INTEGRATION".equals(invalidation) ? "CHECKOUT_CONNECTION_CHANGED" : "CHECKOUT_NEW_PURCHASE_REQUIRED");
+        assertThat(storedCheckoutJson()).isEqualTo(unchanged);
+        assertThat(jdbc.queryForMap("SELECT * FROM orders WHERE id=?",previous.orderId())).isEqualTo(orderSnapshot);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @ParameterizedTest @ValueSource(strings={"OLD_OCCURRED_AT","OLD_CREATED_AT","STALE_PURCHASE"})
+    void delayedOrStaleTextCannotBecomeLegacyRecoveryEvidence(String invalidation) throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg؛ رقم الهاتف "+PHONE);
+        switch(invalidation) {
+            case "OLD_OCCURRED_AT" -> jdbc.update("UPDATE conversation_messages SET occurred_at=NOW()-INTERVAL '11 days' WHERE provider_message_id=?",source);
+            case "OLD_CREATED_AT" -> jdbc.update("UPDATE conversation_messages SET created_at=NOW()-INTERVAL '11 days' WHERE provider_message_id=?",source);
+            case "STALE_PURCHASE" -> jdbc.update("UPDATE conversation_messages SET occurred_at=NOW()-INTERVAL '6 minutes',created_at=NOW()-INTERVAL '6 minutes' WHERE provider_message_id=?",source);
+        }
+        var current=checkout.context(contextRequest());assertThat(current.successorRecovery()).isEqualTo("REQUIRED");
+        assertThat(current.purchaseEvidence()).isNull();
+        assertReason(() -> checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false)),"CHECKOUT_NEW_PURCHASE_REQUIRED");
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void legacyRecoveryCanReuseAuthoritativeConfirmedDeliveryPhone() throws Exception {
+        var previous=historicalLegacyPurchase(true,false);claim("سلام بغيت ميزان 5kg");
+        assertThat(checkout.context(contextRequest()).successorRecovery()).isEqualTo("VERIFIED");
+        assertThat(storedCheckoutJson()).isEqualTo(previous.checkoutJson());assertOldOrderUnchanged(previous);
+        var next=checkout.prepare(semanticPrepare(previous.quote().checkoutId(),List.of(source),"NEW_PURCHASE_INTENT",false));
+        assertThat(next.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(next.checkoutId()).isNotEqualTo(previous.quote().checkoutId());
+        assertThat(next.orderCommand().deliveryPhone()).isEqualTo("212612345678");
+        assertReason(() -> orders.createOrder(command(next.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertOldOrderUnchanged(previous);
+        assertThat(count("orders")).isEqualTo(1);assertThat(stock()).isEqualTo(19);
+    }
+    @Test void rejectedMultiProductCandidateDoesNotPersistQuoteDeductStockOrNotify() {
+        var basket=stockRecoveryBasket();
+        checkout.context(contextRequest());
+        String previousContext=storedCheckoutJson();
+        assertReason(() -> checkout.prepare(stockRecoveryPrepare(basket,3)),"OUT_OF_STOCK");
+        assertThat(storedCheckoutJson()).isEqualTo(previousContext);
+        assertRecoveryStocks(basket,20,2,20);
+        assertNoOrder();
+    }
+    @Test void correctedMultiProductShortageRequiresFreshCanonicalConfirmationAndCreatesOnce() {
+        var basket=stockRecoveryBasket();
+        checkout.context(contextRequest());
+        assertReason(() -> checkout.prepare(stockRecoveryPrepare(basket,3)),"OUT_OF_STOCK");
+        claim("sf dire ghire 2kg");
+        var quote=checkout.prepare(stockRecoveryPrepare(basket,2));
+        assertThat(quote.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(quote.summary()).contains("590.00 MAD");
+        assertThat(quote.orderCommand().items()).extracting(OrderDTOs.OrderItemRequest::productId)
+                .containsExactly(product,basket.datesProductId(),basket.honeyProductId());
+        assertThat(quote.orderCommand().items()).extracting(OrderDTOs.OrderItemRequest::quantity)
+                .containsExactly(2,2,1);
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        assertRecoveryStocks(basket,20,2,20);
+        assertNoOrder();
+        summarySent(quote);
+        claim("je confirme le panier corrigé");
+        approve(quote);
+        var order=orders.createOrder(command(quote.checkoutId()));
+        assertThat(order.totalAmount()).isEqualByComparingTo("590.00");
+        assertThat(orders.createOrder(command(quote.checkoutId())).id()).isEqualTo(order.id());
+        assertThat(count("orders")).isEqualTo(1);
+        assertThat(count("seller_order_notifications")).isEqualTo(1);
+        assertRecoveryStocks(basket,18,0,19);
+        verifyNoInteractions(transport);
+    }
+    @Test void stockLostAfterCorrectedMultiProductQuoteRollsBackAllLinesAndNotification() {
+        var basket=stockRecoveryBasket();
+        checkout.context(contextRequest());
+        assertReason(() -> checkout.prepare(stockRecoveryPrepare(basket,3)),"OUT_OF_STOCK");
+        claim("sf dire ghire 2kg");
+        var quote=checkout.prepare(stockRecoveryPrepare(basket,2));
+        summarySent(quote);
+        claim("je confirme le panier corrigé");
+        approve(quote);
+        jdbc.update("UPDATE products SET stock_quantity=1 WHERE id=?",basket.datesProductId());
+        assertThatThrownBy(() -> orders.createOrder(command(quote.checkoutId())))
+                .isInstanceOf(InsufficientStockException.class);
+        assertRecoveryStocks(basket,20,1,20);
+        assertNoOrder();
+        assertThat(checkout.context(contextRequest()).status()).isEqualTo("READY");
+    }
     @Test void unavailableStockNeverCreatesOrderAndDuplicateCartLinesAreCheckedTogether() {
         jdbc.update("UPDATE products SET stock_quantity=0 WHERE id=?",product);
         assertReason(() -> prepared(),"OUT_OF_STOCK");
@@ -790,8 +1505,10 @@ class CheckoutContextPostgresTest {
     }
     @ParameterizedTest @ValueSource(strings={"HUMAN_TAKEN","RESOLVED","REQUIRES_ATTENTION"})
     void whatsAppAiOrderRejectsIneligibleConversationBeforeAnyBusinessWrite(String status) {
-        asWhatsApp(status);
-        assertReason(() -> orders.createOrder(whatsAppCommand()),"CHECKOUT_STATE_CHANGED");
+        asWhatsApp("AI_HANDLING");
+        var command=whatsAppCommand();
+        jdbc.update("UPDATE conversations SET status=? WHERE id=?",status,conversation);
+        assertReason(() -> orders.createOrder(command),"CHECKOUT_STATE_CHANGED");
         assertNoOrder();assertThat(stock()).isEqualTo(20);
     }
     @ParameterizedTest @ValueSource(strings={"HUMAN_TAKEN","RESOLVED"})
@@ -846,18 +1563,125 @@ class CheckoutContextPostgresTest {
                 "212612345678",status,conversation);
     }
     private OrderDTOs.CreateOrderRequest whatsAppCommand() {
+        String selection="synthetic-wa-selection-"+UUID.randomUUID();
+        whatsAppPurchases.recordCustomerSource(seller,conversation,0,selection,"Je sélectionne un article",
+                java.time.Instant.now().minusSeconds(2));
+        var quote=whatsAppPurchases.quote(new WhatsAppPurchaseService.QuoteRequest(seller,conversation,selection,0L,null,
+                List.of(new OrderDTOs.OrderItemRequest(product,"Synthetic item",1)),"Synthetic buyer",PHONE,"Rabat","Synthetic address"));
+        whatsAppPurchases.summarySent(seller,conversation,quote.summary());
+        String approval="synthetic-wa-approval-"+UUID.randomUUID();
+        whatsAppPurchases.recordCustomerSource(seller,conversation,0,approval,"Je confirme ce panier",
+                java.time.Instant.now().plusSeconds(1));
+        whatsAppPurchases.review(new WhatsAppPurchaseService.ReviewRequest(seller,conversation,approval,0L,
+                quote.purchaseId(),quote.fingerprint(),"APPROVE",approval));
         return new OrderDTOs.CreateOrderRequest(seller,conversation,"synthetic-wa-"+conversation,"Synthetic buyer",PHONE,null,
-                "Rabat","Synthetic address",null,null,null,null,List.of(new OrderDTOs.OrderItemRequest(product,"Synthetic item",1)),"AI");
+                "Rabat","Synthetic address",null,null,null,null,List.of(new OrderDTOs.OrderItemRequest(product,"Synthetic item",1)),"AI",
+                null,approval,UUID.randomUUID(),0L,quote.purchaseId(),quote.fingerprint());
+    }
+
+    private record ForeignPhoneOrder(UUID orderId,UUID checkoutId,UUID sellerId,UUID conversationId,UUID integrationId) {}
+    private ForeignPhoneOrder foreignConfirmedPhoneOrder(boolean otherSeller) {
+        UUID owner=otherSeller ? UUID.randomUUID() : seller;
+        UUID otherIntegration=otherSeller ? UUID.randomUUID() : integration;
+        UUID otherConversation=UUID.randomUUID(),otherCheckout=UUID.randomUUID(),otherOrder=UUID.randomUUID();
+        var timestamp=java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(1));
+        if(otherSeller) {
+            jdbc.update("INSERT INTO sellers(id,name,email,password,created_at,updated_at) VALUES (?,'Synthetic phone owner',?,'test-hash',NOW(),NOW())",owner,owner+"@example.test");
+            jdbc.update("INSERT INTO seller_integrations(id,seller_id,provider,provider_account_id,status,token_expires_at) VALUES (?,?,'INSTAGRAM',?,'CONNECTED',NOW()+INTERVAL '1 day')",
+                    otherIntegration,owner,"synthetic-"+otherIntegration);
+        }
+        jdbc.update("""
+                INSERT INTO conversations(id,seller_id,channel,integration_id,provider_external_id,status,priority_score,last_activity,created_at,updated_at)
+                VALUES (?,?,'INSTAGRAM',?,?,'AI_HANDLING',0,NOW(),NOW(),NOW())
+                """,otherConversation,owner,otherIntegration,"synthetic-"+otherConversation);
+        jdbc.update("""
+                INSERT INTO orders(id,seller_id,conversation_id,idempotency_key,delivery_name,delivery_phone,shipping_city,shipping_address,
+                    currency,subtotal_amount,discount_amount,total_amount,status,created_at,updated_at)
+                VALUES (?,?,?,?,'Synthetic buyer','212612345678','Rabat','Synthetic address','MAD',100,0,100,'CONFIRMED',?,?)
+                """,otherOrder,owner,otherConversation,"checkout:"+otherCheckout,timestamp,timestamp);
+        return new ForeignPhoneOrder(otherOrder,otherCheckout,owner,otherConversation,otherIntegration);
+    }
+    private void deleteForeignPhoneOrder(ForeignPhoneOrder foreign) {
+        jdbc.update("DELETE FROM orders WHERE id=?",foreign.orderId());
+        jdbc.update("DELETE FROM conversations WHERE id=?",foreign.conversationId());
+        if(!seller.equals(foreign.sellerId())) {
+            jdbc.update("DELETE FROM seller_integrations WHERE id=?",foreign.integrationId());
+            jdbc.update("DELETE FROM sellers WHERE id=?",foreign.sellerId());
+        }
+    }
+    private record StockRecoveryBasket(UUID datesProductId,UUID honeyProductId) {}
+    private StockRecoveryBasket stockRecoveryBasket() {
+        UUID datesProductId=UUID.randomUUID(),honeyProductId=UUID.randomUUID();
+        jdbc.update("UPDATE products SET name=?,price=? WHERE id=?","Huile d'Olive Extra Vierge 1L",new BigDecimal("95.00"),product);
+        jdbc.update("""
+                INSERT INTO products(id,seller_id,name,description,price,category,stock_quantity,created_at,updated_at)
+                VALUES (?,?,'Dattes Medjool 1kg','Synthetic catalog',130.00,'test',2,NOW(),NOW()),
+                    (?,?,'Miel Pur de Thym 500g','Synthetic catalog',140.00,'test',20,NOW(),NOW())
+                """,datesProductId,seller,honeyProductId,seller);
+        claim("Je veux acheter huile x2, dattes x3, miel x1; téléphone "+PHONE);
+        return new StockRecoveryBasket(datesProductId,honeyProductId);
+    }
+    private CheckoutContextService.PrepareRequest stockRecoveryPrepare(StockRecoveryBasket basket,int datesQuantity) {
+        return new CheckoutContextService.PrepareRequest(seller,conversation,source,request,"Synthetic buyer",PHONE,"Rabat","Synthetic address",
+                List.of(new OrderDTOs.OrderItemRequest(product,"Untrusted oil name",2),
+                    new OrderDTOs.OrderItemRequest(basket.datesProductId(),"Untrusted dates name",datesQuantity),
+                    new OrderDTOs.OrderItemRequest(basket.honeyProductId(),"Untrusted honey name",1)),"fr");
+    }
+    private void assertRecoveryStocks(StockRecoveryBasket basket,int oilStock,int datesStock,int honeyStock) {
+        assertThat(stock()).isEqualTo(oilStock);
+        assertThat(jdbc.queryForObject("SELECT stock_quantity FROM products WHERE id=?",Integer.class,basket.datesProductId())).isEqualTo(datesStock);
+        assertThat(jdbc.queryForObject("SELECT stock_quantity FROM products WHERE id=?",Integer.class,basket.honeyProductId())).isEqualTo(honeyStock);
+    }
+    @ParameterizedTest @ValueSource(strings={"bhite 2", "bghite 2 t3 korate", "bghit 2", "بغيت جوج كرات"})
+    void initialStructuredSelectionUsesVerifiedIngressAndStillRequiresPresentedQuoteApproval(String selection) {
+        jdbc.update("UPDATE products SET name=?,price=? WHERE id=?", "Ballon Football Taille 5", new BigDecimal("180"), product);
+        claim(selection + "; " + PHONE);
+        var proposal = initialSemanticPrepare("NEW_PURCHASE_INTENT", false);
+        var quote = checkout.prepare(proposal);
+        assertThat(quote.status()).isEqualTo("AWAITING_CONFIRMATION");
+        assertThat(quote.summary()).contains("Ballon Football Taille 5", "360");
+        assertThat(checkout.prepare(proposal).checkoutId()).isEqualTo(quote.checkoutId());
+        assertReason(() -> orders.createOrder(command(quote.checkoutId())), "CHECKOUT_CONFIRMATION_REQUIRED");
+        assertNoOrder();
+        summarySent(quote); claim("ahe"); approve(quote);
+        assertThat(checkout.context(contextRequest()).status()).isEqualTo("READY");
+        var first = orders.createOrder(command(quote.checkoutId()));
+        var duplicate = orders.createOrder(command(quote.checkoutId()));
+        assertThat(first.totalAmount()).isEqualByComparingTo("360");
+        assertThat(duplicate.id()).isEqualTo(first.id());
+        assertThat(count("orders")).isEqualTo(1);
+    }
+
+    @ParameterizedTest @ValueSource(strings={"UNCLEAR", "FOLLOW_UP"})
+    void initialStructuredAmbiguityNeverFallsBackToLexicalPurchase(String intent) {
+        assertReason(() -> checkout.prepare(initialSemanticPrepare(intent, false)), "CHECKOUT_PURCHASE_INTENT_REQUIRED");
+        assertNoOrder();
+    }
+
+    @Test void initialStructuredSelectionCannotUseForgedOrStaleIngress() {
+        var proposal = initialSemanticPrepare("NEW_PURCHASE_INTENT", false);
+        source = "forged-source";
+        assertReason(() -> checkout.prepare(initialSemanticPrepare("NEW_PURCHASE_INTENT", false)), "CHECKOUT_SOURCE_UNAVAILABLE");
+        claim("newer customer message");
+        assertReason(() -> checkout.prepare(proposal), "CHECKOUT_SOURCE_SUPERSEDED");
+        assertNoOrder();
+    }
+
+    private CheckoutContextService.PrepareRequest initialSemanticPrepare(String intent, boolean ambiguous) {
+        return new CheckoutContextService.PrepareRequest(seller,conversation,source,request,"Synthetic buyer",PHONE,"Rabat","Synthetic address",
+                List.of(new OrderDTOs.OrderItemRequest(product,"Untrusted model name",2)),"fr",
+                new CheckoutContextService.PurchaseIntent(intent, ambiguous),null);
     }
 
     private void claim(String text) { request=UUID.randomUUID();source=addSource(text,request); }
     private String addSource(String text,UUID id) {
         String message="mid.synthetic."+UUID.randomUUID();
+        var timestamp=java.sql.Timestamp.from(java.time.Instant.now());
         jdbc.update("""
                 INSERT INTO conversation_messages(seller_id,conversation_id,integration_id,provider_message_id,role,content,
                     occurred_at,created_at,source_kind,source_subtype,attachment_count,ai_processing_status,ai_request_id,ai_updated_at)
-                VALUES (?,?,?,?,'CUSTOMER',?,NOW(),NOW(),'SUPPORTED_TEXT','TEXT',0,'GENERATING',?,NOW())
-                """,seller,conversation,integration,message,text,id);return message;
+                VALUES (?,?,?,?,'CUSTOMER',?,?,?,'SUPPORTED_TEXT','TEXT',0,'GENERATING',?,?)
+                """,seller,conversation,integration,message,text,timestamp,timestamp,id,timestamp);return message;
     }
     private CheckoutContextService.ContextResponse review(CheckoutContextService.ContextResponse quote, CheckoutContextService.Decision decision) {
         return checkout.review(new CheckoutContextService.ReviewRequest(seller,conversation,source,request,
@@ -894,24 +1718,56 @@ class CheckoutContextPostgresTest {
         var previous=prepared();summarySent(previous);claim("اه");approve(previous);
         orders.createOrder(command(previous.checkoutId()));return previous;
     }
+    private record LegacyPurchase(CheckoutContextService.ContextResponse quote,UUID orderId,
+            java.util.Map<String,Object> orderSnapshot,String checkoutJson) {}
+    private LegacyPurchase historicalLegacyPurchase(boolean marker,boolean keepBoundary) {
+        var previous=consumePrevious();if(marker) sentOrderReply();
+        UUID orderId=jdbc.queryForObject("SELECT id FROM orders WHERE seller_id=?",UUID.class,seller);
+        jdbc.update("""
+                UPDATE conversation_messages SET created_at=created_at-INTERVAL '10 days',
+                    occurred_at=occurred_at-INTERVAL '10 days',ai_updated_at=ai_updated_at-INTERVAL '10 days'
+                WHERE conversation_id=?
+                """,conversation);
+        jdbc.update("UPDATE orders SET created_at=created_at-INTERVAL '10 days',updated_at=updated_at-INTERVAL '10 days' WHERE id=?",orderId);
+        jdbc.update("""
+                UPDATE conversations SET checkout_context=jsonb_set(jsonb_set(checkout_context,
+                    '{createdAt}',to_jsonb((checkout_context->>'createdAt')::timestamptz-INTERVAL '10 days')),
+                    '{consumedAt}',to_jsonb((checkout_context->>'consumedAt')::timestamptz-INTERVAL '10 days'))
+                WHERE id=?
+                """,conversation);
+        jdbc.update(keepBoundary
+                ? "UPDATE conversations SET checkout_context=checkout_context-'approvedSourceIds'-'purchaseEvidence' WHERE id=?"
+                : "UPDATE conversations SET checkout_context=checkout_context-'consumedAt'-'approval'-'approvedSourceIds'-'purchaseEvidence' WHERE id=?",conversation);
+        return new LegacyPurchase(previous,orderId,jdbc.queryForMap("SELECT * FROM orders WHERE id=?",orderId),storedCheckoutJson());
+    }
+    private String storedCheckoutJson() {
+        return jdbc.queryForObject("SELECT checkout_context::text FROM conversations WHERE id=?",String.class,conversation);
+    }
+    private void assertOldOrderUnchanged(LegacyPurchase previous) {
+        assertThat(jdbc.queryForMap("SELECT * FROM orders WHERE id=?",previous.orderId())).isEqualTo(previous.orderSnapshot());
+    }
     private void assertStoredCheckout(CheckoutContextService.ContextResponse expected) {
         assertThat(jdbc.queryForObject("SELECT checkout_context->>'checkoutId' FROM conversations WHERE id=?",String.class,conversation))
                 .isEqualTo(expected.checkoutId().toString());
     }
     private void sentOrderReply() {
+        var timestamp=java.sql.Timestamp.from(java.time.Instant.now());
         jdbc.update("""
                 INSERT INTO conversation_messages(seller_id,conversation_id,integration_id,provider_message_id,role,content,
                     occurred_at,created_at,delivery_status,source_message_id,ai_request_id,ai_updated_at)
-                VALUES (?,?,?,?,'AI','Synthetic order receipt',NOW(),NOW(),'SENT',?,?,NOW())
-                """,seller,conversation,integration,"mid.receipt."+UUID.randomUUID(),source,request);
+                VALUES (?,?,?,?,'AI','Synthetic order receipt',?,?,'SENT',?,?,?)
+                """,seller,conversation,integration,"mid.receipt."+UUID.randomUUID(),timestamp,timestamp,source,request,timestamp);
     }
     private CheckoutContextService.ContextResponse prepared() { return checkout.prepare(prepare(PHONE,"Rabat","Synthetic address")); }
     private void summarySent(CheckoutContextService.ContextResponse context) {
+        var created=java.time.Instant.now();
+        var sent=java.sql.Timestamp.from(created.minusSeconds(1));
         jdbc.update("""
                 INSERT INTO conversation_messages(seller_id,conversation_id,integration_id,provider_message_id,role,content,
-                    occurred_at,delivery_status,source_message_id,ai_request_id,ai_updated_at)
-                VALUES (?,?,?,?,'AI',?,NOW()-INTERVAL '1 second','SENT',?,?,NOW()-INTERVAL '1 second')
-                """,seller,conversation,integration,"mid.summary."+UUID.randomUUID(),context.summary(),source,request);
+                    occurred_at,created_at,delivery_status,source_message_id,ai_request_id,ai_updated_at)
+                VALUES (?,?,?,?,'AI',?,?,?,'SENT',?,?,?)
+                """,seller,conversation,integration,"mid.summary."+UUID.randomUUID(),context.summary(),sent,
+                java.sql.Timestamp.from(created),source,request,sent);
     }
     private OrderDTOs.CreateOrderRequest command(UUID checkoutId) {
         return new OrderDTOs.CreateOrderRequest(seller,conversation,"model-key-"+UUID.randomUUID(),"Model ignored recipient",

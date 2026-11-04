@@ -205,7 +205,7 @@ fs.mkdirSync(output, { recursive: true });
     await dialog.waitFor({ state: 'hidden' });
 
     console.log('5. Testing Sidebar persistence across all routes...');
-    // Initial state: expanded (w-56)
+    // Initial state: expanded navigation
     const aside = page.locator('aside.lg\\:flex');
     const toggleBtn = aside.getByRole('button', { name: /navigation/i });
     await toggleBtn.waitFor();
@@ -217,7 +217,7 @@ fs.mkdirSync(output, { recursive: true });
 
     await page.waitForFunction(() => {
       const el = document.querySelector('aside.lg\\:flex');
-      return el && el.classList.contains('w-20');
+      return el && el.getBoundingClientRect().width <= 85;
     });
     await page.waitForTimeout(350);
 
@@ -246,7 +246,7 @@ fs.mkdirSync(output, { recursive: true });
 
     await page.waitForFunction(() => {
       const el = document.querySelector('aside.lg\\:flex');
-      return el && el.classList.contains('w-56');
+      return el && el.getBoundingClientRect().width >= 200;
     });
     await page.waitForTimeout(350);
 

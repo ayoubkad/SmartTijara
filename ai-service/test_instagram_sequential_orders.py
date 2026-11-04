@@ -22,6 +22,14 @@ async def seed_database():
     yield
 
 
+@pytest.fixture(autouse=True)
+def isolated_semantic_veto():
+    """Keep successor provenance proofs isolated from separately tested semantic vetoes."""
+    with patch.object(main, "review_cart_completeness", AsyncMock(return_value=True)), \
+         patch.object(main, "review_informational_reply", AsyncMock(return_value=True)):
+        yield
+
+
 def evidence(**changes):
     value = {"previousCheckoutId": PREVIOUS_CHECKOUT,
              "sourceMessageIds": ["synthetic-purchase-start", "synthetic-mid"]}
@@ -203,11 +211,102 @@ async def test_first_purchase_keeps_legacy_prepare_payload_without_model_evidenc
 
 
 @pytest.mark.asyncio
+async def test_verified_legacy_recovery_passes_only_gateway_evidence_and_requires_new_summary(dependencies):
+    ctx = dict(fresh_context(), successorRecovery="VERIFIED")
+    original = copy.deepcopy(ctx)
+    args = prepare_args(purchaseEvidence=evidence(previousCheckoutId=PRODUCT, sourceMessageIds=["fabricated"]),
+                        sourceMessageId="fabricated", requestId=PRODUCT, checkoutId=PRODUCT)
+    result = await main.prepare_checkout_to_gateway(ai_request(checkout_context=ctx), args, "صفي صفطو ليا")
+    assert result["agent_reply"] == SUMMARY
+    payload = dependencies.post.call_args.kwargs["json"]
+    assert payload["purchaseIntent"] == NEW_PURCHASE
+    assert payload["purchaseEvidence"] == original["purchaseEvidence"]
+    assert payload["sellerId"] == SELLER and payload["conversationId"] == CONVERSATION
+    assert payload["sourceMessageId"] == "synthetic-mid" and payload["requestId"] == REQUEST
+    assert "checkoutId" not in payload and "successorRecovery" not in payload
+    assert ctx == original
+    dependencies.post.assert_awaited_once()
+    assert dependencies.post.call_args.args[0].endswith("/api/internal/conversations/checkout/prepare")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", ["REQUIRED", "UNKNOWN", "verified", None, False, {}, []])
+@pytest.mark.parametrize("with_evidence", [False, True])
+async def test_unverified_recovery_never_falls_back_or_uses_model_evidence(marker, with_evidence, dependencies):
+    ctx = {"status": "NONE", "reason": "CHECKOUT_NEW_PURCHASE_REQUIRED", "successorRecovery": marker}
+    if with_evidence:
+        ctx["purchaseEvidence"] = evidence()
+    result = await main.prepare_checkout_to_gateway(ai_request(checkout_context=ctx),
+                                                    prepare_args(purchaseEvidence=evidence()), "Synthetic purchase")
+    assert isinstance(result, OrderToolOutcome) and result.outcome == "BUSINESS_REJECTION"
+    assert result.rejection_code == "CHECKOUT_NEW_PURCHASE_REQUIRED"
+    dependencies.resolver.assert_not_awaited()
+    dependencies.memory.assert_not_awaited()
+    dependencies.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ctx", [
+    {"status": "NONE", "successorRecovery": "VERIFIED"},
+    {"status": "READY", "successorRecovery": "VERIFIED", "purchaseEvidence": evidence()},
+    {"status": "AWAITING_CONFIRMATION", "successorRecovery": "VERIFIED", "purchaseEvidence": evidence()},
+    {"status": "CONSUMED", "successorRecovery": "VERIFIED", "purchaseEvidence": evidence()},
+    {"successorRecovery": "VERIFIED", "purchaseEvidence": evidence()},
+])
+async def test_verified_recovery_marker_without_successor_contract_cannot_prepare(ctx, dependencies):
+    result = await main.prepare_checkout_to_gateway(ai_request(checkout_context=ctx), prepare_args(), "Synthetic purchase")
+    assert isinstance(result, OrderToolOutcome) and result.rejection_code == "CHECKOUT_NEW_PURCHASE_REQUIRED"
+    dependencies.resolver.assert_not_awaited()
+    dependencies.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proposal", [
+    {"intent": "FOLLOW_UP", "ambiguous": False},
+    {"intent": "UNCLEAR", "ambiguous": True},
+    {"intent": "NEW_PURCHASE_INTENT", "ambiguous": True},
+])
+async def test_verified_legacy_boundary_is_not_independent_purchase_intent(proposal, dependencies):
+    ctx = dict(fresh_context(), successorRecovery="VERIFIED")
+    result = await main.prepare_checkout_to_gateway(ai_request(checkout_context=ctx), prepare_args(proposal),
+                                                    "Synthetic follow-up or ambiguous purchase")
+    assert isinstance(result, OrderToolOutcome) and result.rejection_code == "CHECKOUT_NEW_PURCHASE_REQUIRED"
+    dependencies.resolver.assert_not_awaited()
+    dependencies.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proof", [None, {}, evidence(sourceMessageIds=["synthetic-mid", "synthetic-mid"])])
+async def test_verified_legacy_marker_never_substitutes_for_valid_gateway_evidence(proof, dependencies):
+    ctx = dict(fresh_context(), successorRecovery="VERIFIED", purchaseEvidence=proof)
+    result = await main.prepare_checkout_to_gateway(ai_request(checkout_context=ctx), prepare_args(), "Synthetic purchase")
+    assert isinstance(result, OrderToolOutcome) and result.rejection_code == "CHECKOUT_NEW_PURCHASE_REQUIRED"
+    dependencies.resolver.assert_not_awaited()
+    dependencies.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_required_legacy_recovery_is_reported_before_collecting_delivery_again(dependencies):
+    ctx = {"status": "NONE", "reason": "CHECKOUT_NEW_PURCHASE_REQUIRED", "successorRecovery": "REQUIRED"}
+    result = await main.prepare_checkout_to_gateway(ai_request(checkout_context=ctx), {}, "Synthetic purchase")
+    assert isinstance(result, OrderToolOutcome) and result.rejection_code == "CHECKOUT_NEW_PURCHASE_REQUIRED"
+    dependencies.resolver.assert_not_awaited()
+    dependencies.post.assert_not_awaited()
+
+
+@pytest.mark.parametrize("marker", ["VERIFIED", "REQUIRED"])
+def test_checkout_normalization_preserves_explicit_successor_recovery(marker):
+    from app.checkout_context import canonical_checkout_context
+    ctx = dict(fresh_context(), successorRecovery=marker)
+    assert canonical_checkout_context(ctx) == ctx
+
+
+@pytest.mark.asyncio
 async def test_exact_consumed_confirmation_still_returns_receipt_without_model_or_new_quote(dependencies):
     ctx = context("CONSUMED", reason="ALREADY_CONFIRMED", receipt=receipt(True))
     result = await main.chat_with_agent(ai_request(checkout_context=ctx, message="اه"))
     assert result["media_url"] is None
-    assert "CMD-" not in result["agent_reply"]
+    assert "#CMD-000042" in result["agent_reply"] and "1350.00 MAD" in result["agent_reply"]
     dependencies.model.assert_not_awaited()
     dependencies.post.assert_not_awaited()
 

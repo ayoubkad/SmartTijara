@@ -27,6 +27,14 @@ PARTICIPANT = "123456789012345678901234567890"
 REAL_SLEEP = asyncio.sleep
 
 
+@pytest.fixture(autouse=True)
+def isolated_semantic_veto():
+    """Keep worker evidence isolated; dedicated suites exercise real semantic vetoes."""
+    with patch("app.main.review_cart_completeness", AsyncMock(return_value=True)), \
+         patch("app.main.review_informational_reply", AsyncMock(return_value=True)):
+        yield
+
+
 @pytest.fixture
 def redis_server(tmp_path):
     executable = shutil.which("redis-server")

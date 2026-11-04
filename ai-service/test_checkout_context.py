@@ -6,20 +6,64 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from app.checkout_context import canonical_checkout_context, validated_order_receipt, order_outcome
+from app.checkout_context import canonical_checkout_context, existing_order_reply, validated_order_receipt, order_outcome
 from app.channel_capabilities import IG_ORDER_TOOLS, OrderToolOutcome, order_tool_allowed
 from test_instagram_ai import SELLER, CONVERSATION, REQUEST, ai_request, buffered, claim, response
+from whatsapp_test_support import approved_purchase_transport
 
 CHECKOUT = "eaea54b4-3467-4c4f-bd0f-6a816b4ca5e0"
 ORDER = "d5040b1f-b5c2-4dbf-9fe7-5c5079a9dd10"
 PRODUCT = "dfc1efb4-28b9-42b0-804d-9971f96ec441"
 
 
+@pytest.fixture(autouse=True)
+def isolated_semantic_veto():
+    """Keep checkout wire proofs isolated; dedicated suites exercise real semantic vetoes."""
+    from app import main
+    with patch.object(main, "review_cart_completeness", AsyncMock(return_value=True)), \
+         patch.object(main, "review_informational_reply", AsyncMock(return_value=True)):
+        yield
+
+
 def receipt(duplicate=False, status="CONFIRMED", **changes):
     value = dict(id=ORDER, orderNumber="CMD-000042", sellerId=SELLER, conversationId=CONVERSATION,
-                 status=status, duplicate=duplicate)
+                 status=status, duplicate=duplicate, currency="MAD", totalAmount="1350.00")
     value.update(changes)
     return value
+
+
+@pytest.mark.parametrize("text,preference", [("bonjour", "fr"), ("hello", "en"), ("سلام", "ar")])
+def test_whatsapp_success_uses_darija_without_internal_order_reference(text, preference):
+    result = order_outcome("SUCCESS", receipt=receipt(), current_text=text,
+                           reply_language=preference, channel="WHATSAPP")
+    assert result == "تسجلات الطلبية ديالك بنجاح!\nغادي نتواصلو معاك قريباً باش نأكدو التوصيل."
+    assert result.outcome == "SUCCESS" and result.receipt == receipt()
+    assert "CMD-" not in result
+
+
+@pytest.mark.parametrize("status", ["CONFIRMED", "SHIPPED", "DELIVERED", "CANCELLED"])
+def test_whatsapp_existing_order_status_uses_darija_without_reordering(status):
+    result = existing_order_reply(receipt(True, status), current_text="bonjour", reply_language="fr",
+                                  channel="WHATSAPP")
+    assert "الطلبية" in result and "ما تسجلات حتى طلبية جديدة" in result
+    assert "CMD-" not in result and "commande" not in result
+
+
+@pytest.mark.parametrize("reason", ["CHECKOUT_PHONE_NOT_PROVIDED", "CHECKOUT_NAME_REQUIRED",
+                                    "CHECKOUT_CITY_REQUIRED", "CHECKOUT_ADDRESS_REQUIRED", "OUT_OF_STOCK"])
+def test_whatsapp_rejection_uses_darija_without_platform_jargon(reason):
+    result = order_outcome("BUSINESS_REJECTION", reason, current_text="bonjour", reply_language="fr",
+                           channel="WHATSAPP")
+    assert "ما تسجلاتش الطلبية" in result and "Instagram" not in result
+    assert result.outcome == "BUSINESS_REJECTION" and result.rejection_code == reason
+
+
+@pytest.mark.parametrize("language,prefix", [("fr", "Votre commande a été enregistrée et confirmée."),
+                                            ("ar", "تم تسجيل طلبك بنجاح."),
+                                            ("en", "Your order has been recorded and confirmed.")])
+def test_instagram_success_language_and_detailed_receipt_are_unchanged(language, prefix):
+    result = order_outcome("SUCCESS", receipt=receipt(), reply_language=language, channel="INSTAGRAM")
+    assert result.startswith(prefix) and "#CMD-000042" in result and "1350.00 MAD" in result
 
 
 def context(status="READY", **changes):
@@ -118,7 +162,7 @@ async def test_order_http_result_categories_never_let_model_rewrite_failure_as_s
     assert isinstance(result, OrderToolOutcome) and result.outcome == outcome
     assert "enregistrée et confirmée" not in result and "a été enregistrée avec succès" not in result
     if outcome == "AMBIGUOUS":
-        assert "pas à nouveau" in result
+        assert "ما غاديش نعاودو نسجلوها" in result
     post.assert_awaited_once(); model.assert_not_awaited()
 
 
@@ -145,7 +189,7 @@ async def test_repeat_confirmation_uses_current_existing_receipt_without_new_ord
         result = await main.chat_with_agent(ai_request(message="bonjour", checkout_context=ctx))
     assert "Aucune" in result["agent_reply"]
     post.assert_not_awaited(); model.assert_not_awaited()
-    assert "CMD-" not in result["agent_reply"]
+    assert "#CMD-000042" in result["agent_reply"] and "1350.00 MAD" in result["agent_reply"]
 
 
 @pytest.mark.asyncio
@@ -385,14 +429,15 @@ async def test_whatsapp_real_typed_receipt_finishes_before_any_model_retry(batch
          patch.object(main, "get_seller_catalog_context", AsyncMock(return_value=("Synthetic catalog", "Synthetic", []))), \
          patch.object(main, "get_active_orders_context", AsyncMock(return_value=None)), \
          patch.object(main, "resolve_and_anchor_order_items", AsyncMock(return_value={"outcome": "SUCCESS", "items": args["items"]})), \
-         patch.object(main, "http_post", AsyncMock(return_value=wire_response(201, receipt()))) as post:
+         patch.object(main, "http_post", AsyncMock(return_value=wire_response(201, receipt()))) as post, \
+         approved_purchase_transport(args["items"], [dict(id=PRODUCT, name="Synthetic product", price=10)], args):
         if batch:
             msg = main.BufferedMessage(type="text", content=request.message, timestamp=1000, seller_id=SELLER,
                                        sender_phone="212600000001", message_id="synthetic-source")
             result = await main.chat_with_agent_batch([msg], SELLER, request.user_id, conversation_id=CONVERSATION)
         else:
             result = await main.chat_with_agent(request)
-    assert result["generation_outcome"] == "SUCCESS" and "تم تسجيل طلبك بنجاح" in result["agent_reply"]
-    assert model.await_count == 1 and post.await_count == 1
+    assert result["generation_outcome"] == "SUCCESS" and "تسجلات الطلبية ديالك بنجاح" in result["agent_reply"]
+    assert model.await_count == 0 and post.await_count == 1
     assert post.call_args.kwargs["json"]["source"] == "AI"
     assert "checkoutId" not in post.call_args.kwargs["json"]

@@ -66,6 +66,7 @@ test('message bubbles display only supported outbound states in French without c
     '../utils/formatTime': { formatTime: () => '10:00' },
     '../utils/isRtlText': { isRtlText: () => false },
     './MarkdownText': { MarkdownText: ({ content }) => content },
+    './MessageAttachment': { MessageAttachment: () => null },
     './conversation-components.module.css': styles,
   });
   for (const [status, label] of [['SENDING', 'Envoi en cours…'], ['SENT', 'Envoyé'], ['FAILED', 'Échec de l’envoi']]) {

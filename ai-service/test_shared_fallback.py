@@ -9,7 +9,7 @@ import json
 import logging
 import re
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
@@ -17,6 +17,7 @@ import pytest
 from google.genai import types
 
 from app import main
+from whatsapp_test_support import approved_purchase_transport
 from test_instagram_ai import CONVERSATION, SELLER, ai_request
 from test_shared_debounce import isolated_redis, redis_server
 
@@ -69,11 +70,14 @@ async def generate(channel, message="Bonjour, je voudrais des informations sur c
 
 @pytest.fixture(autouse=True)
 def isolated_context(monkeypatch):
+    """Isolate retry/worker contracts from semantic vetoes tested in dedicated suites."""
     monkeypatch.setenv("MOCK_DELIVERY_MODE", "false")
     monkeypatch.delenv("BACKUP_LLM_API_KEY", raising=False)
     monkeypatch.delenv("BACKUP_LLM_URL", raising=False)
     with patch.object(main, "check_and_increment_daily_quota", AsyncMock()), \
          patch.object(main, "ai_provider_slot", provider_slot), \
+         patch.object(main, "review_cart_completeness", AsyncMock(return_value=True)), \
+         patch.object(main, "review_informational_reply", AsyncMock(return_value=True)), \
          patch.object(main, "_provider_retry_wait", return_value=(0.01, "TEST_BACKOFF"), create=True), \
          patch.object(main, "get_langfuse", return_value=None), \
          patch.object(main.redis_store, "get_history", AsyncMock(return_value=[])), \
@@ -240,8 +244,17 @@ async def test_first_call_exhausted_transient_is_shared_degraded(channel, failur
 ])
 async def test_completed_tool_then_second_call_two_429_never_reexecutes_tool(channel, tool_name,
                                                                          isolated_context):
+    from app.channel_capabilities import OrderToolOutcome
     snapshots = []
-    sequence = iter([tool_answer(tool_name), provider_failure(429), provider_failure(429)])
+    initial = tool_answer(tool_name)
+    arguments = initial.candidates[0].content.parts[0].function_call.args
+    if tool_name == "submit_order":
+        arguments["items"] = [dict(product_id="dfc1efb4-28b9-42b0-804d-9971f96ec441",
+                                  product_name="Synthetic item", quantity=1, agreed_unit_price=10.0)]
+    purchase = (approved_purchase_transport(arguments["items"], [dict(id=arguments["items"][0]["product_id"],
+                    name="Synthetic item", price=10)], arguments, initial_delivery={})
+                if tool_name == "submit_order" else nullcontext())
+    sequence = iter([initial, provider_failure(429), provider_failure(429)])
     async def sdk(**kwargs):
         snapshots.append(copy.deepcopy(kwargs["contents"]))
         value = next(sequence)
@@ -250,28 +263,34 @@ async def test_completed_tool_then_second_call_two_429_never_reexecutes_tool(cha
         return value
     with patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(side_effect=sdk)) as model, \
          patch.object(main, "guard_tool", return_value=None), \
-         patch.object(main, "resolve_and_anchor_order_items", AsyncMock(return_value={"outcome": "SUCCESS", "items": []})), \
-         patch.object(main, "submit_order_to_gateway", AsyncMock(return_value="SYNTHETIC_DURABLE_TOOL_RESULT")) as submit, \
+         patch.object(main, "resolve_and_anchor_order_items", AsyncMock(return_value={"outcome": "SUCCESS", "items": arguments.get("items", [])})), \
+         patch.object(main, "review_mutation", AsyncMock(return_value=True)), \
+         patch.object(main, "submit_order_to_gateway", AsyncMock(return_value=OrderToolOutcome(
+             "SYNTHETIC_DURABLE_TOOL_RESULT", outcome="BUSINESS_REJECTION"))) as submit, \
          patch.object(main, "amend_order_to_gateway", AsyncMock(return_value="SYNTHETIC_DURABLE_TOOL_RESULT")) as amend, \
-         patch.object(main.vector_db, "search_store_products", AsyncMock(return_value=[])) as search:
+         patch.object(main.vector_db, "search_store_products", AsyncMock(return_value=[])) as search, purchase:
         result = await generate(channel)
-    assert result.get("generation_outcome") == "DEGRADED"
-    assert model.await_count == 3
+    assert result.get("generation_outcome") == ("SUCCESS" if tool_name == "submit_order" else "DEGRADED")
+    assert model.await_count == (1 if tool_name == "submit_order" else 3)
+    if tool_name == "submit_order":
+        assert result["agent_reply"] == "SYNTHETIC_DURABLE_TOOL_RESULT"
     selected = {"submit_order": submit, "amend_order": amend, "search_store": search}[tool_name]
     selected.assert_awaited_once()
     for tool in (submit, amend, search):
         if tool is not selected:
             tool.assert_not_awaited()
-    assert snapshots[1][-1].parts[0].function_response == snapshots[2][-1].parts[0].function_response
-    if tool_name != "search_store":
+    if tool_name != "submit_order":
+        assert snapshots[1][-1].parts[0].function_response == snapshots[2][-1].parts[0].function_response
+    if tool_name == "amend_order":
         assert snapshots[1][-1].parts[0].function_response.response == {"result": "SYNTHETIC_DURABLE_TOOL_RESULT"}
     isolated_context.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dispatch", ["accepted", "ambiguous_timeout", "takeover_rejected"])
+@pytest.mark.parametrize("failure_category", ["QUOTA_OR_RATE_LIMIT", "INVALID_RESPONSE"])
 async def test_instagram_fallback_uses_claim_once_across_concurrency_replay_and_worker_restart(
-        dispatch, isolated_context):
+        dispatch, failure_category, isolated_context, caplog):
     """Real worker consumes the durable gateway contract; gateway storage is a double.
 
     This proves worker behavior, not PostgreSQL isolation or physical receipt.
@@ -280,6 +299,7 @@ async def test_instagram_fallback_uses_claim_once_across_concurrency_replay_and_
     import httpx
     from app.chat_worker import ChatWorker
     from test_instagram_ai import buffered, claim, response
+    caplog.set_level(logging.INFO)
     claimed = False
     sends = []
     failures = []
@@ -308,9 +328,12 @@ async def test_instagram_fallback_uses_claim_once_across_concurrency_replay_and_
     for worker in workers:
         worker._post = AsyncMock(side_effect=gateway)
         worker._fetch_custom_prompt = AsyncMock(return_value="SYNTHETIC_SELLER_INSTRUCTIONS")
-    with patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(
-            side_effect=[tool_answer(), provider_failure(429), provider_failure(429)])) as model, \
-         patch.object(main.vector_db, "search_store_products", AsyncMock(return_value=[])) as search:
+    script = ([tool_answer(), NS(candidates=[NS(content=types.Content(role="model", parts=[]))])]
+              if failure_category == "INVALID_RESPONSE" else
+              [tool_answer(), provider_failure(429), provider_failure(429)])
+    with patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(side_effect=script)) as model, \
+         patch.object(main.vector_db, "search_store_products", AsyncMock(return_value=[])) as search, \
+         patch.object(main, "http_post", AsyncMock()) as business_post:
         # Two workers collide, then a later worker receives the replay after restart.
         await asyncio.gather(*[worker._execute_instagram_turn(buffered(), time.time()+55)
                                for worker in workers[:2]])
@@ -318,24 +341,35 @@ async def test_instagram_fallback_uses_claim_once_across_concurrency_replay_and_
     assert len(sends) == 1 and sends[0]["requestId"] == str(ai_request().request_id)
     assert sends[0]["sourceMessageId"] == "synthetic-mid"
     assert sends[0]["generationOutcome"] == "DEGRADED"
-    assert sends[0]["failureCategory"] == "QUOTA_OR_RATE_LIMIT"
+    assert sends[0]["failureCategory"] == failure_category
+    assert sends[0].get("orderId") is None and sends[0].get("productId") is None
+    assert sends[0].get("mediaUrl") is None and sends[0].get("mediaType") is None
+    assert not sends[0].get("escalationNotice")
     assert not failures
-    assert model.await_count == 3
+    assert model.await_count == (2 if failure_category == "INVALID_RESPONSE" else 3)
     search.assert_awaited_once()
+    business_post.assert_not_awaited()
+    assert f"failure_category={failure_category}" in caplog.text
     isolated_context.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_count", [1, 2])
+@pytest.mark.parametrize("failure_category", ["QUOTA_OR_RATE_LIMIT", "INVALID_RESPONSE"])
 async def test_whatsapp_worker_uses_same_degraded_contract_without_escalating(source_count,
-                                                                          isolated_context):
+                                                                          failure_category,
+                                                                          isolated_context, caplog):
     from app.chat_worker import ChatWorker
     from test_instagram_ai import response
+    caplog.set_level(logging.INFO)
     worker = ChatWorker()
     messages = [main.BufferedMessage(type="text", content="Bonjour, informations sur ce produit synthétique.",
                                     timestamp=1000+index, seller_id=SELLER, sender_phone="212600000001",
                                     message_id=f"synthetic-wa-source-{index}", conversation_id=CONVERSATION)
                 for index in range(source_count)]
+    script = ([tool_answer(), NS(candidates=[NS(content=types.Content(role="model", parts=[]))])]
+              if failure_category == "INVALID_RESPONSE" else
+              [tool_answer(), provider_failure(429), provider_failure(429)])
     with patch.object(worker, "_post", AsyncMock(return_value=response({"status": "SENT"}))) as post, \
          patch.object(worker, "_log_customer_message_to_gateway", AsyncMock()), \
          patch.object(worker, "_upsert_conversation", AsyncMock(return_value={"id": CONVERSATION,
@@ -343,17 +377,21 @@ async def test_whatsapp_worker_uses_same_degraded_contract_without_escalating(so
          patch.object(worker, "_fetch_custom_prompt", AsyncMock(return_value="")), \
          patch.object(worker, "_whatsapp_epoch_current", AsyncMock(return_value=True)), \
          patch.object(worker, "_send_managed_error_reply", AsyncMock()) as error_send, \
-         patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(
-             side_effect=[tool_answer(), provider_failure(429), provider_failure(429)])) as model, \
-         patch.object(main.vector_db, "search_store_products", AsyncMock(return_value=[])) as search:
+         patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(side_effect=script)) as model, \
+         patch.object(main.vector_db, "search_store_products", AsyncMock(return_value=[])) as search, \
+         patch.object(main, "http_post", AsyncMock()) as business_post:
         await worker._execute_batch([message.model_dump_json() for message in messages], time.time()+55)
     assert post.await_count == 1 and post.call_args.args[0].endswith("/send-reply")
     payload = post.call_args.kwargs["json"]
-    assert payload["generationOutcome"] == "DEGRADED" and payload["failureCategory"] == "QUOTA_OR_RATE_LIMIT"
+    assert payload["generationOutcome"] == "DEGRADED" and payload["failureCategory"] == failure_category
     assert payload["escalationNotice"] is False
+    assert payload.get("orderId") is None
+    assert payload.get("mediaUrl") is None and payload.get("mediaType") is None
     assert upsert.await_count == 1 and upsert.call_args.kwargs["status"] != "REQUIRES_ATTENTION"
-    assert model.await_count == 3
+    assert model.await_count == (2 if failure_category == "INVALID_RESPONSE" else 3)
     search.assert_awaited_once()
+    business_post.assert_not_awaited()
+    assert f"failure_category={failure_category}" in caplog.text
     error_send.assert_not_awaited()
     isolated_context.assert_not_awaited()
 
@@ -364,13 +402,13 @@ async def test_whatsapp_worker_uses_same_degraded_contract_without_escalating(so
     ("بغيت معلومات على هاد المنتوج", "ar"),
     ("bghit n3ref taman dyal had produit", "ar"),
 ])
-async def test_customer_language_fallback_is_equal_across_both_shared_engine_entries(message,
-                                                                                  expected_language):
+async def test_whatsapp_fallback_is_darija_and_instagram_keeps_customer_language(message,
+                                                                              expected_language):
     with patch.object(main.gemini_client.aio.models, "generate_content", AsyncMock(
             side_effect=provider_failure(429))) as model:
         results = await asyncio.gather(*[generate(channel, message)
                                         for channel in ["INSTAGRAM", "WHATSAPP", "WHATSAPP_MONO"]])
-    assert len({result["agent_reply"] for result in results}) == 1
+    assert results[1]["agent_reply"] == results[2]["agent_reply"] == main.SAFE_REPLIES["ar"]
     text = results[0]["agent_reply"]
     assert bool(re.search(r"[\u0600-\u06ff]", text)) == (expected_language == "ar")
     assert "ضغط" not in text

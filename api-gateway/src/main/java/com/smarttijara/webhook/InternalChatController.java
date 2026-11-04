@@ -77,8 +77,17 @@ public class InternalChatController {
             Boolean escalationNotice,
             @Min(0) Long aiEpoch,
             @Size(max = 20) String generationOutcome,
-            @Size(max = 40) String failureCategory
+            @Size(max = 40) String failureCategory,
+            UUID productId,
+            UUID orderId
     ) {
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
+                String mediaType, String sourceMessageId, String clientMessageId, String channel,
+                UUID conversationId, UUID requestId, Boolean escalationNotice, Long aiEpoch,
+                String generationOutcome, String failureCategory) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, clientMessageId,
+                    channel, conversationId, requestId, escalationNotice, aiEpoch, generationOutcome, failureCategory, null, null);
+        }
         public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
                 String mediaType, String sourceMessageId, String clientMessageId, String channel,
                 UUID conversationId, UUID requestId, Boolean escalationNotice, Long aiEpoch) {
@@ -142,24 +151,36 @@ public class InternalChatController {
     ) {}
 
     @PostMapping("/api/internal/chat/send-reply")
-    public ResponseEntity<Void> sendReply(@Valid @RequestBody SendReplyRequest request) {
+    public ResponseEntity<?> sendReply(@Valid @RequestBody SendReplyRequest request) {
         AiReplyMetadata metadata = AiReplyMetadata.from(request.generationOutcome(), request.failureCategory());
         if (metadata.degraded() && (Boolean.TRUE.equals(request.escalationNotice())
-                || StringUtils.hasText(request.mediaUrl()) || StringUtils.hasText(request.mediaType())))
+                || StringUtils.hasText(request.mediaUrl()) || StringUtils.hasText(request.mediaType())
+                || request.productId() != null || request.orderId() != null))
             throw badRequest("Invalid degraded reply request.");
         if ("INSTAGRAM".equals(request.channel())) {
             if (request.conversationId() == null || request.requestId() == null
                     || !StringUtils.hasText(request.sourceMessageId())
-                    || StringUtils.hasText(request.phone()) || StringUtils.hasText(request.mediaUrl())
-                    || StringUtils.hasText(request.mediaType()) || Boolean.TRUE.equals(request.escalationNotice())
+                    || StringUtils.hasText(request.phone()) || Boolean.TRUE.equals(request.escalationNotice())
                     || request.aiEpoch() != null) {
                 throw badRequest("Invalid provider reply request.");
             }
             if (providerAiTurns == null) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI_PROVIDER_UNAVAILABLE");
             }
+            boolean image = request.productId() != null || StringUtils.hasText(request.mediaUrl()) || StringUtils.hasText(request.mediaType());
+            boolean invalidImage = image && (request.productId() == null || !StringUtils.hasText(request.mediaUrl())
+                    || !"image".equals(request.mediaType()) || request.orderId() != null);
             String outcome;
-            if (metadata.legacy()) {
+            if (invalidImage) {
+                outcome = providerAiTurns.rejectProductImage(request.sellerId(), request.conversationId(),
+                        request.sourceMessageId(), request.requestId());
+            } else if (image) {
+                outcome = providerAiTurns.sendProductImage(request.sellerId(), request.conversationId(), request.sourceMessageId(),
+                        request.requestId(), request.productId(), request.mediaUrl(), metadata);
+            } else if (request.orderId() != null) {
+                outcome = providerAiTurns.sendOrderReceipt(request.sellerId(), request.conversationId(), request.sourceMessageId(),
+                        request.requestId(), request.orderId(), request.agentReply(), metadata);
+            } else if (metadata.legacy()) {
                 providerAiTurns.sendReply(request.sellerId(), request.conversationId(), request.sourceMessageId(),
                         request.requestId(), CustomerMessageSanitizer.forCustomer(request.agentReply()));
                 outcome = "UNKNOWN";
@@ -167,11 +188,26 @@ public class InternalChatController {
                 outcome = providerAiTurns.sendReply(request.sellerId(), request.conversationId(), request.sourceMessageId(),
                         request.requestId(), CustomerMessageSanitizer.forCustomer(request.agentReply()), metadata);
             }
+            if (image && "NOT_ATTEMPTED".equals(outcome)) {
+                return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", outcome)
+                        .body(java.util.Map.of("dispatch", new ImageNonAttempt(outcome, "INSTAGRAM", request.sellerId(),
+                                request.conversationId(), request.sourceMessageId(), request.requestId(), "PRODUCT_IMAGE",
+                                request.productId(), request.mediaUrl(), request.mediaType(), "MEDIA_PRE_SEND_REJECTED")));
+            }
+            if (image && "SENT".equals(outcome)) {
+                String content = providerAiTurns.deliveredContent(request.sellerId(), request.conversationId(), request.sourceMessageId(), request.requestId());
+                return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", outcome)
+                        .header("X-SmartTijara-Reply-Media-Type", "image")
+                        .body(java.util.Map.of("delivery", java.util.Map.of("messageType", "image", "content", content == null ? "" : content)));
+            }
             return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", outcome).build();
         }
+        String sourceMsgId = request.resolvedSourceMessageId();
         if ((StringUtils.hasText(request.channel()) && !"WHATSAPP".equals(request.channel()))
                 || !StringUtils.hasText(request.phone()) || request.requestId() != null
-                || (request.conversationId() == null) != (request.aiEpoch() == null)) {
+                || request.conversationId() == null || request.aiEpoch() == null || request.aiEpoch() < 0
+                || !StringUtils.hasText(sourceMsgId)
+                || request.productId() != null || request.orderId() != null) {
             throw badRequest("Invalid WhatsApp reply request.");
         }
         conversationService.requireWhatsAppAvailable(request.sellerId());
@@ -179,9 +215,6 @@ public class InternalChatController {
         log.info("📩 Internal request to send reply: sellerId={}, phone={}",
                 request.sellerId(), LogSanitizer.maskPhone(request.phone()));
 
-        String sourceMsgId = request.resolvedSourceMessageId();
-        if (metadata.degraded() && !StringUtils.hasText(sourceMsgId))
-            throw badRequest("Degraded reply requires a source message.");
         if (StringUtils.hasText(sourceMsgId)) {
             String dedupReplyKey = "smarttijara:dedup:reply:" + request.sellerId() + ":" + sourceMsgId;
             try {
@@ -207,18 +240,9 @@ public class InternalChatController {
         try {
             CompletableFuture.runAsync(() -> {
             try {
-                if (!metadata.legacy()) {
-                    conversationService.dispatchWhatsAppAiReply(request.sellerId(), request.phone(), customerReply,
-                            request.mediaUrl(), request.mediaType(), Boolean.TRUE.equals(request.escalationNotice()),
-                            request.conversationId(), request.aiEpoch(), metadata);
-                } else if (request.aiEpoch() == null) {
-                    conversationService.dispatchWhatsAppAiReply(request.sellerId(), request.phone(), customerReply,
-                            request.mediaUrl(), request.mediaType(), Boolean.TRUE.equals(request.escalationNotice()));
-                } else {
-                    conversationService.dispatchWhatsAppAiReply(request.sellerId(), request.phone(), customerReply,
-                            request.mediaUrl(), request.mediaType(), Boolean.TRUE.equals(request.escalationNotice()),
-                            request.conversationId(), request.aiEpoch());
-                }
+                conversationService.dispatchWhatsAppAiReply(request.sellerId(), request.phone(), customerReply,
+                        request.mediaUrl(), request.mediaType(), Boolean.TRUE.equals(request.escalationNotice()),
+                        request.conversationId(), request.aiEpoch(), metadata, sourceMsgId);
             } catch (Exception dispatchError) {
                 if (dispatchError instanceof ResponseStatusException status
                         && "WHATSAPP_REPLY_ACCEPTED_HISTORY_FAILED".equals(status.getReason())) {
@@ -233,9 +257,6 @@ public class InternalChatController {
                         failedAgentReplyService.saveFailedReply(request.sellerId(), request.phone(), customerReply,
                                 dispatchError.getClass().getSimpleName(), Boolean.TRUE.equals(request.escalationNotice()),
                                 request.conversationId(), request.aiEpoch(), metadata);
-                    } else if (request.aiEpoch() == null) {
-                        failedAgentReplyService.saveFailedReply(request.sellerId(), request.phone(), customerReply,
-                                dispatchError.getClass().getSimpleName(), Boolean.TRUE.equals(request.escalationNotice()));
                     } else {
                         failedAgentReplyService.saveFailedReply(request.sellerId(), request.phone(), customerReply,
                                 dispatchError.getClass().getSimpleName(), Boolean.TRUE.equals(request.escalationNotice()),
@@ -254,6 +275,10 @@ public class InternalChatController {
         
         return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", "QUEUED").build();
     }
+
+    public record ImageNonAttempt(String outcome, String channel, UUID sellerId, UUID conversationId,
+            String sourceMessageId, UUID requestId, String intent, UUID productId, String mediaUrl,
+            String mediaType, String reason) {}
 
     @PostMapping("/api/internal/chat/log-message")
     public ResponseEntity<Void> logMessage(@Valid @RequestBody LogMessageRequest request) {

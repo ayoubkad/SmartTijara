@@ -406,6 +406,54 @@ class InstagramApiClientTest {
     }
 
     @Test
+    void imageSendUsesSingularMetaAttachmentAndRequiresItsProviderIdentifier() {
+        String imageUrl = "https://res.cloudinary.com/synthetic/image/upload/catalog.png";
+        server.expect(requestTo("https://graph.instagram.com/v26.0/17841401/messages"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer PRIVATE_TOKEN"))
+                .andExpect(content().json("""
+                        {"recipient":{"id":"PRIVATE_RECIPIENT"},"message":{"attachment":{"type":"image",
+                        "payload":{"url":"https://res.cloudinary.com/synthetic/image/upload/catalog.png"}}}}
+                        """, true))
+                .andRespond(withSuccess("{\"message_id\":\"synthetic-image-mid\"}", MediaType.APPLICATION_JSON));
+        assertThat(client.sendImage("17841401", "PRIVATE_RECIPIENT", imageUrl, "PRIVATE_TOKEN"))
+                .isEqualTo("synthetic-image-mid");
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"message_id\":null}", "{\"message_id\":\" \"}"})
+    void imageWithoutMessageIdentifierIsNeverReportedAsAccepted(String body) {
+        server.expect(requestTo("https://graph.instagram.com/v26.0/17841401/messages"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> client.sendImage("17841401", "PRIVATE_RECIPIENT",
+                "https://res.cloudinary.com/synthetic/image/upload/catalog.png", "PRIVATE_TOKEN"))
+                .isInstanceOfSatisfying(InstagramApiException.class,
+                        failure -> assertThat(failure.category()).isEqualTo(InstagramApiException.FailureCategory.MISSING_MESSAGE_ID));
+        server.verify();
+    }
+
+    @Test
+    void imageRejectionDoesNotRetryOrExposeImageLocatorAndCredentials() {
+        String imageUrl = "https://res.cloudinary.com/synthetic/image/upload/catalog.png?private=PRIVATE_LOCATOR";
+        server.expect(requestTo("https://graph.instagram.com/v26.0/17841401/messages"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"error\":{\"code\":100,\"message\":\"PRIVATE_LOCATOR PRIVATE_TOKEN PRIVATE_RECIPIENT\"}}"));
+        var captured = captureLogs();
+        try {
+            assertThatThrownBy(() -> client.sendImage("17841401", "PRIVATE_RECIPIENT", imageUrl, "PRIVATE_TOKEN"))
+                    .isExactlyInstanceOf(InstagramApiException.class).hasMessage("Instagram request failed.").hasNoCause();
+            assertThat(captured.list).hasSize(1);
+            assertThat(captured.list.getFirst().getFormattedMessage()).contains("result=FAILED", "meta_error_code=100")
+                    .doesNotContain(imageUrl, "PRIVATE_LOCATOR", "PRIVATE_TOKEN", "PRIVATE_RECIPIENT");
+            server.verify();
+        } finally {
+            releaseLogs(captured);
+        }
+    }
+
+    @Test
     void existingExceptionConstructorsAndNumericBoundsKeepTheirCompatibility() {
         var old = new InstagramApiException(190, 463);
         assertThat(old.authorizationFailure()).isTrue();

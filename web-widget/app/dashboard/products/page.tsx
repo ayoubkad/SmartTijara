@@ -25,7 +25,6 @@ import {
   Download,
   Filter,
   ArrowUpDown,
-  TrendingUp,
   Banknote
 } from 'lucide-react';
 import Image from 'next/image';
@@ -301,7 +300,7 @@ export default function ProductsPage() {
     <div className="ui-page commerce-products-page">
       {/* Page-level Error Banner */}
       {pageError && (
-        <div className="animate-fade-in-up flex items-center gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3">
           <AlertCircle className="h-5 w-5 shrink-0 text-destructive" />
           <p className="flex-1 text-sm font-medium text-destructive">{pageError}</p>
           {productsQuery.isError ? (
@@ -347,56 +346,56 @@ export default function ProductsPage() {
       } />
 
       {/* Stats Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="commerce-catalog-summary">
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
               <p className="text-sm font-medium text-muted-foreground">Produits</p>
-              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{stats.total}</h3>
+              <p className="commerce-catalog-summary__value">{stats.total}</p>
             </div>
-            <span className="commerce-icon-tile" data-tone="info">
+            <span className="commerce-icon-tile" data-tone="neutral">
               <DashboardGlyph name="catalog" />
             </span>
           </div>
-          <p className="mt-4 flex items-center gap-1 text-xs text-muted-foreground">
-            <TrendingUp className="h-3 w-3 text-success" /> Produits du catalogue
+          <p className="mt-2 text-xs text-muted-foreground">
+            Tout le catalogue
           </p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
               <p className="text-sm font-medium text-muted-foreground">En stock</p>
-              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{stats.inStock}</h3>
+              <p className="commerce-catalog-summary__value">{stats.inStock}</p>
             </div>
-            <span className="commerce-icon-tile" data-tone="success">
+            <span className="commerce-icon-tile" data-tone="neutral">
               <DashboardGlyph name="stock" />
             </span>
           </div>
-          <p className="mt-4 text-xs text-muted-foreground">Sur cette page</p>
+          <p className="mt-2 text-xs text-muted-foreground">Sur cette page</p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
               <p className="text-sm font-medium text-muted-foreground">Rupture de stock</p>
-              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{stats.outOfStock}</h3>
+              <p className="commerce-catalog-summary__value">{stats.outOfStock}</p>
             </div>
             <span className="commerce-icon-tile" data-tone="danger">
               <DashboardGlyph name="alert" />
             </span>
           </div>
-          <p className="mt-4 text-xs text-muted-foreground">Sur cette page</p>
+          <p className="mt-2 text-xs text-muted-foreground">Sur cette page</p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
               <p className="text-sm font-medium text-muted-foreground">Valeur du stock</p>
-              <h3 className="mt-1 text-2xl font-semibold break-words text-foreground">{Number(stats.totalValue || 0).toLocaleString('fr-FR')} MAD</h3>
+              <p className="commerce-catalog-summary__value">{Number(stats.totalValue || 0).toLocaleString('fr-FR')} MAD</p>
             </div>
-            <span className="commerce-icon-tile" data-tone="success">
+            <span className="commerce-icon-tile" data-tone="neutral">
               <DashboardGlyph name="revenue" />
             </span>
           </div>
-          <p className="mt-4 text-xs text-muted-foreground">Valeur de cette page</p>
+          <p className="mt-2 text-xs text-muted-foreground">Valeur de cette page</p>
         </div>
       </div>
 
@@ -411,7 +410,7 @@ export default function ProductsPage() {
               placeholder="Rechercher un produit…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-input bg-white py-2.5 pl-12 pr-4 text-sm text-foreground shadow-sm transition-[background-color,border-color,color,box-shadow,opacity] placeholder:text-muted-foreground focus:border-primaire focus:outline-none focus:ring-4 focus:ring-primaire/20"
+              className="ui-input pl-12"
             />
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
@@ -470,8 +469,8 @@ export default function ProductsPage() {
                 <tr className="bg-muted text-xs font-bold uppercase text-muted-foreground">
                   <th scope="col" className="px-8 py-5">Produit</th>
                   <th scope="col" className="px-6 py-5">Disponibilité</th>
-                  <th scope="col" className="px-6 py-5">Stock</th>
-                  <th scope="col" className="px-6 py-5">Prix (MAD)</th>
+                  <th scope="col" className="px-6 py-5 text-right">Stock</th>
+                  <th scope="col" className="px-6 py-5 text-right">Prix (MAD)</th>
                   <th scope="col" className="px-8 py-5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -494,7 +493,7 @@ export default function ProductsPage() {
                           )}
                         </div>
                         <div className="min-w-0 max-w-[260px]">
-                          <p className="truncate text-sm font-bold text-foreground transition-colors group-hover:text-primary">{product.name}</p>
+                          <p dir="auto" className="break-words text-sm font-semibold text-foreground">{product.name}</p>
                           <p className="mt-1 text-xs font-medium text-muted-foreground">{product.category || 'General'}</p>
                         </div>
                       </div>
@@ -505,10 +504,10 @@ export default function ProductsPage() {
                         {product.stockQuantity > 0 ? 'En stock' : 'Rupture'}
                       </Badge>
                     </td>
-                    <td className="px-6 py-5">
+                    <td className="px-6 py-5 text-right tabular-nums">
                       <span className="text-sm font-medium text-foreground">{product.stockQuantity} <span className="ml-1 text-muted-foreground">unités</span></span>
                     </td>
-                    <td className="px-6 py-5">
+                    <td className="px-6 py-5 text-right tabular-nums">
                       <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-foreground">{Number(product.price || 0).toLocaleString('fr-FR')} MAD</span>
                     </td>
                     <td className="px-8 py-5 text-right">
@@ -595,7 +594,7 @@ export default function ProductsPage() {
                 <div className="flex flex-col">
                   <span className="mb-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">Visuel</span>
                   <label htmlFor="product-image" className="group relative block flex-1 cursor-pointer">
-                    <input id="product-image" type="file" className="hidden" accept="image/*" onChange={handleImageChange} />
+                    <input id="product-image" type="file" className="sr-only" accept="image/*" onChange={handleImageChange} />
                     <div className="relative flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border-2 border-dashed border-input bg-muted p-3 text-center transition-[background-color,border-color,color,box-shadow,opacity] group-hover:border-primaire group-hover:bg-primaire/[0.04]">
                       {imagePreview ? (
                         <>

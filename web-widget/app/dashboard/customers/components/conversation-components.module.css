@@ -92,10 +92,11 @@
   border-bottom: 1px solid var(--conversation-border, #DCE5EB);
   background: var(--conversation-surface, #FFFFFF);
   text-align: left;
+  color: var(--conversation-ink, #17313E);
   transition: background-color 180ms ease;
 }
 .rowSelect:hover { background: var(--conversation-secondary, #F0F4F7); }
-.rowSelect[aria-current="true"] { background: var(--conversation-selected, #EEF9FA); }
+.rowSelect[aria-current="true"] { background: var(--conversation-selected, #EEF9FA); box-shadow: inset 3px 0 0 var(--conversation-primary); }
 .rowSelect:focus-visible { outline-offset: -2px; }
 .rowContent { flex: 1; min-width: 0; }
 .rowHeading {
@@ -188,11 +189,11 @@
   gap: 2px;
   padding: 8px 14px;
   border: 1px solid var(--bubble-border);
-  border-radius: 22px;
+  border-radius: 16px;
   background: var(--bubble-fill);
   color: var(--conversation-ink, #17313E);
   font-size: 15px;
-  line-height: 22px;
+  line-height: 1.6;
 }
 .compactBubble { grid-template-columns: minmax(0, 1fr) auto; align-items: end; column-gap: 10px; }
 .customerBubble {
@@ -227,6 +228,20 @@
 }
 .messageContent { min-width: 0; overflow-wrap: anywhere; word-break: break-word; text-align: left; }
 .messageContent.rtl { text-align: right; }
+.messageAttachments { display: grid; gap: 8px; margin: 4px 0; max-width: 100%; }
+.attachmentSkeleton { display: grid; place-items: center; width: min(260px, 60vw); min-height: 150px; border-radius: 12px; background: var(--conversation-surface-muted, #EDF2F5); color: var(--conversation-muted, #586B77); font-size: 13px; }
+.attachmentNotice { display: grid; gap: 8px; max-width: 280px; padding: 10px 0; color: var(--conversation-muted, #586B77); font-size: 13px; line-height: 19px; }
+.attachmentRetry { justify-self: start; min-height: 44px; padding: 8px 12px; border: 1px solid var(--conversation-border, #DCE5EB); border-radius: 10px; background: var(--conversation-surface, #FFFFFF); color: var(--conversation-ink, #17313E); font-weight: 600; }
+.attachmentPreview { display: block; max-width: 100%; padding: 0; overflow: hidden; border: 1px solid var(--conversation-border, #DCE5EB); border-radius: 12px; background: var(--conversation-surface-muted, #EDF2F5); cursor: zoom-in; }
+.attachmentPreview img { display: block; width: min(280px, 60vw); max-width: 100%; max-height: 320px; object-fit: contain; }
+.attachmentPreview:focus-visible, .attachmentRetry:focus-visible { outline: 3px solid var(--conversation-primary, #176B70); outline-offset: 3px; }
+.attachmentClose:focus-visible { outline: 3px solid #22B8CF; outline-offset: 3px; }
+.attachmentLightbox { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; gap: 16px; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); background: #101D27F5; color: #FFFFFF; }
+.attachmentLightboxHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
+.attachmentLightboxHeader h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.attachmentClose { min-width: 72px; min-height: 44px; padding: 10px 14px; border: 1px solid #FFFFFF66; border-radius: 10px; color: #FFFFFF; background: #FFFFFF14; }
+.attachmentLightbox > picture { display: flex; min-height: 0; width: 100%; flex: 1; }
+.attachmentLightbox > picture > img { display: block; min-height: 0; width: 100%; object-fit: contain; }
 .messageMetadata {
   display: flex;
   align-items: center;

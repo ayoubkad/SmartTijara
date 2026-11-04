@@ -121,6 +121,12 @@ smarttijara:
     webhook-verify-token: ${IG_WEBHOOK_VERIFY_TOKEN:}
     webhook-app-secret: ${IG_APP_SECRET:}
     encryption-key: ${IG_ENCRYPTION_KEY:}
+    media-enabled: ${IG_MEDIA_ENABLED:true}
+    media-max-bytes: ${IG_MEDIA_MAX_BYTES:8000000}
+    media-max-pixels: ${IG_MEDIA_MAX_PIXELS:40000000}
+    media-timeout-seconds: ${IG_MEDIA_TIMEOUT_SECONDS:15}
+    media-retention-days: ${IG_MEDIA_RETENTION_DAYS:90}
+    media-access-seconds: ${IG_MEDIA_ACCESS_SECONDS:300}
   oauth:
     google:
       client-id: ${GOOGLE_CLIENT_ID:}
