@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Instagram, Loader2 } from 'lucide-react';
@@ -8,10 +10,11 @@ import { Badge, Button } from '@/components/ui/commerce';
 import api, { authStorage } from '@/lib/api';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { useInstagramIntegration } from '@/hooks/useInstagramIntegration';
-import { instagramOutcomeMessage, instagramStatusLabel, isInstagramAuthorizationUrl, type InstagramIntegration } from '@/lib/instagramIntegration';
+import { instagramStatusLabel, isInstagramAuthorizationUrl, type InstagramIntegration } from '@/lib/instagramIntegration';
 import { InstagramMediaControls } from './InstagramMediaControls';
 
 export function InstagramSettingsControls() {
+  const { t: translate } = useI18n();
   const session = useAuthSession();
   const queryClient = useQueryClient();
   const { data, isLoading, isError, refetch } = useInstagramIntegration();
@@ -31,8 +34,8 @@ export function InstagramSettingsControls() {
     const url = new URL(window.location.href);
     const outcome = url.searchParams.get('instagram');
     if (!outcome) return;
-    if (outcome === 'connected') setSuccess('Instagram connecté.');
-    else setError(instagramOutcomeMessage(outcome) ?? 'Impossible de connecter Instagram. Veuillez réessayer.');
+    if (outcome === 'connected') setSuccess('integrations.instagram.connected');
+    else setError(['denied', 'invalid_state', 'missing_permission', 'ineligible_account', 'account_in_use', 'account_mismatch', 'provider_error'].includes(outcome) ? `integrations.instagram.outcome.${outcome}` : 'integrations.instagram.connectFailed');
     url.searchParams.delete('instagram');
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
     void queryClient.invalidateQueries({ queryKey: ['settings', 'instagram', session.sellerId, session.generation] });
@@ -50,14 +53,14 @@ export function InstagramSettingsControls() {
       window.location.assign(response.data.authorizationUrl);
     } catch {
       if (authStorage.isCurrentSession(session)) {
-        setError('Impossible de démarrer la connexion Instagram. Veuillez réessayer.');
+        setError('integrations.instagram.startFailed');
         setPending(null);
       }
     }
   };
 
   const disconnect = async () => {
-    if (pending || !window.confirm('Déconnecter Instagram ? Votre historique reste disponible. Vous pourrez reconnecter le compte à tout moment.')) return;
+    if (pending || !window.confirm(translate('integrations.instagram.disconnectConfirm'))) return;
     setPending('disconnect');
     setError(null);
     setSuccess(null);
@@ -65,9 +68,9 @@ export function InstagramSettingsControls() {
       const response = await api.post<InstagramIntegration>('/api/integrations/instagram/disconnect');
       if (!authStorage.isCurrentSession(session)) return;
       queryClient.setQueryData(['settings', 'instagram', session.sellerId, session.generation], response.data);
-      setSuccess('Instagram déconnecté. Votre historique reste disponible.');
+      setSuccess('integrations.instagram.disconnected');
     } catch {
-      if (authStorage.isCurrentSession(session)) setError('Impossible de déconnecter Instagram. Veuillez réessayer.');
+      if (authStorage.isCurrentSession(session)) setError('integrations.instagram.disconnectFailed');
     } finally {
       if (authStorage.isCurrentSession(session)) setPending(null);
     }
@@ -80,22 +83,22 @@ export function InstagramSettingsControls() {
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <h2 id="instagram-settings-title" className="text-base font-semibold">Instagram</h2>
-          {data && <Badge tone={connected ? 'communication' : data.status === 'DISCONNECTED' || !data.enabled ? 'neutral' : 'warning'}>{instagramStatusLabel(data)}</Badge>}
+          {data && <Badge tone={connected ? 'communication' : data.status === 'DISCONNECTED' || !data.enabled ? 'neutral' : 'warning'}>{instagramStatusLabel(data, translate)}</Badge>}
         </div>
-        {data?.username ? <p className="mt-1 break-all text-sm text-muted-foreground" dir="ltr">@{data.username}</p> : !isLoading && !isError && <p className="mt-1 text-sm text-muted-foreground">Connectez un compte professionnel Business ou Creator pour recevoir et répondre aux messages.</p>}
-        {isLoading && <p className="mt-1 text-sm text-muted-foreground" role="status">Vérification de la connexion…</p>}
-        {isError && <p className="mt-1 text-sm text-muted-foreground" role="alert">État de connexion indisponible. Réessayez.</p>}
-        {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
-        {success && <p className="mt-2 text-sm text-success" role="status">{success}</p>}
+        {data?.username ? <p className="mt-1 break-all text-sm text-muted-foreground" dir="ltr">@{data.username}</p> : !isLoading && !isError && <p className="mt-1 text-sm text-muted-foreground">{translate('integrations.instagram.accountHint')}</p>}
+        {isLoading && <p className="mt-1 text-sm text-muted-foreground" role="status">{translate('integrations.checking')}</p>}
+        {isError && <p className="mt-1 text-sm text-muted-foreground" role="alert">{translate('integrations.statusRetry')}</p>}
+        {error && <p className="mt-2 text-sm text-destructive" role="alert">{translate(error)}</p>}
+        {success && <p className="mt-2 text-sm text-success" role="status">{translate(success)}</p>}
       </div>
     </div>
     <div className="flex flex-wrap items-center gap-2">
-      {isError ? <Button className="min-h-11" onClick={() => void refetch()}>Réessayer</Button> : connected ? <>
-        <Link href="/dashboard/customers" className="ui-button ui-button--ghost min-h-11">Voir les conversations</Link>
-        <Button className="min-h-11" disabled={!!pending} onClick={() => void disconnect()}>{pending === 'disconnect' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}{pending === 'disconnect' ? 'Déconnexion…' : 'Déconnecter Instagram'}</Button>
+      {isError ? <Button className="min-h-11" onClick={() => void refetch()}>{translate('integrations.retry')}</Button> : connected ? <>
+        <Link href="/dashboard/customers" className="ui-button ui-button--ghost min-h-11">{translate('integrations.conversations')}</Link>
+        <Button className="min-h-11" disabled={!!pending} onClick={() => void disconnect()}>{pending === 'disconnect' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}{pending === 'disconnect' ? translate('integrations.disconnecting') : translate('integrations.instagram.disconnect')}</Button>
       </> : <Button variant="primary" className="min-h-11" disabled={isLoading || !data?.enabled || !!pending} onClick={() => void connect()}>
         {pending === 'connect' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-        {pending === 'connect' ? 'Connexion…' : data?.status && data.status !== 'DISCONNECTED' ? 'Reconnecter Instagram' : 'Connecter Instagram'}
+        {pending === 'connect' ? translate('auth.loggingIn') : data?.status && data.status !== 'DISCONNECTED' ? translate('integrations.instagram.reconnect') : translate('integrations.instagram.connect')}
       </Button>}
     </div>
     {data && <InstagramMediaControls key={`${session.sellerId}:${session.generation}:${data.integrationId}`} integration={data} />}

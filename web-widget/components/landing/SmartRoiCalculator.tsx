@@ -1,10 +1,13 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useId, useState } from 'react';
 import { ArrowLeft, Clock, DollarSign, Sparkles, TrendingUp, Zap } from 'lucide-react';
 import Link from 'next/link';
 
 export function SmartRoiCalculator() {
+  const { t, formatNumber } = useI18n();
   const [messagesPerDay, setMessagesPerDay] = useState(60);
   const sliderId = useId();
 
@@ -15,7 +18,7 @@ export function SmartRoiCalculator() {
   // Estimated extra converted orders per month from 24/7 instant replies (assuming ~18% conversion on after-hours chats)
   const recoveredSalesEst = Math.round(messagesPerDay * 0.28 * 26);
   // Estimated extra revenue (assuming conservative average basket of 300 DH)
-  const extraRevenueEst = (recoveredSalesEst * 280).toLocaleString('fr-FR');
+  const extraRevenueEst = formatNumber(recoveredSalesEst * 280);
 
   return (
     <section className="landing-roi landing-section" aria-labelledby="roi-title">
@@ -24,28 +27,24 @@ export function SmartRoiCalculator() {
           <div>
             <span className="landing-eyebrow">
               <Sparkles size={13} className="landing-eyebrow-icon" />
-              حاسبة توفير الوقت والأرباح
-            </span>
+              {t('landing.roi.eyebrow')}</span>
             <h2 id="roi-title">
-              شوف شحال كتربح<br />
-              من وقت وفلوس مع SmartTijara.
-            </h2>
+              {t('landing.roi.title')}<br />
+              {t('landing.roi.titleEnd')}</h2>
           </div>
           <p>
-            كل رسالة كتجاوب عليها فوقتها هي مبيعة ما كتضيعش. حسَب التأثير المباشر على نشاطك التجاري اليومي.
-          </p>
+            {t('landing.roi.description')}</p>
         </div>
 
-        <div className="landing-roi-card" dir="rtl">
+        <div className="landing-roi-card">
           {/* Slider Control */}
           <div className="landing-roi-slider-wrap">
             <div className="landing-roi-slider-header">
               <label htmlFor={sliderId} className="landing-roi-label">
-                شحال كيوصلك تقريباً من رسالة فاليوم على <bdi dir="ltr">WhatsApp</bdi>؟
-              </label>
+                {t('landing.roi.questionPrefix')}{' '}<bdi dir="ltr">WhatsApp</bdi>{t('landing.roi.questionEnd')}</label>
               <div className="landing-roi-value-badge">
-                <strong>{messagesPerDay}</strong>
-                <span>رسالة / يوم</span>
+                <strong>{formatNumber(messagesPerDay)}</strong>
+                <span>{t('landing.roi.messagesPerDay')}</span>
               </div>
             </div>
 
@@ -59,13 +58,13 @@ export function SmartRoiCalculator() {
                 value={messagesPerDay}
                 onChange={(e) => setMessagesPerDay(Number(e.target.value))}
                 className="landing-roi-slider"
-                aria-label="عدد الرسائل اليومية"
+                aria-label={t('landing.roi.sliderAria')}
               />
               <div className="landing-roi-slider-markers" aria-hidden="true">
-                <span>15 ميساج</span>
-                <span>60 ميساج</span>
-                <span>120 ميساج</span>
-                <span>250+ ميساج</span>
+                <span>{t('landing.roi.marker15')}</span>
+                <span>{t('landing.roi.marker60')}</span>
+                <span>{t('landing.roi.marker120')}</span>
+                <span>{t('landing.roi.marker250')}</span>
               </div>
             </div>
           </div>
@@ -78,9 +77,9 @@ export function SmartRoiCalculator() {
                 <Clock size={20} />
               </div>
               <div className="landing-roi-kpi-body">
-                <span className="landing-roi-kpi-number">{monthlyHoursSaved} ساعة</span>
-                <strong>وقت مقتصد شهرياً</strong>
-                <p>ما يعادل {Math.round(monthlyHoursSaved / 8)} أيام عمل كاملة تقدر تستثمرها فالمخزون والتسويق.</p>
+                <span className="landing-roi-kpi-number">{t('landing.roi.hoursCount', { count: monthlyHoursSaved })}</span>
+                <strong>{t('landing.roi.savedMonthly')}</strong>
+                <p>{t('landing.roi.workdaysCount', { count: Math.round(monthlyHoursSaved / 8) })}</p>
               </div>
             </div>
 
@@ -90,9 +89,9 @@ export function SmartRoiCalculator() {
                 <Zap size={20} />
               </div>
               <div className="landing-roi-kpi-body">
-                <span className="landing-roi-kpi-number">أقل من 3 ثواني</span>
-                <strong>سرعة الرد 24/7</strong>
-                <p>الزبون ما كيمشيش عند المنافس، كيبقى فالحوار والطلب كيتسجل فنفس اللحظة.</p>
+                <span className="landing-roi-kpi-number">{t('landing.roi.responseTime')}</span>
+                <strong>{t('landing.roi.aroundClock')}</strong>
+                <p>{t('landing.roi.responseHint')}</p>
               </div>
             </div>
 
@@ -102,9 +101,9 @@ export function SmartRoiCalculator() {
                 <TrendingUp size={20} />
               </div>
               <div className="landing-roi-kpi-body">
-                <span className="landing-roi-kpi-number">+{recoveredSalesEst} طلب إضافي</span>
-                <strong>مبيعات مسترجعة شهرياً</strong>
-                <p>طلبات كانت كتضيع بالليل، فالعطل، وأوقات الانشغال كترجع تلقائياً لمبيعات مؤكدة.</p>
+                <span className="landing-roi-kpi-number">{t('landing.roi.extraOrdersCount', { count: recoveredSalesEst })}</span>
+                <strong>{t('landing.roi.recovered')}</strong>
+                <p>{t('landing.roi.recoveredHint')}</p>
               </div>
             </div>
           </div>
@@ -112,11 +111,11 @@ export function SmartRoiCalculator() {
           {/* CTA Banner inside ROI */}
           <div className="landing-roi-footer">
             <div className="landing-roi-footer-text">
-              <strong>واجد تحوّل محادثاتك لماكينة مبيعات منظمة؟</strong>
-              <span>الربط ساهل، والنتائج كتبان من أول أسبوع ديال الاستعمال.</span>
+              <strong>{t('landing.roi.ctaTitle')}</strong>
+              <span>{t('landing.roi.ctaHint')}</span>
             </div>
             <Link className="landing-button landing-button--primary" href="/auth/register">
-              بدا دابا مجاناً <ArrowLeft size={17} aria-hidden="true" />
+              {t('landing.actions.startFree')}<ArrowLeft className="ltr:rotate-180" size={17} aria-hidden="true" />
             </Link>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { translate } from '@/lib/i18n';
 export type WhatsAppConnectivityState = 'CONNECTED' | 'AWAITING_SCAN' | 'CONNECTING' | 'DISCONNECTED' | 'DISCONNECTED_MANUAL' | 'ERROR';
 
 /** PostgreSQL seller profile is canonical; Redis supplies ephemeral QR artifacts. */
@@ -22,14 +23,14 @@ export interface WhatsAppConnectivityFields {
   lastConnectedAt?: string | null;
 }
 
-export function getConnectivityLabel(state: WhatsAppConnectivityState): string {
+export function getConnectivityLabel(state: WhatsAppConnectivityState, t: typeof translate = translate): string {
   switch (state) {
-    case 'CONNECTED': return 'WhatsApp connecté';
-    case 'DISCONNECTED_MANUAL': return 'WhatsApp déconnecté par vous';
-    case 'AWAITING_SCAN': return 'Scannez le QR code pour reconnecter WhatsApp';
-    case 'CONNECTING': return 'Connexion WhatsApp en cours';
-    case 'ERROR': return 'Connexion WhatsApp indisponible';
-    default: return 'Connexion WhatsApp perdue';
+    case 'CONNECTED': return t('integrations.whatsapp.connected');
+    case 'DISCONNECTED_MANUAL': return t('integrations.whatsapp.manual');
+    case 'AWAITING_SCAN': return t('integrations.whatsapp.awaitScan');
+    case 'CONNECTING': return t('integrations.whatsapp.connecting');
+    case 'ERROR': return t('integrations.whatsapp.unavailable');
+    default: return t('integrations.whatsapp.lost');
   }
 }
 
@@ -59,21 +60,22 @@ export function getQrStatusMessage(
     'whatsappConnected' | 'whatsappQrcode' | 'qrStale' | 'connectivityState'
   >,
   options?: { isFetching?: boolean },
+  t: typeof translate = translate,
 ): string {
   if (fields.whatsappConnected) {
     return '';
   }
   if (options?.isFetching && fields.whatsappQrcode) {
-    return 'Actualisation du QR code…';
+    return t('integrations.qr.refreshing');
   }
   if (fields.qrStale) {
-    return 'Le QR code a expiré. Utilisez « Régénérer » ou attendez le prochain code.';
+    return t('integrations.qr.stale');
   }
   if (!fields.whatsappQrcode) {
     if (fields.connectivityState === 'DISCONNECTED') {
-      return 'En attente du QR code depuis Evolution API…';
+      return t('integrations.qr.providerWaiting');
     }
-    return 'Génération du QR code en cours…';
+    return t('integrations.qr.generatingFull');
   }
-  return 'Le code se renouvelle automatiquement toutes les quelques secondes.';
+  return t('integrations.qr.renews');
 }

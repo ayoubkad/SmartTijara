@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -8,6 +10,7 @@ import { normalizePostLoginRedirect, restoreAuthenticatedSession } from '@/lib/a
 import AuthShell from '../../_components/auth-shell';
 
 export default function GoogleCallbackPage() {
+  const { t: translate } = useI18n();
   const router = useRouter();
   const [failed, setFailed] = useState(false);
 
@@ -22,17 +25,17 @@ export default function GoogleCallbackPage() {
   }, [router]);
 
   return (
-    <AuthShell mode="completion" title="Connexion à votre espace" subtitle="Votre compte Google est connecté.">
+    <AuthShell mode="completion" title={translate('auth.callback.title')} subtitle={translate('auth.callback.subtitle')}>
       {failed ? (
         <>
           <div className="auth-alert" role="alert">
             <AlertCircle aria-hidden="true" />
-            <p>Impossible de terminer la connexion. Réessayez depuis la page de connexion.</p>
+            <p>{translate('auth.callback.failed')}</p>
           </div>
-          <Link className="auth-submit" href="/auth/login">Retour à la connexion</Link>
+          <Link className="auth-submit" href="/auth/login">{translate('auth.callback.back')}</Link>
         </>
       ) : (
-        <p className="auth-session-loading" role="status"><Loader2 className="animate-spin" aria-hidden="true" />Ouverture de votre espace…</p>
+        <p className="auth-session-loading" role="status"><Loader2 className="animate-spin" aria-hidden="true" />{translate('auth.callback.loading')}</p>
       )}
     </AuthShell>
   );

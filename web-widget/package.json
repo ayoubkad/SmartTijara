@@ -9,7 +9,8 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "assets:hero": "node scripts/generate-hero-svg.mjs",
-    "assets:hero:check": "node scripts/generate-hero-svg.mjs --check"
+    "assets:hero:check": "node scripts/generate-hero-svg.mjs --check",
+    "check:localization": "node scripts/check-localization.cjs --strict"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.100.14",

@@ -172,7 +172,7 @@ async function fetchDashboardOverview(merchantId: string, signal: AbortSignal): 
       id: c.id,
       channel: c.channel ?? 'WHATSAPP',
       providerExternalId: c.provider_external_id ?? null,
-      customerName: c.customer_name?.trim() || (c.channel === 'INSTAGRAM' ? 'Client Instagram' : c.phone || 'Client Inconnu'),
+      customerName: c.customer_name?.trim() || (c.channel === 'INSTAGRAM' ? '' : c.phone || ''),
       phone: c.channel === 'INSTAGRAM' ? null : c.phone,
       lastMessageContent: c.last_message_content || '',
       classification: c.classification,

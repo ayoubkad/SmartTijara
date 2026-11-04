@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { markRealtime, markConversationRealtime } from '@/lib/realtimeDiagnostics';
 import { useWhatsAppStatus } from '@/hooks/useWhatsAppStatus';
 import { useInstagramIntegration } from '@/hooks/useInstagramIntegration';
@@ -25,7 +27,6 @@ import {
   SlidersHorizontal,
   UserCheck,
   UserPlus,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -67,6 +68,8 @@ import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
 import { isInstagramConversation } from './utils/conversationIdentity';
 import { Button, Select } from '@/components/ui/commerce';
 import { ComposerGlass } from './components/ComposerGlass';
+import { WorkspaceHeaderAction } from './components/WorkspaceHeaderAction';
+import { formatConversationCount } from './utils/formatConversationCount';
 
 const MAX_MESSAGES_IN_MEMORY = 200;
 const UNKNOWN_MESSAGE_TIMESTAMP = Number.POSITIVE_INFINITY;
@@ -110,17 +113,17 @@ function enforceMessagesCap(messagesMap: Map<string, ChatMessage>): void {
   }
 }
 
-function formatMessageDate(dateStr: string | null): string {
-  if (!dateStr) return 'Unknown Date';
+function formatMessageDate(dateStr: string | null, t: ReturnType<typeof useI18n>['t'], formatDate: ReturnType<typeof useI18n>['formatDate']): string {
+  if (!dateStr) return t("customers.ui.unknown_date");
   const date = new Date(dateStr);
   const today = new Date();
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
 
-  if (date.toDateString() === today.toDateString()) return 'Aujourd’hui';
-  if (date.toDateString() === yesterday.toDateString()) return 'Hier';
+  if (date.toDateString() === today.toDateString()) return t("customers.ui.aujourdhui");
+  if (date.toDateString() === yesterday.toDateString()) return t("customers.ui.hier");
 
-  return new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
+  return formatDate(date, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 function toChatRole(lastMessageRole: ConversationSummary['lastMessageRole'] | string | null | undefined): ChatMessage['role'] {
@@ -149,7 +152,6 @@ function normalizeMessageContent(content: string | undefined | null): string {
 function isValidClientSideCorrelationId(value: string | null | undefined): value is string {
   return Boolean(value && value !== 'null');
 }
-
 
 type MessagesAction =
     | { type: 'INITIALIZE'; messages: ChatMessage[] }
@@ -252,6 +254,7 @@ export default function CustomersPage() {
 }
 
 function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
+  const { t, locale, formatDate, formatNumber } = useI18n();
   const queryClient = useQueryClient();
 
   const {
@@ -495,7 +498,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
         }
       } catch {
         if (!cancelled && authStorage.isCurrentSession(session)) {
-          setError('Impossible de charger l’historique. Réessayez.');
+          setError("customers.ui.impossible_de_charger_lhistorique_reessayez");
         }
       } finally {
         if (!cancelled && authStorage.isCurrentSession(session)) {
@@ -601,7 +604,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       }
       dispatchMessages({ type: 'SET_MESSAGES', messages: response.messages });
     } catch {
-      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setError('Impossible de charger les messages précédents.');
+      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setError("customers.ui.impossible_de_charger_les_messages_precedents");
     } finally {
       if (olderRequestRef.current === controller) {
         olderRequestRef.current = null;
@@ -645,7 +648,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       updateSummary(summary);
       await loadCounts();
     } catch {
-      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError('Impossible de prendre en charge cette conversation.');
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError("customers.ui.impossible_de_prendre_en_charge_cette_conversation");
     } finally {
       if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setIsConversationActionPending(false);
     }
@@ -662,7 +665,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       updateSummary(summary);
       await loadCounts();
     } catch {
-      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError('Impossible de rendre cette conversation à l’agent IA.');
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError("customers.ui.impossible_de_rendre_cette_conversation_a_lagent_ia");
     } finally {
       if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setIsConversationActionPending(false);
     }
@@ -679,7 +682,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       updateSummary(summary);
       await loadCounts();
     } catch {
-      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError('Impossible de résoudre cette conversation.');
+      if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setError("customers.ui.impossible_de_resoudre_cette_conversation");
     } finally {
       if (authStorage.isCurrentSession(session) && selectedIdRef.current === selectedConversation.id) setIsConversationActionPending(false);
     }
@@ -741,7 +744,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
 
     const message = draft.trim();
     if (isInstagram && new TextEncoder().encode(message).byteLength > 1_000) {
-      setError('Message trop long pour Instagram (1 000 octets maximum). Raccourcissez-le et réessayez. Votre brouillon est conservé.');
+      setError("customers.ui.message_trop_long_pour_instagram_1_000_octets_maximum_raccourcissez_le_et_reessayez_votre_brouillon_est_conserve");
       return;
     }
     const optimisticId = `temp-${Date.now()}`;
@@ -784,7 +787,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       restoreDraft(selectedConversation.id, message);
       if (selectedIdRef.current !== selectedConversation.id) return;
       dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
-      setError((isInstagram && instagramSendErrorMessage(sendError)) || 'Envoi impossible. Votre message a été conservé.');
+      setError((isInstagram && instagramSendErrorMessage(sendError, key => key)) || "customers.ui.envoi_impossible_votre_message_a_ete_conserve");
     } finally {
       if (authStorage.isCurrentSession(session)) setSendingConversationIds(current => {
         const next = new Set(current); next.delete(selectedConversation.id); return next;
@@ -844,36 +847,26 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
 
   return (
       <div className={`commerce-conversations ${styles.workspace}`} data-view={mobileView}>
-        <div className={styles.pageHeader}>
-          <div className="flex min-w-0 items-center gap-3">
-            <Users className="h-5 w-5 shrink-0 text-communication" />
-            <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">Conversations</h1>
-            <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
-              <span className={`h-1.5 w-1.5 rounded-full ${streamState === 'live' ? 'bg-communication' : streamState === 'connecting' ? 'bg-warning/100' : 'bg-destructive/100'}`} />
-              {streamState === 'live' ? 'En direct' : streamState === 'connecting' ? 'Connexion…' : 'Reconnexion…'}
-            </span>
-          </div>
-          {activeChannel === 'WHATSAPP' && <button onClick={() => setIsNewCustomerOpen(true)} className={styles.newCustomer} aria-label="Nouveau client">
-            <UserPlus className="h-4 w-4" /><span className="hidden sm:inline">Nouveau client</span>
+        <WorkspaceHeaderAction title={t('customers.ui.conversations')}>
+          {activeChannel === 'WHATSAPP' && <button type="button" onClick={() => setIsNewCustomerOpen(true)} className={styles.newCustomer} data-view={mobileView} aria-label={t("customers.ui.nouveau_client")}>
+            <UserPlus className="h-4 w-4" /><span className="hidden sm:inline">{t("customers.ui.nouveau_client")}</span>
           </button>}
-        </div>
+        </WorkspaceHeaderAction>
 
-        <ChannelTabs channel={activeChannel} onChange={changeChannel} />
         {ready && (activeChannel === 'INSTAGRAM' ? !instagram.isLoading && (instagram.isError || instagram.data?.status !== 'CONNECTED') : !isWhatsAppLoading && (!canSendWhatsApp || isWhatsAppError)) && (
           <div className={styles.connectionNotice} role="status">
             <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{channelLabel(activeChannel)} {activeChannel === 'INSTAGRAM' && instagram.data?.status === 'TOKEN_EXPIRED' ? 'a expiré' : 'est déconnecté'}. L’historique reste disponible.</span>
-            <Link href={activeChannel === 'INSTAGRAM' ? '/dashboard/settings#instagram-integration' : '/dashboard/settings#whatsapp-settings-title'}>Reconnecter</Link>
+            <span>{channelLabel(activeChannel)} {activeChannel === 'INSTAGRAM' && instagram.data?.status === 'TOKEN_EXPIRED' ? t("customers.ui.a_expire") : t("customers.ui.est_deconnecte")}{t("customers.ui.lhistorique_reste_disponible")}</span>
+            <Link href={activeChannel === 'INSTAGRAM' ? '/dashboard/settings#instagram-integration' : '/dashboard/settings#whatsapp-settings-title'}>{t("customers.ui.reconnecter")}</Link>
           </div>
         )}
 
         {error && (
             <div className={styles.errorBanner} role="alert">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="flex-1">{error}</span>
+              <span className="flex-1">{t(error)}</span>
               <button onClick={() => setError(null)} className="min-h-11 shrink-0 px-2 text-destructive">
-                Fermer
-              </button>
+                {t("customers.ui.fermer")}</button>
             </div>
         )}
 
@@ -903,44 +896,52 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
             />
         )}
 
-        <div id="channel-conversations" role="tabpanel" aria-labelledby={`channel-tab-${activeChannel.toLowerCase()}`} className={`${styles.columns} min-h-0 flex-1`}>
+        <div className={`${styles.columns} min-h-0 flex-1`}>
           <aside className={styles.listPane}>
+            <ChannelTabs channel={activeChannel} onChange={changeChannel} />
+            <div id="channel-conversations" role="tabpanel" aria-labelledby={`channel-tab-${activeChannel.toLowerCase()}`} className={styles.listPanel}>
             <div className={styles.listToolbar}>
               <div className={styles.searchControls}>
                 <label className={styles.search}>
-                  <span className="sr-only">Rechercher dans les conversations {channelLabel(activeChannel)}</span>
+                  <span className="sr-only">{t("customers.ui.rechercher_dans_les_conversations")} {channelLabel(activeChannel)}</span>
                   <Search aria-hidden="true" className={styles.searchIcon} />
                   <input
                       type="search"
                       value={searchQuery}
                       onChange={(event) => setSearchQuery(event.target.value)}
-                      placeholder="Rechercher un client…"
+                      placeholder={t("customers.ui.rechercher_un_client")}
                   />
                   {searchQuery && (
                       <button type="button" onClick={() => setSearchQuery('')}
-                          aria-label="Effacer la recherche" className={styles.clearSearch}>
+                          aria-label={t("customers.ui.effacer_la_recherche")} className={styles.clearSearch}>
                         <X className="h-4 w-4" aria-hidden="true" />
                       </button>
                   )}
                 </label>
-                <div className={styles.filterControl}>
+                <div className={styles.filterControl} data-active={activeStatus !== 'ALL'}>
                   <SlidersHorizontal aria-hidden="true" className={styles.filterIcon} />
                   <Select
                     id="conversation-filter"
                     value={activeStatus}
                     onValueChange={setActiveStatus}
-                    ariaLabel="Filtrer les conversations"
+                    ariaLabel={t("customers.ui.filtrer_les_conversations")}
                     options={TABS.map((tab) => ({
                       value: tab.value,
-                      label: `${tab.label}${typeof counts?.[tab.countKey] === 'number' ? ` (${counts[tab.countKey]})` : ''}`,
+                      label: `${t(tab.label)}${typeof counts?.[tab.countKey] === 'number' ? ` (${formatNumber(counts[tab.countKey])})` : ''}`,
                     }))}
                   />
                 </div>
               </div>
               <div className={styles.listMeta}>
-                <p>{TABS.find(tab => tab.value === activeStatus)?.label} <span aria-hidden="true">·</span> {counts?.[TABS.find(tab => tab.value === activeStatus)!.countKey] ?? conversations.length} conversations</p>
+                <div className={styles.listSummary}>
+                  <p>{activeStatus !== 'ALL' && <>{t(TABS.find(tab => tab.value === activeStatus)?.label ?? 'customers.ui.tous')}<span aria-hidden="true">·</span></>}{formatConversationCount(counts?.[TABS.find(tab => tab.value === activeStatus)!.countKey] ?? conversations.length, locale, t)}</p>
+                  <span className={styles.streamStatus} role="status" aria-live="polite">
+                    <span aria-hidden="true" className={styles.streamDot} data-state={streamState} />
+                    {streamState === 'live' ? t("customers.ui.en_direct") : streamState === 'connecting' ? t("customers.ui.connexion") : t("customers.ui.reconnexion")}
+                  </span>
+                </div>
                 <button type="button" onClick={() => { void loadConversations(0); void loadCounts(); }} className={styles.refresh}
-                    aria-label="Actualiser les conversations">
+                    aria-label={t("customers.ui.actualiser_les_conversations")}>
                   <RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} aria-hidden="true" />
                 </button>
               </div>
@@ -948,11 +949,11 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
 
             <div className="min-h-0 flex-1">
               {isLoadingList && conversations.length === 0 ? (
-                  <LoadingState label="Chargement des conversations…" />
+                  <LoadingState label={t("customers.ui.chargement_des_conversations")} />
               ) : filteredConversations.length === 0 ? (
                   searchQuery ? (
                       <div className="flex h-full items-center justify-center px-6 py-10 text-center text-sm font-semibold text-muted-foreground">
-                        Aucun résultat pour &ldquo;{searchQuery}&rdquo;.
+                        {t("customers.search.empty", { query: searchQuery })}
                       </div>
                   ) : (
                       <EmptyState channel={activeChannel} />
@@ -982,14 +983,15 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                   />
               )}
             </div>
+            </div>
           </aside>
 
-          <section aria-label="Conversation active" className={styles.chatPane}>
+          <section aria-label={t("customers.ui.conversation_active")} className={styles.chatPane}>
             {!selectedConversation ? (
                 <div className="flex flex-1 items-center justify-center p-6">
                   <div className="text-center">
                     <MessageCircle className="mx-auto h-10 w-10 text-slate-300" />
-                    <p className="mt-3 text-sm font-semibold text-muted-foreground">Sélectionnez une conversation</p>
+                    <p className="mt-3 text-sm font-semibold text-muted-foreground">{t("customers.ui.selectionnez_une_conversation")}</p>
                   </div>
                 </div>
             ) : (
@@ -1011,7 +1013,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                       className={`custom-scrollbar ${styles.messages}`}
                   >
                     {isLoadingDetail ? (
-                        <LoadingState label="Chargement de l’historique…" />
+                        <LoadingState label={t("customers.ui.chargement_de_lhistorique")} />
                     ) : (
                         <div className={styles.messageThread}>
                           {isLoadingOlder && (
@@ -1021,8 +1023,8 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                           )}
                           {(messages ?? []).map((message, index) => {
                             const prevMessage = index > 0 ? (messages ?? [])[index - 1] : null;
-                            const prevDateStr = prevMessage ? formatMessageDate(prevMessage.createdAt) : null;
-                            const currDateStr = formatMessageDate(message.createdAt);
+                            const prevDateStr = prevMessage ? formatMessageDate(prevMessage.createdAt, t, formatDate) : null;
+                            const currDateStr = formatMessageDate(message.createdAt, t, formatDate);
 
                             const showSeparator = prevDateStr !== currDateStr;
 
@@ -1039,8 +1041,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                           })}
                           {messages.length === 0 && (
                               <div className="rounded-lg border border-border bg-white p-6 text-center text-sm font-semibold text-muted-foreground">
-                                Les messages de cette conversation apparaîtront ici.
-                              </div>
+                                {t("customers.ui.les_messages_de_cette_conversation_apparaitront_ici")}</div>
                           )}
                         </div>
                     )}
@@ -1056,28 +1057,28 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                               onChange={(event) => setDraft(event.target.value)}
                               onKeyDown={handleDraftKeyDown}
                               rows={1}
-                              aria-label="Votre message"
+                              aria-label={t("customers.ui.votre_message")}
                               disabled={!canSend}
                               aria-describedby={!canSend ? 'channel-composer-status' : undefined}
                               className={styles.composerInput}
-                              placeholder="Écrire un message…"
+                              placeholder={t("customers.ui.ecrire_un_message")}
                           />
                           <button
                               type="submit"
                               disabled={isSending || !draft.trim() || !canSend}
                               className={styles.sendButton}
-                              aria-label="Envoyer le message"
+                              aria-label={t("customers.ui.envoyer_le_message")}
                           >
                             {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
                           </button>
                         </ComposerGlass>
                         {!canSend && <div id="channel-composer-status" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground" role="status">
                           {isInstagram ? <>
-                            <span>{instagram.isLoading ? 'Vérification d’Instagram…' : instagram.isError ? 'Connexion Instagram indisponible. Votre brouillon est conservé.' : instagram.data?.status === 'CONNECTED' ? 'Cette conversation appartient à une autre connexion Instagram.' : 'Reconnectez Instagram pour envoyer de nouveaux messages.'}</span>
-                            <Link href="/dashboard/settings#instagram-integration" className="ui-button ui-button--ghost min-h-11 shrink-0">Paramètres Instagram</Link>
+                            <span>{instagram.isLoading ? t("customers.ui.verification_dinstagram") : instagram.isError ? t("customers.ui.connexion_instagram_indisponible_votre_brouillon_est_conserve") : instagram.data?.status === 'CONNECTED' ? t("customers.ui.cette_conversation_appartient_a_une_autre_connexion_instagram") : t("customers.ui.reconnectez_instagram_pour_envoyer_de_nouveaux_messages")}</span>
+                            <Link href="/dashboard/settings#instagram-integration" className="ui-button ui-button--ghost min-h-11 shrink-0">{t("customers.ui.parametres_instagram")}</Link>
                           </> : <>
-                            <span>{isWhatsAppLoading ? 'Vérification de WhatsApp…' : isWhatsAppError ? 'Connexion indisponible. Votre brouillon est conservé.' : 'Reconnectez WhatsApp pour envoyer de nouveaux messages.'}</span>
-                            <Button type="button" variant="ghost" className="min-h-11 shrink-0" onClick={requestWhatsAppReconnect}>Reconnecter</Button>
+                            <span>{isWhatsAppLoading ? t("customers.ui.verification_de_whatsapp") : isWhatsAppError ? t("customers.ui.connexion_indisponible_votre_brouillon_est_conserve") : t("customers.ui.reconnectez_whatsapp_pour_envoyer_de_nouveaux_messages")}</span>
+                            <Button type="button" variant="ghost" className="min-h-11 shrink-0" onClick={requestWhatsAppReconnect}>{t("customers.ui.reconnecter")}</Button>
                           </>}
                         </div>}
                       </form>
@@ -1085,24 +1086,21 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                       <div className={styles.bottomBar}>
                         <div className={`${styles.desktopAiHint} text-success`}>
                           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                          Conversation résolue.
-                        </div>
+                          {t("customers.ui.conversation_resolue")}</div>
                         <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
                             className={styles.mobileTakeover}>
                           {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
-                          Rouvrir la conversation
-                        </Button>
+                          {t("customers.ui.rouvrir_la_conversation")}</Button>
                       </div>
                   ) : (
                       <div className={styles.bottomBar}>
                         <div className={styles.desktopAiHint}>
-                          {isInstagram && selectedConversation.status !== 'AI_HANDLING' ? <><UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />Prenez en charge cette conversation pour répondre.</> : <><Bot className="h-4 w-4 shrink-0 text-ai" aria-hidden="true" />L’IA gère actuellement cette conversation.</>}
+                          {isInstagram && selectedConversation.status !== 'AI_HANDLING' ? <><UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />{t("customers.ui.prenez_en_charge_cette_conversation_pour_repondre")}</> : <><Bot className="h-4 w-4 shrink-0 text-ai" aria-hidden="true" />{t("customers.ui.lia_gere_actuellement_cette_conversation")}</>}
                         </div>
                         <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
                             className={styles.mobileTakeover}>
                           {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
-                          Prendre en charge
-                        </Button>
+                          {t("customers.ui.prendre_en_charge")}</Button>
                       </div>
                   )}
                 </>

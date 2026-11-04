@@ -33,14 +33,14 @@ test('urgent overview normalizes nullable Instagram contact separately from its 
   try {
     const overview = await query.queryFn({ signal: new AbortController().signal });
     const [anonymous, named, malformed, whatsapp] = overview.urgent_conversations;
-    assert.equal(anonymous.customerName, 'Client Instagram');
+    assert.equal(anonymous.customerName, '', 'missing merchant names stay empty until localized at render time');
     assert.equal(anonymous.phone, null);
     assert.equal(anonymous.providerExternalId, urgent[0].provider_external_id);
     assert.equal(anonymous.channel, 'INSTAGRAM');
     assert.equal(named.customerName, 'Salma');
     assert.equal(named.phone, null);
     assert.equal(malformed.phone, null, 'a provider identity can never become an Instagram phone');
-    assert.equal(malformed.customerName, 'Client Instagram');
+    assert.equal(malformed.customerName, '');
     assert.equal(whatsapp.phone, '+212600112233');
     assert.equal(whatsapp.customerName, '+212600112233');
     assert.equal(whatsapp.channel, 'WHATSAPP');

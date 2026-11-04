@@ -111,7 +111,7 @@ async function audit(page) {
     assert.equal(await input.evaluate(element => element === document.activeElement), true);
     await input.fill('06 12 34 56 78');
     await invalid.page.getByRole('button', { name: 'Continuer', exact: true }).click();
-    await invalid.page.getByText('Numéro invalide.', { exact: true }).waitFor();
+    await invalid.page.getByText('Vérifiez votre numéro de téléphone.', { exact: true }).waitFor();
     await invalid.page.screenshot({ path: path.join(output, 'phone-error-390.png'), fullPage: true });
     checks.push('empty manual field, client invalid rejection/focus, server field error');
     await invalid.context.close();

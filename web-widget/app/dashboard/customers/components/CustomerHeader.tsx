@@ -1,3 +1,6 @@
+'use client';
+
+import { useI18n } from '@/lib/i18n';
 import React, { memo } from 'react';
 import {
   ArrowLeft,
@@ -32,8 +35,14 @@ export const CustomerHeader = memo(function CustomerHeader({
   onShowContext: () => void;
   isUpdating?: boolean;
 }) {
+  const { t } = useI18n();
   const primaryInMobileFooter = conversation.status !== 'HUMAN_TAKEN';
   const isInstagram = isInstagramConversation(conversation);
+  const primaryLabel = conversation.status === 'HUMAN_TAKEN'
+    ? t("customers.ui.rendre_a_lia")
+    : conversation.status === 'RESOLVED'
+      ? t("customers.ui.rouvrir_la_conversation")
+      : t("customers.ui.prendre_en_charge");
 
   return (
     <header className={styles.header}>
@@ -42,9 +51,9 @@ export const CustomerHeader = memo(function CustomerHeader({
           type="button"
           onClick={onBack}
           className={`${styles.iconButton} ${styles.back}`}
-          aria-label="Retour à la liste des conversations"
+          aria-label={t("customers.ui.retour_a_la_liste_des_conversations")}
         >
-          <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          <ArrowLeft className="h-5 w-5 rtl:rotate-180" aria-hidden="true" />
         </button>
         <CustomerAvatar
           name={conversation.customerName}
@@ -55,39 +64,42 @@ export const CustomerHeader = memo(function CustomerHeader({
           <h2
             className={styles.customerName}
             dir="auto"
-            title={conversationDisplayName(conversation)}
+            title={conversationDisplayName(conversation, t)}
           >
-            {conversationDisplayName(conversation)}
+            {conversationDisplayName(conversation, t)}
           </h2>
           <p className={styles.activity}>
-            <span className={styles.platformIdentity}><PlatformLogo channel={conversationChannel(conversation)} size={14} />{channelLabel(conversationChannel(conversation))}</span> · Dernière activité <RelativeTime value={conversation.lastActivity} />
+            <span className={styles.platformIdentity}><PlatformLogo channel={conversationChannel(conversation)} size={14} />{channelLabel(conversationChannel(conversation))}</span>
+            <span aria-hidden="true"> · </span>
+            <span className="sr-only">{t("customers.ui.derniere_activite_label")} </span>
+            <RelativeTime value={conversation.lastActivity} />
           </p>
         </div>
+      </div>
+      <div className={`${styles.headerActions} ${conversation.status === 'RESOLVED' ? styles.resolvedActions : ''}`}>
+        <ConversationStatusBadge status={conversation.status} presentation="dot" className={styles.headerStatus} />
         <button
           type="button"
           onClick={onShowContext}
           data-context-toggle
           className={`${styles.iconButton} ${styles.contextButton}`}
-          aria-label="Afficher le contexte client"
+          aria-label={t("customers.ui.afficher_le_contexte_client")}
+          title={t("customers.ui.contexte_client")}
           aria-haspopup="dialog"
         >
-          <PanelRight className="h-5 w-5" aria-hidden="true" />
-          <span className={styles.contextLabel}>Contexte client</span>
+          <PanelRight className="h-5 w-5 rtl:rotate-180" aria-hidden="true" />
         </button>
-      </div>
-      <div className={`${styles.headerActions} ${conversation.status === 'RESOLVED' ? styles.resolvedActions : ''}`}>
-        <ConversationStatusBadge status={conversation.status} className={styles.headerStatus} />
         {conversation.status !== 'RESOLVED' && (
           <button
             type="button"
             onClick={onResolve}
             disabled={isUpdating}
             className={styles.secondaryAction}
-            aria-label="Résoudre"
-            title="Résoudre la conversation"
+            aria-label={t("customers.ui.resoudre")}
+            title={t("customers.ui.resoudre_la_conversation")}
           >
             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-            <span className={styles.resolveLabel}>Résoudre</span>
+            <span className={styles.resolveLabel}>{t("customers.ui.resoudre")}</span>
           </button>
         )}
         <button
@@ -97,17 +109,15 @@ export const CustomerHeader = memo(function CustomerHeader({
           }
           disabled={isUpdating}
           className={`${styles.primaryAction} ${primaryInMobileFooter ? styles.desktopTakeover : ''}`}
+          aria-label={primaryLabel}
+          title={primaryLabel}
         >
           {isUpdating ? (
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
           ) : (
             <UserCheck className="h-4 w-4" aria-hidden="true" />
           )}
-          {conversation.status === 'HUMAN_TAKEN'
-            ? 'Rendre à l’IA'
-            : conversation.status === 'RESOLVED'
-              ? 'Rouvrir la conversation'
-              : 'Prendre en charge'}
+          <span className={styles.primaryLabel}>{primaryLabel}</span>
         </button>
       </div>
     </header>

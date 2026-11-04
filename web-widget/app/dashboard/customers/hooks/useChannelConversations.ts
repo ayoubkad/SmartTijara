@@ -154,7 +154,7 @@ export function useChannelConversations(session: SessionSnapshot) {
       });
     } catch {
       if (!controller.signal.aborted && authStorage.isCurrentSession(session) && activeChannelRef.current === channel) {
-        patch(channel, current => ({ ...current, error: 'Impossible de charger les conversations. Actualisez la liste pour réessayer.' }));
+        patch(channel, current => ({ ...current, error: "customers.ui.impossible_de_charger_les_conversations_actualisez_la_liste_pour_reessayer" }));
       }
     } finally {
       if (listRequest.current === controller) {
@@ -297,7 +297,7 @@ export function useChannelConversations(session: SessionSnapshot) {
         if (!controller.signal.aborted && authStorage.isCurrentSession(session)
           && reconciliationRequests.current.get(channel) === controller && contextsRef.current[channel].status === status) {
           patch(channel, current => ({ ...current, loading: false,
-            error: current.initialized ? current.error : 'Impossible de charger les conversations. Actualisez la liste pour réessayer.' }));
+            error: current.initialized ? current.error : "customers.ui.impossible_de_charger_les_conversations_actualisez_la_liste_pour_reessayer" }));
         }
       })
         .finally(() => { if (reconciliationRequests.current.get(channel) === controller) reconciliationRequests.current.delete(channel); });

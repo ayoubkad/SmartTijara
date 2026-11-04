@@ -1,12 +1,13 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import React, { useEffect, useRef, useState } from 'react';
 import api, {
   authStorage,
   LoginRequest,
   LoginResponse,
   normalizePostLoginRedirect,
-  ProblemDetail,
 } from '@/lib/api';
 import { AxiosError } from 'axios';
 import { AlertCircle, Mail } from 'lucide-react';
@@ -23,21 +24,8 @@ function normalizeEmail(email: string) {
   return email.trim().toLowerCase();
 }
 
-function parseLoginErrorDetail(detail: string): {
-  fieldErrors: { email: string; password: string };
-  general: string | null;
-} {
-  const lower = detail.toLowerCase();
-  if (lower.includes('mot de passe') || lower.includes('password')) {
-    return { fieldErrors: { email: '', password: detail }, general: null };
-  }
-  if (lower.includes('compte') || lower.includes('account') || lower.includes('email')) {
-    return { fieldErrors: { email: detail, password: '' }, general: null };
-  }
-  return { fieldErrors: EMPTY_FIELD_ERRORS, general: detail };
-}
-
 export default function LoginPage() {
+  const { t: translate } = useI18n();
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -51,8 +39,8 @@ export default function LoginPage() {
     const code = new URLSearchParams(window.location.search).get('error');
     if (!code) return;
     setError(code === 'google_auth_cancelled'
-      ? 'La connexion Google a été annulée. Vous pouvez réessayer.'
-      : 'La connexion Google n’a pas abouti. Réessayez ou utilisez votre e-mail et votre mot de passe.');
+      ? 'auth.googleCancelled'
+      : 'auth.googleFailed');
   }, []);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -60,8 +48,8 @@ export default function LoginPage() {
 
     if (submitting.current) return;
     const nextErrors = {
-      email: EMAIL_REGEX.test(normalizeEmail(email)) ? '' : 'Saisissez une adresse e-mail valide.',
-      password: password.length ? '' : 'Saisissez votre mot de passe.',
+      email: EMAIL_REGEX.test(normalizeEmail(email)) ? '' : 'auth.invalidEmail',
+      password: password.length ? '' : 'auth.enterPassword',
     };
     setError(null);
     setFieldErrors(nextErrors);
@@ -86,26 +74,9 @@ export default function LoginPage() {
         router.replace(normalizePostLoginRedirect(redirectTo ?? '/dashboard/products'));
       }
     } catch (err) {
-      const axiosError = err as AxiosError<ProblemDetail & { message?: string }>;
-      const data = axiosError.response?.data;
-      const detail = (typeof data?.detail === 'string' && data.detail) ||
-                     (typeof data?.message === 'string' && data.message) ||
-                     '';
-
-      if (axiosError.response?.status === 401) {
-        setFieldErrors(EMPTY_FIELD_ERRORS);
-        setError('E-mail ou mot de passe incorrect. Vérifiez vos identifiants et réessayez.');
-        return;
-      }
-
-      if (!detail) {
-        setFieldErrors(EMPTY_FIELD_ERRORS);
-        setError('Connexion impossible pour le moment. Vérifiez votre connexion et réessayez.');
-        return;
-      }
-      const { fieldErrors: nextField, general } = parseLoginErrorDetail(detail);
-      setFieldErrors(nextField);
-      setError(general);
+      const status = (err as AxiosError).response?.status;
+      setFieldErrors(EMPTY_FIELD_ERRORS);
+      setError(status === 401 ? 'auth.invalidCredentials' : 'auth.connectionFailed');
     } finally {
       submitting.current = false;
       setIsPending(false);
@@ -115,20 +86,20 @@ export default function LoginPage() {
   return (
     <AuthShell
       mode="login"
-      title="Heureux de vous revoir"
-      subtitle="Connectez-vous et reprenez le fil de votre activité."
+      title={translate('auth.login.title')}
+      subtitle={translate('auth.login.subtitle')}
     >
       {error && (
         <div className="auth-alert" role="alert">
           <AlertCircle aria-hidden="true" />
-          <p>{error}</p>
+          <p>{translate(error)}</p>
         </div>
       )}
       <form className="auth-form" onSubmit={handleSubmit} noValidate aria-busy={isPending}>
         <AuthField
           id="email"
           name="email"
-          label="Adresse e-mail"
+          label={translate('auth.email')}
           icon={<Mail aria-hidden="true" />}
           type="email"
           required
@@ -136,7 +107,7 @@ export default function LoginPage() {
           inputMode="email"
           autoCapitalize="none"
           spellCheck={false}
-          placeholder="nom@entreprise.com"
+          placeholder={translate('auth.emailPlaceholder')}
           value={email}
           onChange={(e) => {
             setError(null);
@@ -149,11 +120,11 @@ export default function LoginPage() {
         <AuthField
           id="password"
           name="password"
-          label="Mot de passe"
+          label={translate('auth.password')}
           type="password"
           required
           autoComplete="current-password"
-          placeholder="Votre mot de passe"
+          placeholder={translate('auth.passwordPlaceholder')}
           value={password}
           onChange={(e) => {
             setError(null);
@@ -163,7 +134,7 @@ export default function LoginPage() {
           error={fieldErrors.password}
           aria-invalid={Boolean(fieldErrors.password)}
         />
-        <AuthButton loading={isPending} loadingLabel="Connexion…">Se connecter</AuthButton>
+        <AuthButton loading={isPending} loadingLabel={translate('auth.loggingIn')}>{translate('auth.login')}</AuthButton>
       </form>
       <GoogleAuthButton disabled={isPending} />
     </AuthShell>

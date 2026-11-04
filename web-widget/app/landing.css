@@ -65,7 +65,7 @@
   background: var(--landing-bg-black);
   color: var(--landing-text-light);
   font-family: var(--font-arabic), var(--font-inter), system-ui, sans-serif;
-  text-align: right;
+  text-align: start;
   line-height: 1.7;
 }
 
@@ -139,7 +139,7 @@ body:has(> .landing) {
   position: fixed;
   z-index: 200;
   top: 12px;
-  right: 12px;
+  inset-inline-end: 12px;
   transform: translateY(-160%);
   padding: 10px 18px;
   border-radius: 8px;
@@ -1715,7 +1715,7 @@ body:has(> .landing) {
   font-size: 17px;
   font-weight: 730;
   color: var(--landing-text-light);
-  text-align: right;
+  text-align: start;
   transition: color 0.2s ease;
 }
 .landing-faq-trigger:hover {
@@ -2599,7 +2599,7 @@ body:has(> .landing) {
   cursor: pointer;
   transition: all 0.2s ease;
   width: 100%;
-  text-align: right;
+  text-align: start;
 }
 
 .landing-rail-btn:hover:not(.is-selected) {
@@ -2869,7 +2869,7 @@ body:has(> .landing) {
 .landing-orders-table {
   width: 100%;
   border-collapse: collapse;
-  text-align: right;
+  text-align: start;
   font-size: 12px;
 }
 
@@ -3017,3 +3017,30 @@ body:has(> .landing) {
   .landing-faq-card.is-active { background: #153426; backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
 [data-reduce-transparency="true"] .landing-faq-card.is-active { background: #153426; backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+/* Locale follows the document; decorative grids retain their original geometry. */
+[dir="ltr"] .landing { font-family: var(--font-inter), var(--font-arabic), system-ui, sans-serif; }
+.landing-language { flex: 0 0 auto; }
+.landing-language .locale-selector {
+  --locale-border: var(--landing-nav-glass-rim);
+  --locale-background: rgba(216, 255, 232, .045);
+  --locale-hover: var(--landing-nav-glass-hover);
+  --locale-hover-border: rgba(127, 226, 169, .38);
+  --locale-focus: var(--landing-emerald-bright);
+  --locale-icon: var(--landing-muted-on-dark);
+  color: var(--landing-text-light);
+}
+.landing-language .locale-selector select { font-size: 13px; }
+.landing-language option { color: #192b24; background: #fff; }
+@media (max-width: 1200px) {
+  .landing-nav { gap: 12px; }
+  .landing-nav-links, .landing-nav-actions { gap: 16px; }
+}
+@media (max-width: 600px) {
+  .landing-nav { gap: 8px; padding-inline: 12px; }
+  .landing-brand { gap: 7px; font-size: 16px; }
+  .landing-brand-mark { width: 28px; height: 28px; }
+  .landing-language .locale-selector { inline-size: 5.5rem; }
+  .landing-language .locale-selector select { font-size: 12px; padding-inline: .625rem 1.625rem; }
+  .landing-language .locale-selector__icon { display: none; }
+}

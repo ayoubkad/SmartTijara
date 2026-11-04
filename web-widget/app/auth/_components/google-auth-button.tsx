@@ -1,15 +1,18 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { startGoogleAuthentication } from '@/lib/api';
 
 export default function GoogleAuthButton({ disabled = false }: { disabled?: boolean }) {
+  const { t: translate } = useI18n();
   const [isNavigating, setIsNavigating] = useState(false);
 
   return (
     <div className="auth-google-option">
-      <div className="auth-divider"><span>ou</span></div>
+      <div className="auth-divider"><span>{translate('auth.or')}</span></div>
       <button
         className="auth-google-button"
         type="button"
@@ -28,8 +31,7 @@ export default function GoogleAuthButton({ disabled = false }: { disabled?: bool
             <path fill="#EA4335" d="M24 12.2c3.1 0 5.9 1.1 8.1 3.2l6-6C34.3 5.9 29.6 4 24 4 16 4 9 8.7 5.5 15.5l6.9 5.4c1.6-5 6.2-8.7 11.6-8.7Z" />
           </svg>
         )}
-        Continuer avec Google
-      </button>
+        {translate('auth.google')}</button>
     </div>
   );
 }

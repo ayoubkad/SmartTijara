@@ -1,10 +1,12 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { APP_TOAST_EVENT, type AppToastDetail } from '@/lib/appToast';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 
 export default function ToastHost() {
+  const { t } = useI18n();
   const [toast, setToast] = useState<AppToastDetail | null>(null);
   const dismissTimerRef = useRef<number | null>(null);
 
@@ -53,7 +55,7 @@ export default function ToastHost() {
         ) : (
           <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
         )}
-        <p className="text-sm font-medium">{toast.message}</p>
+        <p className="text-sm font-medium">{toast.translationKey ? t(toast.translationKey, toast.params) : toast.message}</p>
       </div>
     </div>
   );

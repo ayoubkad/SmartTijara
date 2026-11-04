@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { AxiosError } from 'axios';
@@ -17,6 +19,7 @@ import AuthShell from '../_components/auth-shell';
 import { AuthButton, AuthField } from '../_components/auth-form';
 
 export default function PhoneCompletionPage() {
+  const { t: translate } = useI18n();
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [personalPhone, setPersonalPhone] = useState('');
@@ -37,7 +40,7 @@ export default function PhoneCompletionPage() {
         setReady(true);
       })
       .catch(() => {
-        if (active) setError('Impossible de charger votre compte. Rechargez la page pour réessayer.');
+        if (active) setError('auth.phone.loadFailed');
       });
     return () => { active = false; };
   }, [router]);
@@ -47,7 +50,7 @@ export default function PhoneCompletionPage() {
     if (submitting.current || !ready) return;
     setError(null);
     if (!isValidPersonalPhone(personalPhone)) {
-      setFieldError('Saisissez un numéro de téléphone valide, par exemple +212 6 00 00 00 00.');
+      setFieldError('auth.phone.invalid');
       const input = event.currentTarget.elements.namedItem('personalPhone');
       if (input instanceof HTMLInputElement) input.focus();
       return;
@@ -65,9 +68,9 @@ export default function PhoneCompletionPage() {
     } catch (requestError) {
       const response = (requestError as AxiosError<ProblemDetail>).response;
       if (response?.status === 400) {
-        setFieldError(response.data?.detail || 'Vérifiez votre numéro de téléphone.');
+        setFieldError('auth.phone.check');
       } else {
-        setError('Impossible d’enregistrer votre numéro. Veuillez réessayer.');
+        setError('auth.phone.saveFailed');
       }
     } finally {
       submitting.current = false;
@@ -84,7 +87,7 @@ export default function PhoneCompletionPage() {
       authStorage.clearSession();
       router.replace('/auth/login');
     } catch {
-      setError('Impossible de vous déconnecter. Veuillez réessayer.');
+      setError('auth.logoutFailed');
     } finally {
       submitting.current = false;
       setIsPending(false);
@@ -92,15 +95,15 @@ export default function PhoneCompletionPage() {
   }
 
   return (
-    <AuthShell mode="completion" title="Complétez votre profil" subtitle="Ajoutez votre numéro de téléphone pour continuer.">
-      {ready && <p className="auth-connected"><CheckCircle2 size={18} aria-hidden="true" />Google connecté</p>}
-      {error && <div className="auth-alert" role="alert"><AlertCircle aria-hidden="true" /><p>{error}</p></div>}
+    <AuthShell mode="completion" title={translate('auth.phone.title')} subtitle={translate('auth.phone.subtitle')}>
+      {ready && <p className="auth-connected"><CheckCircle2 size={18} aria-hidden="true" />{translate('auth.googleConnected')}</p>}
+      {error && <div className="auth-alert" role="alert"><AlertCircle aria-hidden="true" /><p>{translate(error)}</p></div>}
       {ready ? (
         <form className="auth-form" onSubmit={handleSubmit} noValidate aria-busy={isPending}>
           <AuthField
             id="personalPhone"
             name="personalPhone"
-            label="Téléphone personnel"
+            label={translate('auth.personalPhone')}
             type="tel"
             autoComplete="tel"
             inputMode="tel"
@@ -115,14 +118,14 @@ export default function PhoneCompletionPage() {
               setError(null);
             }}
             error={fieldError}
-            hint="Ce numéro sera associé à votre compte SmartTijara."
+            hint={translate('auth.phone.hint')}
           />
-          <AuthButton loading={isPending} loadingLabel="Enregistrement…">Continuer</AuthButton>
+          <AuthButton loading={isPending} loadingLabel={translate('auth.saving')}>{translate('auth.continue')}</AuthButton>
         </form>
       ) : !error && (
-        <p className="auth-session-loading" role="status"><Loader2 className="animate-spin" aria-hidden="true" />Chargement de votre compte…</p>
+        <p className="auth-session-loading" role="status"><Loader2 className="animate-spin" aria-hidden="true" />{translate('auth.accountLoading')}</p>
       )}
-      <button className="auth-logout" type="button" disabled={isPending} onClick={handleLogout}>Se déconnecter</button>
+      <button className="auth-logout" type="button" disabled={isPending} onClick={handleLogout}>{translate('auth.logout')}</button>
     </AuthShell>
   );
 }

@@ -1,11 +1,12 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { PageHeader, Button, Input, Badge } from '@/components/ui/commerce';
 import React, { useEffect, useState, useTransition } from 'react';
-import api, { authStorage, ProfileResponse, UpdateProfileRequest, ProblemDetail } from '@/lib/api';
+import api, { authStorage, ProfileResponse, UpdateProfileRequest } from '@/lib/api';
 import { fetchSellerProfile } from '@/lib/sellerProfile';
 import { useAuthSession } from '@/hooks/useAuthSession';
-import { AxiosError } from 'axios';
 import { WhatsAppSettingsControls } from '@/components/WhatsAppDegradedMode';
 import { InstagramSettingsControls } from '@/components/InstagramSettingsControls';
 import {
@@ -23,6 +24,7 @@ import {
 
 
 export default function SettingsPage() {
+  const { t: translate } = useI18n();
   const session = useAuthSession();
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [formData, setFormData] = useState<UpdateProfileRequest>({
@@ -61,8 +63,8 @@ export default function SettingsPage() {
       });
     }).catch((err) => {
       if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
-      const axiosError = err as AxiosError<ProblemDetail>;
-      setError(axiosError.response?.data?.detail || 'Impossible de charger le profil.');
+
+      setError('settings.loadFailed');
     }).finally(() => {
       if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setIsLoading(false);
     });
@@ -89,7 +91,7 @@ export default function SettingsPage() {
         const response = await api.put<ProfileResponse>('/api/auth/profile', formData);
         if (!authStorage.isCurrentSession(session)) return;
         setProfile(response.data);
-        setSuccess('Profil mis à jour.');
+        setSuccess('settings.saved');
 
         // Reset password field
         setFormData(prev => ({ ...prev, currentPassword: '' }));
@@ -102,8 +104,8 @@ export default function SettingsPage() {
         void fetchSellerProfile(true, { force: true }).catch(() => {});
       } catch (err) {
         if (!authStorage.isCurrentSession(session)) return;
-        const axiosError = err as AxiosError<ProblemDetail>;
-        setError(axiosError.response?.data?.detail || 'Impossible de mettre à jour le profil.');
+
+        setError('settings.saveFailed');
       }
     });
   }
@@ -112,28 +114,28 @@ export default function SettingsPage() {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center">
         <Loader2 className="h-10 w-10 animate-spin text-primary" />
-        <p className="mt-4 text-muted-foreground font-medium">Chargement des paramètres…</p>
+        <p className="mt-4 text-muted-foreground font-medium">{translate('settings.loading')}</p>
       </div>
     );
   }
 
   return (
     <div className="ui-page commerce-settings-page">
-      <PageHeader title="Paramètres" description="Gérez vos connexions, votre profil et votre abonnement." />
+      <PageHeader title={translate('settings.title')} description={translate('settings.description')} />
 
       <div className="commerce-settings-grid">
-        <nav className="commerce-settings-nav" aria-label="Sections des paramètres">
-          <a href="#channel-connections"><Link2 className="h-4 w-4" aria-hidden="true" />Connexions</a>
-          <a href="#profile-details"><User className="h-4 w-4" aria-hidden="true" />Profil</a>
-          <a href="#subscription-plan"><CreditCard className="h-4 w-4" aria-hidden="true" />Abonnement</a>
+        <nav className="commerce-settings-nav" aria-label={translate('settings.sections')}>
+          <a href="#channel-connections"><Link2 className="h-4 w-4" aria-hidden="true" />{translate('settings.connections')}</a>
+          <a href="#profile-details"><User className="h-4 w-4" aria-hidden="true" />{translate('settings.profile')}</a>
+          <a href="#subscription-plan"><CreditCard className="h-4 w-4" aria-hidden="true" />{translate('settings.subscription')}</a>
         </nav>
 
         {/* Main Content Area */}
         <div className="min-w-0 space-y-6">
           <section id="channel-connections" className="commerce-settings-connections" aria-labelledby="connections-title">
             <div className="commerce-panel-heading">
-              <h2 id="connections-title">Connexions</h2>
-              <p>Retrouvez l’état de vos canaux de conversation.</p>
+              <h2 id="connections-title">{translate('settings.connections')}</h2>
+              <p>{translate('settings.connectionsHint')}</p>
             </div>
             <WhatsAppSettingsControls />
             <InstagramSettingsControls />
@@ -141,11 +143,11 @@ export default function SettingsPage() {
           {/* Profile Form Card */}
           <section id="profile-details" className="ui-card scroll-mt-6 p-5 sm:p-6">
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-base font-semibold text-foreground">Informations personnelles</h2>
+              <h2 className="text-base font-semibold text-foreground">{translate('settings.personal')}</h2>
               {success && (
                 <div className="flex items-center gap-2 rounded-full bg-success/10 px-4 py-1.5 text-sm font-semibold text-success " role="status" aria-live="polite">
                   <CheckCircle2 className="h-4 w-4" />
-                  {success}
+                  {translate(success)}
                 </div>
               )}
             </div>
@@ -153,7 +155,7 @@ export default function SettingsPage() {
             {error && (
               <div role="alert" className="mb-6 flex items-start gap-3 rounded-lg bg-destructive/10 p-4 text-sm font-medium text-destructive border border-destructive/20">
                 <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
-                <p>{error}</p>
+                <p>{translate(error)}</p>
               </div>
             )}
 
@@ -161,10 +163,9 @@ export default function SettingsPage() {
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
                 <div className="space-y-2">
                   <label htmlFor="name" className="text-sm font-medium text-muted-foreground">
-                    Nom complet
-                  </label>
+                    {translate('auth.name')}</label>
                   <div className="relative group">
-                    <User className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
+                    <User className="absolute start-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
                     <Input
                       id="name"
                       name="name"
@@ -172,49 +173,47 @@ export default function SettingsPage() {
                       required
                       value={formData.name}
                       onChange={handleInputChange}
-                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
-                      placeholder="Votre nom complet"
+                      className="input-premium ps-12 rtl:ps-4 rtl:pe-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
+                      placeholder={translate('settings.namePlaceholder')}
                     />
                   </div>
                 </div>
 
                 <div className="space-y-2">
                   <label htmlFor="email" className="text-sm font-medium text-muted-foreground">
-                    Adresse e-mail
-                  </label>
+                    {translate('auth.email')}</label>
                   <div className="relative">
-                    <Mail className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
+                    <Mail className="absolute start-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
                     <Input
                       id="email"
-                      type="email"
+                      type="email" dir="ltr"
                       readOnly
                       value={profile?.email || ''}
                       aria-describedby="email-help"
-                      className="input-premium pl-12 text-muted-foreground"
+                      className="input-premium ps-12 rtl:ps-4 rtl:pe-12 text-muted-foreground"
                     />
                   </div>
-                  <p id="email-help" className="text-xs font-medium text-muted-foreground">L’adresse e-mail ne peut pas être modifiée ici.</p>
+                  <p id="email-help" className="text-xs font-medium text-muted-foreground">{translate('settings.emailHint')}</p>
                 </div>
 
                 <div className="space-y-2 sm:col-span-2">
                   <label htmlFor="personalPhone" className="text-sm font-medium text-muted-foreground">
-                    Téléphone WhatsApp
-                  </label>
+                    {translate('settings.whatsappPhone')}</label>
                   <div className="relative group">
-                    <Phone className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
+                    <Phone className="absolute start-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
                     <Input
                       id="personalPhone"
                       name="personalPhone"
-                      type="tel"
+                      type="tel" dir="ltr"
                       value={formData.personalPhone}
                       onChange={handleInputChange}
-                      className="input-premium pl-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
+                      className="input-premium ps-12 rtl:ps-4 rtl:pe-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
                       placeholder="+212600000000"
                     />
                   </div>
                   {formData.personalPhone && (
                      <p className="text-xs text-muted-foreground flex items-center gap-1.5 mt-1">
-                        Affichage : <span className="font-bold text-foreground">{formatPhoneForDisplay(formData.personalPhone)}</span>
+                        {translate('settings.phoneDisplay')}<span className="font-bold text-foreground"><bdi dir="ltr">{formatPhoneForDisplay(formData.personalPhone)}</bdi></span>
                      </p>
                   )}
                 </div>
@@ -223,23 +222,21 @@ export default function SettingsPage() {
                   <div className="space-y-2 sm:col-span-2 pt-2 ">
                     <div className="rounded-xl bg-warning/10 border border-warning/20 p-3 text-xs font-semibold text-warning flex items-center gap-2 mb-2">
                       <Shield className="h-4 w-4 shrink-0 text-warning" />
-                      Confirmation requise car tu modifies ton numéro WhatsApp.
-                    </div>
+                      {translate('settings.phoneConfirmation')}</div>
                     <div className="flex items-center justify-between">
                       <label htmlFor="currentPassword" className="text-sm font-medium text-muted-foreground">
-                        Mot de passe actuel
-                      </label>
-                      <span className="text-xs text-warning font-bold bg-amber-100 px-2 py-0.5 rounded uppercase">Vérification</span>
+                        {translate('settings.currentPassword')}</label>
+                      <span className="text-xs text-warning font-bold bg-amber-100 px-2 py-0.5 rounded uppercase">{translate('settings.verification')}</span>
                     </div>
                     <Input
                       id="currentPassword"
                       name="currentPassword"
-                      type="password"
+                      type="password" dir="ltr"
                       required
                       value={formData.currentPassword}
                       onChange={handleInputChange}
                       className="input-premium w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-amber-100 focus:border-amber-500 transition-[background-color,border-color,color,box-shadow,opacity]"
-                      placeholder="Entrez votre mot de passe actuel pour confirmer"
+                      placeholder={translate('settings.passwordPlaceholder')}
                     />
                   </div>
                 )}
@@ -253,13 +250,11 @@ export default function SettingsPage() {
                   {isPending ? (
                     <>
                       <Loader2 className="h-5 w-5 animate-spin" />
-                      Enregistrement…
-                    </>
+                      {translate('auth.saving')}</>
                   ) : (
                     <>
                       <Save className="h-5 w-5" />
-                      Enregistrer les modifications
-                    </>
+                      {translate('settings.save')}</>
                   )}
                 </Button>
               </div>
@@ -274,18 +269,16 @@ export default function SettingsPage() {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="text-base font-semibold text-foreground">Abonnement</h2>
+                  <h2 className="text-base font-semibold text-foreground">{translate('settings.subscription')}</h2>
                   <Badge tone="success" className="font-bold tracking-wide">
-                    Actif
-                  </Badge>
+                    {translate('settings.active')}</Badge>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Votre formule actuelle : <span className="font-bold text-primary">{profile?.plan || 'FREE'}</span>.
+                  {translate('settings.currentPlan')}<span className="font-bold text-primary">{translate(profile?.plan === 'PRO' ? 'settings.plan.pro' : profile?.plan === 'STARTER' ? 'settings.plan.starter' : 'settings.plan.free')}</span>.
                 </p>
 
                 <p className="mt-4 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">
-                  Les options de facturation seront disponibles ici lorsqu’elles seront activées pour votre compte.
-                </p>
+                  {translate('settings.billingHint')}</p>
               </div>
             </div>
           </section>

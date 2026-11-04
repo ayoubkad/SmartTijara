@@ -1,3 +1,4 @@
+import { translate as t } from '@/lib/i18n';
 import type { ConversationSummary } from '@/lib/api';
 import { normalizePhone } from '@/lib/phone';
 
@@ -16,8 +17,8 @@ export function conversationContactKey(conversation: ConversationSummary): strin
   return phone ? `whatsapp:${phone}` : null;
 }
 
-export function conversationDisplayName(conversation: ConversationSummary): string {
+export function conversationDisplayName(conversation: ConversationSummary, translate = t): string {
   if (conversation.customerName?.trim()) return conversation.customerName.trim();
-  if (isInstagramConversation(conversation)) return 'Client Instagram';
-  return conversation.customerPhone ? `Client • ${conversation.customerPhone.slice(-4)}` : 'Client';
+  if (isInstagramConversation(conversation)) return translate("customers.ui.client_instagram");
+  return conversation.customerPhone ? translate("customers.identity.phone", { digits: conversation.customerPhone.slice(-4) }) : translate("customers.ui.client");
 }

@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -16,6 +18,7 @@ import { Button } from '@/components/ui/commerce';
 import { getConnectivityLabel, requestWhatsAppReconnect, toQrImageSrc, WHATSAPP_RECONNECT_EVENT } from '@/lib/whatsappConnectivity';
 
 export function WhatsAppDegradedMode() {
+  const { t: translate, formatNumber, formatDate } = useI18n();
   const { whatsappStatus, isLoading, isError } = useWhatsAppStatus();
   const queryClient = useQueryClient();
   const bannerRef = useRef<HTMLDivElement>(null);
@@ -70,14 +73,14 @@ export function WhatsAppDegradedMode() {
         const response = await api.post<WhatsAppOnboardingResponse>('/api/auth/whatsapp/reconnect');
         if (!authStorage.isCurrentSession(session)) return;
         setQrCode(response.data.qrCodeBase64);
-        setError(response.data.errorMessage);
+        setError(response.data.errorMessage ? 'integrations.whatsapp.setupFailed' : null);
         invalidateSellerProfileCache();
         await queryClient.invalidateQueries({ queryKey: ['settings', 'whatsapp-status', session.sellerId] }, { cancelRefetch: false });
       } catch (requestError) {
         if (!authStorage.isCurrentSession(session)) return;
         setError(recordWhatsAppRateLimit(requestError)
-          ? 'Trop de tentatives. Veuillez patienter avant de réessayer.'
-          : 'Impossible de reconnecter WhatsApp. Réessayez dans quelques instants.');
+          ? 'integrations.whatsapp.rateLimit'
+          : 'integrations.whatsapp.reconnectFailed');
       } finally {
         if (authStorage.isCurrentSession(session)) {
           setIsReconnecting(false);
@@ -101,7 +104,7 @@ export function WhatsAppDegradedMode() {
   const shownQrCode = whatsappStatus.whatsappQrcode ?? qrCode;
   const connectedAt = whatsappStatus.lastConnectedAt ? new Date(whatsappStatus.lastConnectedAt) : null;
   const lastConnected = connectedAt && Number.isFinite(connectedAt.getTime())
-    ? new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(connectedAt)
+    ? formatDate(connectedAt, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
     : null;
 
   return <>
@@ -109,29 +112,30 @@ export function WhatsAppDegradedMode() {
       className={`whatsapp-degraded-banner ${manual ? 'whatsapp-degraded-banner--manual' : ''}`} role="status" aria-live="polite">
       {manual ? <Info className="h-4 w-4 shrink-0" aria-hidden="true" /> : <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />}
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold">{getConnectivityLabel(state)}</p>
-        <p className="text-xs text-muted-foreground">Historique disponible · nouveaux messages suspendus.{lastConnected && <span className="hidden sm:inline"> Dernière connexion : {lastConnected}.</span>}</p>
+        <p className="text-sm font-semibold">{getConnectivityLabel(state, translate)}</p>
+        <p className="text-xs text-muted-foreground">{translate('integrations.whatsapp.history')}{lastConnected && <span className="hidden sm:inline"> {translate('integrations.whatsapp.lastConnected')}{lastConnected}.</span>}</p>
       </div>
-      <Button onClick={requestWhatsAppReconnect} className="min-h-11 shrink-0" disabled={isReconnecting || retrySeconds > 0} aria-label="Reconnecter WhatsApp">
-        <RefreshCw className="h-4 w-4" aria-hidden="true" /><span>{retrySeconds > 0 ? `Réessayer dans ${retrySeconds} s` : 'Reconnecter'}</span>
+      <Button onClick={requestWhatsAppReconnect} className="min-h-11 shrink-0" disabled={isReconnecting || retrySeconds > 0} aria-label={translate('integrations.whatsapp.reconnect')}>
+        <RefreshCw className="h-4 w-4" aria-hidden="true" /><span>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : translate('integrations.reconnect')}</span>
       </Button>
-      <Link href="/dashboard/settings" className="hidden min-h-11 items-center px-2 text-sm font-medium underline sm:flex">Paramètres</Link>
+      <Link href="/dashboard/settings" className="hidden min-h-11 items-center px-2 text-sm font-medium underline sm:flex">{translate('settings.title')}</Link>
     </div>}
     {dialogOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-4" onClick={() => setDialogOpen(false)}>
       <section role="dialog" aria-modal="true" aria-labelledby="whatsapp-reconnect-title" className="whatsapp-reconnect-dialog ui-card w-full max-w-sm p-5" onClick={event => event.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
-          <h2 id="whatsapp-reconnect-title" className="text-lg font-semibold">Reconnecter WhatsApp</h2>
-          <Button variant="ghost" className="h-11 w-11 shrink-0 p-0" aria-label="Fermer la reconnexion" onClick={() => setDialogOpen(false)}><X className="h-5 w-5" /></Button>
+          <h2 id="whatsapp-reconnect-title" className="text-lg font-semibold">{translate('integrations.whatsapp.reconnect')}</h2>
+          <Button variant="ghost" className="h-11 w-11 shrink-0 p-0" aria-label={translate('integrations.whatsapp.close')} onClick={() => setDialogOpen(false)}><X className="h-5 w-5" /></Button>
         </div>
-        {error ? <p role="alert" className="mt-3 text-sm text-destructive">{error}</p> : <p className="mt-3 text-sm text-muted-foreground">Sur votre téléphone, ouvrez WhatsApp → Appareils connectés, puis scannez ce code. Votre historique reste disponible.</p>}
-        {shownQrCode && !error ? <Image unoptimized width={224} height={224} className="mx-auto mt-4 h-56 w-56" src={toQrImageSrc(shownQrCode)} alt="QR code de reconnexion WhatsApp" /> : !error && <p role="status" className="mt-5 flex items-center justify-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />{isReconnecting ? 'Préparation de la connexion…' : 'En attente du QR code…'}</p>}
-        {error && <Button className="mt-4 min-h-11" onClick={requestWhatsAppReconnect} disabled={isReconnecting || retrySeconds > 0}>{retrySeconds > 0 ? `Réessayer dans ${retrySeconds} s` : 'Réessayer'}</Button>}
+        {error ? <p role="alert" className="mt-3 text-sm text-destructive">{translate(error)}</p> : <p className="mt-3 text-sm text-muted-foreground">{translate('integrations.whatsapp.scanInstructions')}</p>}
+        {shownQrCode && !error ? <Image unoptimized width={224} height={224} className="mx-auto mt-4 h-56 w-56" src={toQrImageSrc(shownQrCode)} alt={translate('integrations.whatsapp.qrAlt')} /> : !error && <p role="status" className="mt-5 flex items-center justify-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />{isReconnecting ? translate('integrations.preparing') : translate('integrations.qr.waiting')}</p>}
+        {error && <Button className="mt-4 min-h-11" onClick={requestWhatsAppReconnect} disabled={isReconnecting || retrySeconds > 0}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : translate('integrations.retry')}</Button>}
       </section>
     </div>}
   </>;
 }
 
 export function WhatsAppSettingsControls() {
+  const { t: translate, formatNumber } = useI18n();
   const { whatsappStatus, isLoading, isError } = useWhatsAppStatus();
   const queryClient = useQueryClient();
   const [pending, setPending] = useState(false);
@@ -143,33 +147,33 @@ export function WhatsAppSettingsControls() {
     setError(null);
   }, [generation]);
   const disconnect = async () => {
-    if (pending || getWhatsAppRetryUntil() > Date.now() || !window.confirm('Déconnecter WhatsApp ? Votre historique reste disponible. Vous pourrez reconnecter le canal à tout moment.')) return;
+    if (pending || getWhatsAppRetryUntil() > Date.now() || !window.confirm(translate('integrations.whatsapp.disconnectConfirm'))) return;
     const session = authStorage.getSessionSnapshot();
     setPending(true);
     setError(null);
     try {
       const response = await api.post<{ providerDisconnected: boolean; errorMessage: string | null }>('/api/auth/whatsapp/disconnect');
       if (!authStorage.isCurrentSession(session)) return;
-      setError(response.data.errorMessage);
+      setError(response.data.errorMessage ? 'integrations.whatsapp.setupFailed' : null);
       invalidateSellerProfileCache();
       await queryClient.invalidateQueries({ queryKey: ['settings', 'whatsapp-status', session.sellerId] }, { cancelRefetch: false });
       await queryClient.invalidateQueries({ queryKey: ['dashboard', 'overview', session.sellerId] }, { cancelRefetch: false });
     } catch (requestError) {
       if (!authStorage.isCurrentSession(session)) return;
       setError(recordWhatsAppRateLimit(requestError)
-        ? 'Trop de tentatives. Veuillez patienter avant de réessayer.'
-        : 'Impossible de déconnecter WhatsApp. Réessayez.');
+        ? 'integrations.whatsapp.rateLimit'
+        : 'integrations.whatsapp.disconnectFailed');
     } finally { if (authStorage.isCurrentSession(session)) setPending(false); }
   };
   return <section className="ui-card mb-6 flex flex-wrap items-center justify-between gap-3 p-4" aria-labelledby="whatsapp-settings-title">
     <div className="min-w-0">
-      <h2 id="whatsapp-settings-title" className="text-base font-semibold">Canal WhatsApp</h2>
-      <p className="mt-1 text-sm text-muted-foreground">{isLoading ? 'Vérification de la connexion…' : isError ? 'État de connexion indisponible.' : getConnectivityLabel(whatsappStatus.connectivityState)}</p>
-      {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+      <h2 id="whatsapp-settings-title" className="text-base font-semibold">{translate('integrations.whatsapp.channel')}</h2>
+      <p className="mt-1 text-sm text-muted-foreground">{isLoading ? translate('integrations.checking') : isError ? translate('integrations.statusUnavailable') : getConnectivityLabel(whatsappStatus.connectivityState, translate)}</p>
+      {error && <p role="alert" className="mt-2 text-sm text-destructive">{translate(error)}</p>}
     </div>
     <div className="flex flex-wrap gap-2">
-      {error && whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' && <Button className="min-h-11" disabled={pending || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? `Réessayer dans ${retrySeconds} s` : pending ? 'Déconnexion…' : 'Réessayer la déconnexion'}</Button>}
-      {whatsappStatus.whatsappConnected ? <Button className="min-h-11" disabled={pending || isLoading || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? `Réessayer dans ${retrySeconds} s` : pending ? 'Déconnexion…' : 'Déconnecter WhatsApp'}</Button> : <Button className="min-h-11" disabled={pending || isLoading || isError || retrySeconds > 0} onClick={requestWhatsAppReconnect}>{retrySeconds > 0 ? `Réessayer dans ${retrySeconds} s` : 'Reconnecter WhatsApp'}</Button>}
+      {error && whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' && <Button className="min-h-11" disabled={pending || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.retryDisconnect')}</Button>}
+      {whatsappStatus.whatsappConnected ? <Button className="min-h-11" disabled={pending || isLoading || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.disconnect')}</Button> : <Button className="min-h-11" disabled={pending || isLoading || isError || retrySeconds > 0} onClick={requestWhatsAppReconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : translate('integrations.whatsapp.reconnect')}</Button>}
     </div>
   </section>;
 }

@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getConversationAttachmentAccess, MessageAttachmentAccess, MessageAttachmentDTO } from '@/lib/api';
@@ -21,6 +23,7 @@ export function MessageAttachment({ attachment, conversationId }: {
   attachment: MessageAttachmentDTO;
   conversationId?: string;
 }) {
+  const { t } = useI18n();
   const [access, setAccess] = useState<MessageAttachmentAccess | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -80,38 +83,38 @@ export function MessageAttachment({ attachment, conversationId }: {
   };
   const pending = attachment.status === 'PENDING' || attachment.status === 'PROCESSING' || loading;
   if (pending) return (
-    <div className={styles.attachmentSkeleton} role="status" aria-label="Chargement de l’image">
-      <span>Chargement de l’image…</span>
+    <div className={styles.attachmentSkeleton} role="status" aria-label={t("customers.ui.chargement_de_limage")}>
+      <span>{t("customers.ui.chargement_de_limage_label")}</span>
     </div>
   );
   if (attachment.status === 'UNSUPPORTED') return (
-    <div className={styles.attachmentNotice} role="status">Pièce jointe non prise en charge.</div>
+    <div className={styles.attachmentNotice} role="status">{t("customers.ui.piece_jointe_non_prise_en_charge")}</div>
   );
   if (attachment.status === 'EXPIRED') return (
-    <div className={styles.attachmentNotice} role="status">Cette image n’est plus conservée.</div>
+    <div className={styles.attachmentNotice} role="status">{t("customers.ui.cette_image_nest_plus_conservee")}</div>
   );
   if (attachment.status === 'FAILED') return (
-    <div className={styles.attachmentNotice} role="status">L’image n’a pas pu être récupérée.</div>
+    <div className={styles.attachmentNotice} role="status">{t("customers.ui.limage_na_pas_pu_etre_recuperee")}</div>
   );
   if (error || !conversationId || !access) return (
     <div className={styles.attachmentNotice}>
-      <span role="status">Aperçu indisponible. L’accès à l’image a peut-être expiré.</span>
-      {conversationId && <button type="button" className={styles.attachmentRetry} onClick={() => setAttempt(current => current + 1)}>Recharger l’image</button>}
+      <span role="status">{t("customers.ui.apercu_indisponible_lacces_a_limage_a_peut_etre_expire")}</span>
+      {conversationId && <button type="button" className={styles.attachmentRetry} onClick={() => setAttempt(current => current + 1)}>{t("customers.ui.recharger_limage")}</button>}
     </div>
   );
 
   return (
     <>
-      <button type="button" className={styles.attachmentPreview} onClick={openImage} aria-label="Ouvrir l’image en grand">
-        <picture><img src={access.url} alt="Image jointe à la conversation" onError={imageFailed} referrerPolicy="no-referrer" loading="lazy" decoding="async" /></picture>
+      <button type="button" className={styles.attachmentPreview} onClick={openImage} aria-label={t("customers.ui.ouvrir_limage_en_grand")}>
+        <picture><img src={access.url} alt={t("customers.ui.image_jointe_a_la_conversation")} onError={imageFailed} referrerPolicy="no-referrer" loading="lazy" decoding="async" /></picture>
       </button>
       {open && createPortal(
         <div className={styles.attachmentLightbox} role="dialog" aria-modal="true" aria-labelledby={titleId}>
           <div className={styles.attachmentLightboxHeader}>
-            <h2 id={titleId}>Image de la conversation</h2>
-            <button type="button" onClick={() => setOpen(false)} className={styles.attachmentClose} aria-label="Fermer l’image">Fermer</button>
+            <h2 id={titleId}>{t("customers.ui.image_de_la_conversation")}</h2>
+            <button type="button" onClick={() => setOpen(false)} className={styles.attachmentClose} aria-label={t("customers.ui.fermer_limage")}>{t("customers.ui.fermer")}</button>
           </div>
-          <picture><img src={access.url} alt="Image jointe en plein écran" onError={imageFailed} referrerPolicy="no-referrer" /></picture>
+          <picture><img src={access.url} alt={t("customers.ui.image_jointe_en_plein_ecran")} onError={imageFailed} referrerPolicy="no-referrer" /></picture>
         </div>, document.body
       )}
     </>

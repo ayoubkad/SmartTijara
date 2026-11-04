@@ -1,3 +1,4 @@
+import { translate } from '@/lib/i18n';
 import { longRunningApi } from './api';
 import type { Product } from '@/app/dashboard/products/types';
 
@@ -5,9 +6,30 @@ export const PRODUCT_CSV_MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const PRODUCT_CSV_FIELDS = ['name', 'price', 'stock', 'category', 'description'] as const;
 export type ProductCsvField = typeof PRODUCT_CSV_FIELDS[number];
 export type ProductCsvMappings = Partial<Record<ProductCsvField, number>>;
-export const PRODUCT_CSV_FIELD_LABELS: Record<ProductCsvField, string> = {
-  name: 'Nom produit', price: 'Prix de vente', stock: 'Stock', category: 'Catégorie', description: 'Description',
-};
+// Keep field identifiers stable; display labels follow the active interface locale.
+export function productCsvFieldLabel(field: ProductCsvField): string {
+  return translate(`products.csv.field.${field}`);
+}
+export const PRODUCT_CSV_FIELD_LABELS = Object.fromEntries(
+  PRODUCT_CSV_FIELDS.map(field => [field, '']),
+) as Record<ProductCsvField, string>;
+for (const field of PRODUCT_CSV_FIELDS) {
+  Object.defineProperty(PRODUCT_CSV_FIELD_LABELS, field, { enumerable: true, get: () => productCsvFieldLabel(field) });
+}
+
+const PRODUCT_CSV_CODES = new Set(["CSV_EMPTY", "CSV_FILE_TOO_LARGE", "CSV_INVALID_ENCODING", "CSV_IMPORT_FAILED", "CSV_INVALID_FORMAT", "CSV_TOO_MANY_COLUMNS", "CSV_INVALID_SCHEMA", "CSV_INVALID_MAPPING", "CSV_TOO_MANY_ROWS", "CSV_NO_DATA_ROWS", "CSV_MAPPING_REQUIRED", "CSV_NO_VALID_ROWS", "CSV_READY", "CSV_ALREADY_IMPORTED", "CSV_IMPORTED", "CSV_INCONSISTENT_ROW", "CSV_DUPLICATE_ROW", "CSV_INVALID_PRICE", "CSV_NEGATIVE_PRICE", "CSV_PRICE_TOO_LARGE", "CSV_INVALID_STOCK", "CSV_NEGATIVE_STOCK", "CSV_STOCK_TOO_LARGE", "CSV_MISSING_NAME", "CSV_NAME_TOO_LONG", "CSV_CATEGORY_TOO_LONG"]);
+export function productCsvMessageKey(code: unknown, fallback = 'products.csv.code.unknown'): string {
+  const normalized = typeof code === 'string' && !code.startsWith('CSV_') ? `CSV_${code}` : code;
+  return typeof normalized === 'string' && PRODUCT_CSV_CODES.has(normalized)
+    ? `products.csv.code.${normalized}` : fallback;
+}
+
+export function productCsvWarningKey(warning: string): string {
+  if (warning.startsWith('Les colonnes d’identifiants externes')) return 'products.csv.warning.externalIds';
+  if (warning.startsWith('Les colonnes vendeur ou tenant')) return 'products.csv.warning.seller';
+  if (warning.startsWith('Les 100 premières erreurs')) return 'products.csv.warning.truncated';
+  return 'products.csv.warning.unknown';
+}
 
 export interface ProductCsvRowError { rowNumber: number; field: string; code: string; message: string }
 export interface ProductCsvPreviewRow {
@@ -75,14 +97,14 @@ export async function downloadProductCsvTemplate(signal?: AbortSignal): Promise<
   return data;
 }
 
-export function productCsvError(error: unknown, fallback: string): { message: string; analysis: ProductCsvAnalysis | null; result: ProductCsvImportResult | null } {
+export function productCsvError(error: unknown, fallback: string): { message: string; messageKey: string; analysis: ProductCsvAnalysis | null; result: ProductCsvImportResult | null } {
   const data = (error as { response?: { data?: Record<string, unknown> } })?.response?.data;
   const candidate = data?.analysis ?? data;
   const analysis = candidate && typeof candidate === 'object' && Array.isArray((candidate as ProductCsvAnalysis).headers)
     ? candidate as ProductCsvAnalysis : null;
-  const message = data?.detail ?? data?.message ?? analysis?.message;
+  const messageKey = productCsvMessageKey(data?.code ?? analysis?.code, fallback);
   const result = data && typeof data.importedCount === 'number' && Array.isArray(data.rowErrors) ? data as unknown as ProductCsvImportResult : null;
-  return { message: typeof message === 'string' ? message : fallback, analysis, result };
+  return { message: translate(messageKey), messageKey, analysis, result };
 }
 
 export function missingProductCsvMappings(analysis: ProductCsvAnalysis, mappings: ProductCsvMappings): ProductCsvField[] {

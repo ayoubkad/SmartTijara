@@ -1,5 +1,7 @@
 'use client';
 
+import LanguageSelector from '@/components/LanguageSelector';
+import { useI18n } from '@/lib/i18n';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import Link from 'next/link';
@@ -50,7 +52,7 @@ const SidebarItem = ({ icon: Icon, label, href, isActive, isCollapsed, onNavigat
     <Icon aria-hidden="true" strokeWidth={1.75} className={`h-5 w-5 shrink-0 ${isActive ? 'text-sidebar-primary-foreground' : 'text-sidebar-foreground/65 group-hover:text-sidebar-accent-foreground'}`} />
     {!isCollapsed && <span className="truncate">{label}</span>}
     {isActive && !isCollapsed && (
-      <span className="ml-auto h-1.5 w-1.5 rounded-full bg-white/80" />
+      <span className="ms-auto h-1.5 w-1.5 rounded-full bg-white/80" />
     )}
   </Link>
 );
@@ -58,8 +60,10 @@ const SidebarItem = ({ icon: Icon, label, href, isActive, isCollapsed, onNavigat
 const SIDEBAR_COLLAPSED_KEY = 'smarttijara_sidebar_collapsed';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  const { t, locale } = useI18n();
   const router = useRouter();
   const segment = useSelectedLayoutSegment();
+  const isConversationWorkspace = segment === 'customers';
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [sellerName, setSellerName] = useState<string | null>(null);
@@ -172,7 +176,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   useEffect(() => {
     const updateName = () => {
-      const name = localStorage.getItem('seller_name') || 'Admin';
+      const name = localStorage.getItem('seller_name');
       setSellerName(name);
     };
 
@@ -227,32 +231,32 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         router.replace('/auth/login');
       })
       .catch(() => {
-        toastError('Impossible de vous déconnecter. Veuillez réessayer.');
+        toastError('navigation.logoutError');
       });
   }, [router]);
 
   const navItems = [
-    { icon: LayoutDashboard, label: 'Pilotage', href: '/dashboard' },
-    { label: 'Clients', href: '/dashboard/customers', icon: Users },
-    { icon: Package, label: 'Produits', href: '/dashboard/products' },
-    { icon: Bot, label: 'Agent IA', href: '/dashboard/personalization' },
-    { icon: Settings, label: 'Paramètres', href: '/dashboard/settings' },
+    { icon: LayoutDashboard, label: t('navigation.dashboard'), href: '/dashboard' },
+    { label: t('navigation.customers'), href: '/dashboard/customers', icon: Users },
+    { icon: Package, label: t('navigation.products'), href: '/dashboard/products' },
+    { icon: Bot, label: t('navigation.agent'), href: '/dashboard/personalization' },
+    { icon: Settings, label: t('navigation.settings'), href: '/dashboard/settings' },
   ];
 
   if (!onboardingChecked) {
     return (
-      <div lang="fr" dir="ltr" className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
-        <p className="text-sm font-medium">Chargement de votre espace…</p>
+      <div lang={locale} dir={locale === 'ar' ? 'rtl' : 'ltr'} className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
+        <p className="text-sm font-medium">{t('navigation.loading')}</p>
       </div>
     );
   }
 
   return (
-    <div lang="fr" dir="ltr" className="commerce-app flex min-h-screen overflow-hidden bg-background text-foreground">
-      <a href="#dashboard-main" className="skip-link">Aller au contenu principal</a>
+    <div lang={locale} dir={locale === 'ar' ? 'rtl' : 'ltr'} className="commerce-app flex min-h-screen overflow-hidden bg-background text-foreground">
+      <a href="#dashboard-main" className="skip-link">{t('navigation.skip')}</a>
       {/* Sidebar - Desktop */}
       <aside
-        className={`commerce-sidebar relative z-40 hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex ${
+        className={`commerce-sidebar relative z-40 hidden shrink-0 flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex ${
           isCollapsed ? 'w-20' : 'w-60'
         }`}
       >
@@ -265,8 +269,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           )}
         </div>
 
-        <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Navigation principale">
-          {!isCollapsed && <p className="commerce-nav-label">Commerce</p>}
+        <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label={t('navigation.main')}>
+          {!isCollapsed && <p className="commerce-nav-label">{t('navigation.commerce')}</p>}
           {navItems.map((item) => {
             const itemSegment = item.href === '/dashboard'
               ? null
@@ -275,7 +279,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
             return (
               <React.Fragment key={item.href}>
-                {item.label === 'Agent IA' && !isCollapsed && <p className="commerce-nav-label commerce-nav-label--section">Configuration</p>}
+                {item.href === '/dashboard/personalization' && !isCollapsed && <p className="commerce-nav-label commerce-nav-label--section">{t('navigation.configuration')}</p>}
                 <SidebarItem
                   icon={item.icon}
                   label={item.label}
@@ -291,20 +295,20 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <button
           onClick={toggleSidebar}
           className="commerce-sidebar-toggle"
-          aria-label={isCollapsed ? 'Développer la navigation' : 'Réduire la navigation'}
+          aria-label={isCollapsed ? t('navigation.expand') : t('navigation.collapse')}
           aria-pressed={isCollapsed}
         >
-          {isCollapsed ? <ChevronRight className="h-4 w-4" aria-hidden="true" /> : <><ChevronLeft className="h-4 w-4" aria-hidden="true" /><span>Réduire la navigation</span></>}
+          {isCollapsed ? <ChevronRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" /> : <><ChevronLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" /><span>{t('navigation.collapse')}</span></>}
         </button>
 
         <div className="space-y-2 border-t border-sidebar-border p-4">
           <button
             onClick={handleLogout}
-            aria-label="Déconnexion"
+            aria-label={t('navigation.logout')}
             className={`sidebar-item min-h-11 w-full hover:bg-destructive/15 hover:text-red-100 ${isCollapsed ? 'justify-center' : ''}`}
           >
             <LogOut className="h-5 w-5 shrink-0" />
-            {!isCollapsed && <span>Déconnexion</span>}
+            {!isCollapsed && <span>{t('navigation.logout')}</span>}
           </button>
 
           <div className={`flex items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/70 p-2 ${isCollapsed ? 'justify-center' : ''}`}>
@@ -314,12 +318,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             {!isCollapsed && (
               <div className="flex-1 min-w-0">
                 {sellerName ? (
-                  <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName}</p>
+                  <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName || t('navigation.admin')}</p>
                 ) : (
-                  <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
+                  <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">SmartTijara</p>
                 )}
                 <p className="truncate text-xs text-sidebar-foreground/75">
-                  Plan {sellerPlan}
+                  {t('navigation.plan')}{' '}<bdi>{t(sellerPlan === 'PRO' ? 'settings.plan.pro' : sellerPlan === 'STARTER' ? 'settings.plan.starter' : 'settings.plan.free')}</bdi>
                 </p>
               </div>
             )}
@@ -334,7 +338,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         className="commerce-nav-backdrop fixed inset-0 z-[60] bg-slate-950/40 lg:hidden"
         data-open={isMobileMenuOpen}
         onClick={() => setIsMobileMenuOpen(false)}
-        aria-label="Fermer la navigation"
+        aria-label={t('navigation.close')}
         aria-hidden={!isMobileMenuOpen}
         tabIndex={-1}
         ref={(node) => { if (node) node.inert = !isMobileMenuOpen; }}
@@ -351,7 +355,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           mobileNavigationRef.current = node;
           if (node) node.inert = !isMobileMenuOpen;
         }}
-        className="commerce-nav-drawer fixed inset-y-0 left-0 z-[70] flex w-72 max-w-[calc(100vw-1rem)] flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl lg:hidden"
+        className="commerce-nav-drawer fixed inset-y-0 start-0 z-[70] flex w-72 max-w-[calc(100vw-1rem)] flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl lg:hidden"
       >
         <div className="p-6 flex shrink-0 items-center justify-between">
           <div className="flex items-center gap-3">
@@ -364,12 +368,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             type="button"
             onClick={() => setIsMobileMenuOpen(false)}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-sidebar-foreground/70 hover:text-sidebar-foreground"
-            aria-label="Fermer la navigation"
+            aria-label={t('navigation.close')}
           >
             <X className="h-6 w-6" />
           </button>
         </div>
-        <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Navigation principale mobile">
+        <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label={t('navigation.mobile')}>
           {navItems.map((item) => {
             const itemSegment = item.href === '/dashboard'
               ? null
@@ -392,27 +396,27 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="w-full shrink-0 border-t border-sidebar-border p-4">
           <button
             onClick={handleLogout}
-            aria-label="Déconnexion"
+            aria-label={t('navigation.logout')}
             className="sidebar-item mb-4 min-h-11 w-full hover:bg-destructive/15 hover:text-red-100"
           >
             <LogOut className="h-5 w-5 shrink-0" />
-            <span>Déconnexion</span>
+            <span>{t('navigation.logout')}</span>
           </button>
-          <div className="flex items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/70 p-3">
+          <Link href="/dashboard/settings" aria-label={t('navigation.storeSettings')} className="flex items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/70 p-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-white/10 text-sidebar-foreground shadow-sm">
               <User className="h-5 w-5" />
             </div>
             <div className="flex-1 min-w-0">
               {sellerName ? (
-                <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName}</p>
+                <p className="truncate text-sm font-semibold text-sidebar-foreground">{sellerName || t('navigation.admin')}</p>
               ) : (
-                <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
+                <p className="truncate text-sm font-semibold opacity-0" aria-hidden="true">SmartTijara</p>
               )}
               <p className="text-xs text-sidebar-foreground/75">
-                {sellerPlan === 'PRO' ? 'Membre Pro' : sellerPlan === 'STARTER' ? 'Membre Starter' : 'Membre Gratuit'}
+                {sellerPlan === 'PRO' ? t('navigation.pro') : sellerPlan === 'STARTER' ? t('navigation.starter') : t('navigation.free')}
               </p>
             </div>
-          </div>
+          </Link>
         </div>
       </aside>
 
@@ -421,30 +425,35 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         style={{ '--shell-header-height': 'calc(56px + var(--whatsapp-banner-height, 0px))' } as React.CSSProperties}
         ref={(node) => { if (node) node.inert = isMobileMenuOpen; }}
       >
-        <header className="commerce-shell-header z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-card px-4 lg:px-8">
+        <header className={`commerce-shell-header z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-card ${isConversationWorkspace ? 'commerce-shell-header--conversation gap-2 px-3 lg:px-6' : 'px-4 lg:px-8'}`}>
           <div className="flex min-w-0 items-center gap-2 sm:gap-4">
             <button
               ref={mobileNavigationOpenerRef}
               onClick={() => setIsMobileMenuOpen(true)}
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground lg:hidden"
-              aria-label="Ouvrir la navigation"
+              aria-label={t('navigation.open')}
               aria-controls="mobile-navigation"
               aria-expanded={isMobileMenuOpen}
             >
               <Menu className="h-6 w-6" />
             </button>
-            <span className="truncate text-sm text-muted-foreground"><span className="hidden sm:inline">Espace marchand <span aria-hidden="true" className="mx-2">/</span> </span><span className="font-medium text-foreground">{navItems.find(item => item.href === (segment ? `/dashboard/${segment}` : "/dashboard"))?.label}</span></span>
+            <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
+              <span className={`hidden shrink-0 ${isConversationWorkspace ? 'md:inline' : 'sm:inline'}`}>{t('navigation.workspace')}<span aria-hidden="true" className="ms-2">/</span></span>
+              {isConversationWorkspace ? <h1 className="truncate text-sm font-semibold text-foreground">{t('customers.ui.conversations')}</h1> : <span className="truncate font-medium text-foreground">{navItems.find(item => item.href === (segment ? `/dashboard/${segment}` : '/dashboard'))?.label}</span>}
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-4">
-            <Link href="/dashboard/settings" aria-label="Paramètres de votre boutique" className="flex min-h-11 items-center gap-3 rounded-lg pl-2 group cursor-pointer">
-              <div className="hidden sm:block text-right">
+          <div className={`flex items-center ${isConversationWorkspace ? 'shrink-0 gap-1 sm:gap-3' : 'gap-2 sm:gap-4'}`}>
+            {isConversationWorkspace && <div id="dashboard-page-actions" className="contents" />}
+            <LanguageSelector />
+            <Link href="/dashboard/settings" aria-label={t('navigation.storeSettings')} className={`${isConversationWorkspace ? 'hidden sm:flex' : 'flex'} min-h-11 items-center gap-3 rounded-lg ps-2 group cursor-pointer`}>
+              <div className={`${isConversationWorkspace ? 'hidden' : 'hidden sm:block'} text-end`}>
                 {sellerName ? (
-                  <p className="max-w-40 truncate text-sm font-semibold text-foreground transition-colors group-hover:text-primaire">{sellerName}</p>
+                  <p className="max-w-40 truncate text-sm font-semibold text-foreground transition-colors group-hover:text-primaire">{sellerName || t('navigation.admin')}</p>
                 ) : (
-                  <p className="text-sm font-semibold opacity-0" aria-hidden="true">Placeholder</p>
+                  <p className="text-sm font-semibold opacity-0" aria-hidden="true">SmartTijara</p>
                 )}
-                <p className="text-xs text-muted-foreground">Votre boutique</p>
+                <p className="text-xs text-muted-foreground">{t('navigation.store')}</p>
               </div>
               <div className="flex h-9 w-9 items-center justify-center rounded-full border border-bordure bg-muted text-primaire">
                 <User className="h-5 w-5" />

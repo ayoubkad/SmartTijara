@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { ConversationSummary } from '@/lib/api';
@@ -16,6 +18,7 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
   onEditCustomer: () => void;
   onDeleteCustomer: () => void;
 }) {
+  const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const whatsapp = conversation.channel === 'INSTAGRAM' ? null : getContactPhone(conversation.customerPhone);
@@ -52,10 +55,10 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
         <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-4 sm:px-5">
           <CustomerAvatar name={conversation.customerName} phone={whatsapp?.canonical ?? ''} size="md" />
           <div className="min-w-0 flex-1">
-            <h2 id={titleId} className="text-base font-semibold text-foreground">Contexte client</h2>
-            <p className="break-words text-sm text-muted-foreground">{conversation.customerName || (conversation.channel === 'INSTAGRAM' ? 'Client Instagram' : whatsapp ? maskPhone(whatsapp.canonical) : 'Client')}</p>
+            <h2 id={titleId} className="text-base font-semibold text-foreground">{t("customers.ui.contexte_client")}</h2>
+            <p dir="auto" className="break-words text-sm text-muted-foreground">{conversation.customerName || (conversation.channel === 'INSTAGRAM' ? t("customers.ui.client_instagram") : whatsapp ? maskPhone(whatsapp.canonical) : t("customers.ui.client"))}</p>
           </div>
-          <button type="button" autoFocus onClick={onClose} aria-label="Retour à la conversation"
+          <button type="button" autoFocus onClick={onClose} aria-label={t("customers.ui.retour_a_la_conversation")}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted">
             <X className="h-5 w-5" />
           </button>

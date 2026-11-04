@@ -1,5 +1,6 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
 import React from 'react';
 import {
   Area,
@@ -15,31 +16,6 @@ import { Badge } from '@/components/ui/commerce';
 import { ChevronDown, TrendingUp, TrendingDown } from 'lucide-react';
 import type { DailyPoint } from '@/hooks/useDashboardOverview';
 
-const fmtDay = (d: any) => {
-  if (typeof d !== 'string') return String(d ?? '');
-  try {
-    const date = new Date(d);
-    return date.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', timeZone: 'Africa/Casablanca' });
-  } catch {
-    return d;
-  }
-};
-
-const fmtFullDay = (d: any) => {
-  if (typeof d !== 'string') return String(d ?? '');
-  try {
-    const date = new Date(d);
-    return date.toLocaleDateString('fr-FR', {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'short',
-      timeZone: 'Africa/Casablanca',
-    });
-  } catch {
-    return d;
-  }
-};
-
 export function OrdersChart({
   data,
   loading,
@@ -51,25 +27,26 @@ export function OrdersChart({
   unavailable?: boolean;
   trend?: number | null;
 }) {
+  const { t, formatDate, formatNumber } = useI18n();
+  const fmtDay = (value: string) => formatDate(value, { weekday: 'short', day: 'numeric', timeZone: 'Africa/Casablanca' });
+  const fmtFullDay = (value: React.ReactNode) => formatDate(String(value ?? ''), { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'Africa/Casablanca' });
   const hasData = data && data.some((p) => p.orders > 0);
 
   return (
-    <section aria-label="Évolution des commandes" className="ui-card commerce-orders-chart p-5 h-full flex flex-col">
+    <section aria-label={t('chart.title')} className="ui-card commerce-orders-chart p-5 h-full flex flex-col">
       <header className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-encre">
-            Évolution des commandes
-          </h2>
+            {t('chart.title')}</h2>
           <p className="text-xs text-muet mt-0.5">
-            7 derniers jours · heure de Casablanca
-          </p>
+            {t('chart.period')}</p>
         </div>
-        {trend != null && !unavailable && !loading && <div className="text-right" data-testid="metric-trend">
+        {trend != null && !unavailable && !loading && <div className="text-end" data-testid="metric-trend">
           <Badge tone={trend >= 0 ? 'success' : 'warning'}>
             {trend >= 0 ? <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" /> : <TrendingDown className="h-3.5 w-3.5" aria-hidden="true" />}
-            {trend >= 0 ? '+' : ''}{trend.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %
+            <bdi>{formatNumber(trend / 100, { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' })}</bdi>
           </Badge>
-          <p className="mt-1 text-xs text-muted-foreground">vs 7 jours précédents</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t('chart.comparison')}</p>
         </div>}
       </header>
 
@@ -77,13 +54,13 @@ export function OrdersChart({
         <Skeleton className="h-56 w-full rounded-lg" />
       ) : unavailable || !hasData ? (
         <div className="flex h-56 flex-col items-center justify-center gap-1.5 text-center text-muet">
-          <p className="font-medium text-encre">{unavailable ? 'Commandes indisponibles' : 'Aucune commande sur la période'}</p>
+          <p className="font-medium text-encre">{unavailable ? t('metrics.ordersUnavailable') : t('chart.empty')}</p>
           <p className="text-xs text-muet max-w-sm">
-            {unavailable ? 'Réessayez le chargement des indicateurs ci-dessus.' : 'Les ventes confirmées apparaîtront ici, jour après jour.'}
+            {unavailable ? t('chart.retryHelp') : t('chart.emptyHelp')}
           </p>
         </div>
       ) : (
-        <div className="min-w-0 w-full">
+        <div dir="ltr" className="min-w-0 w-full">
           <ResponsiveContainer width="100%" height={240} minWidth={0}>
             <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
@@ -96,6 +73,7 @@ export function OrdersChart({
                 axisLine={{ stroke: 'hsl(var(--border))' }}
               />
               <YAxis
+                tickFormatter={(value) => formatNumber(value)}
                 allowDecimals={false}
                 domain={[0, 'auto']}
                 stroke="hsl(var(--muted-foreground))"
@@ -105,8 +83,8 @@ export function OrdersChart({
               />
               <Tooltip
                 formatter={(value: any, name: any) => [
-                  value,
-                  name === 'orders' ? 'Commandes confirmées' : 'Chiffre d’affaires (MAD)',
+                  formatNumber(value),
+                  name === 'orders' ? t('metrics.orders') : t('chart.revenue'),
                 ]}
                 labelFormatter={fmtFullDay}
                 contentStyle={{
@@ -134,11 +112,11 @@ export function OrdersChart({
         </div>
       )}
       {!loading && !unavailable && data.length > 0 && <details className="commerce-chart-data">
-        <summary>Voir les données quotidiennes<ChevronDown className="h-4 w-4" aria-hidden="true" /></summary>
+        <summary>{t('chart.dailyData')}<ChevronDown className="h-4 w-4" aria-hidden="true" /></summary>
         <table className="ui-table">
-          <caption className="sr-only">Commandes confirmées par jour, heure de Casablanca</caption>
-          <thead><tr><th scope="col">Jour</th><th scope="col" className="text-right">Commandes confirmées</th></tr></thead>
-          <tbody>{data.map((point) => <tr key={point.day}><th scope="row">{fmtFullDay(point.day)}</th><td className="text-right tabular-nums">{point.orders.toLocaleString('fr-FR')}</td></tr>)}</tbody>
+          <caption className="sr-only">{t('chart.caption')}</caption>
+          <thead><tr><th scope="col">{t('chart.day')}</th><th scope="col" className="text-end">{t('metrics.orders')}</th></tr></thead>
+          <tbody>{data.map((point) => <tr key={point.day}><th scope="row">{fmtFullDay(point.day)}</th><td className="text-end tabular-nums">{formatNumber(point.orders)}</td></tr>)}</tbody>
         </table>
       </details>}
     </section>

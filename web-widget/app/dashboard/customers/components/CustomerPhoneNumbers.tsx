@@ -1,3 +1,6 @@
+'use client';
+
+import { useI18n } from '@/lib/i18n';
 import { Copy } from 'lucide-react';
 import { OrderDTO } from '@/lib/api';
 import { getContactPhone, type ContactPhone } from '@/lib/customerContact';
@@ -16,22 +19,23 @@ export function CustomerPhoneNumbers({
   isLoading?: boolean;
   isError?: boolean;
 }) {
+  const { t } = useI18n();
   const whatsapp = channel === 'INSTAGRAM' ? null : getContactPhone(whatsappPhone);
   const delivery = getContactPhone(deliveryOrder?.deliveryPhone);
   const copyPhone = async (phone: ContactPhone) => {
     try {
       await navigator.clipboard.writeText(phone.canonical);
-      toastSuccess('Numéro de téléphone copié.');
+      toastSuccess("customers.ui.numero_de_telephone_copie");
     } catch {
-      toastError('Impossible de copier le numéro.');
+      toastError("customers.ui.impossible_de_copier_le_numero");
     }
   };
   const rows = [
-    ...(channel === 'INSTAGRAM' ? [] : [{ label: 'Numéro WhatsApp', phone: whatsapp, missing: 'Non renseigné', busy: false }]),
+    ...(channel === 'INSTAGRAM' ? [] : [{ label: t("customers.ui.numero_whatsapp"), phone: whatsapp, missing: t("customers.ui.non_renseigne"), busy: false }]),
     {
-      label: 'Téléphone de livraison',
+      label: t("customers.ui.telephone_de_livraison"),
       phone: delivery,
-      missing: isLoading ? 'Chargement…' : isError ? 'Indisponible' : 'Non renseigné',
+      missing: isLoading ? t("customers.ui.chargement") : isError ? t("customers.ui.indisponible") : t("customers.ui.non_renseigne"),
       busy: isLoading && !deliveryOrder,
     },
   ];
@@ -42,19 +46,19 @@ export function CustomerPhoneNumbers({
         <div key={row.label}>
           <dt className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span>{row.label}</span>
-            {row.label === 'Téléphone de livraison' && deliveryOrder && (
-              <span>Dernière commande</span>
+            {row.label === t("customers.ui.telephone_de_livraison") && deliveryOrder && (
+              <span>{t("customers.ui.derniere_commande")}</span>
             )}
           </dt>
           <dd aria-busy={row.busy}
-            className="mt-1 flex min-h-11 items-center gap-2 rounded-lg border border-border bg-white py-1 pl-3 pr-1">
+            className="mt-1 flex min-h-11 items-center gap-2 rounded-lg border border-border bg-white py-1 ps-3 pe-1">
             <span className={`min-w-0 flex-1 break-words tabular-nums ${row.phone ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
               dir={row.phone ? 'ltr' : undefined}>
               {row.phone?.display ?? row.missing}
             </span>
             {row.phone && (
               <button type="button" onClick={() => void copyPhone(row.phone!)}
-                aria-label={row.label === 'Numéro WhatsApp' ? 'Copier le numéro WhatsApp' : 'Copier le téléphone de livraison'}
+                aria-label={row.label === t("customers.ui.numero_whatsapp") ? t("customers.ui.copier_le_numero_whatsapp") : t("customers.ui.copier_le_telephone_de_livraison")}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire">
                 <Copy className="h-4 w-4" aria-hidden="true" />
               </button>

@@ -73,12 +73,12 @@ test('official template goes directly to preview; import requires an explicit cl
     assert.ok(h.text().includes("Les colonnes sont prêtes pour l'import."));
     assert.equal(h.view.root.findAllByType('select').length, 0);
     assert.equal(h.calls.execute.length, 0);
-    assert.equal(h.button('Importer 1 produit').props.disabled, false);
-    await h.click('Importer 1 produit');
+    assert.equal(h.button('Importer un produit').props.disabled, false);
+    await h.click('Importer un produit');
     assert.equal(h.calls.execute.length, 1);
     assert.deepEqual(h.calls.execute[0][1], canonicalMappings);
     assert.equal(h.calls.refresh, 1);
-    assert.ok(h.text().includes('1 produit importé avec succès.'));
+    assert.ok(h.text().includes('Un produit importé avec succès.'));
     assert.equal(h.calls.close, 0, 'No timer closes the reviewable result');
     assert.ok(h.button('Choisir un autre fichier'));
     assert.ok(h.button('Télécharger le modèle CSV'));
@@ -106,7 +106,7 @@ test('compatible foreign aliases go directly to preview with optional mapping ch
     await h.click('Vérifier les colonnes');
     assert.deepEqual(h.calls.analyze[1][1], mappings);
     assert.ok(h.text().includes('Aperçu des produits'));
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.deepEqual(h.calls.execute[0][1], mappings);
   } finally { h.stop(); }
 });
@@ -123,17 +123,17 @@ test('preview keeps the original product fields on desktop and mobile and shows 
     const cards = h.view.root.findByProps({ 'aria-label': 'Aperçu des produits' });
     for (const surface of [table, cards]) {
       assert.ok(text(surface).includes('Deuxième produit'));
-      assert.ok(text(surface).includes('1200.50 MAD'));
+      assert.ok(text(surface).includes(new Intl.NumberFormat('fr-MA', { style: 'currency', currency: 'MAD', maximumFractionDigits: 2 }).format('1200.50')));
       assert.ok(text(surface).includes('À corriger'));
       assert.ok(!text(surface).includes('SKU'));
       assert.ok(!text(surface).includes('Mettre à jour'));
     }
     assert.deepEqual(table.findAllByType('th').map(text), ['Produit', 'Prix', 'Stock', 'Catégorie']);
-    assert.ok(h.text().includes('2 valides'));
-    assert.ok(h.text().includes('1 à corriger'));
+    assert.ok(h.text().includes('Lignes valides : 2'));
+    assert.ok(h.text().includes('À corriger : 1'));
     await h.click('Importer 2 produits');
     assert.ok(h.text().includes('2 produits importés.'));
-    assert.ok(h.text().includes('1 ligne n’a pas pu être importée.'));
+    assert.ok(h.text().includes('Une ligne n’a pas pu être importée.'));
     assert.equal(h.calls.refresh, 1);
   } finally { h.stop(); }
 });
@@ -151,7 +151,7 @@ test('malformed nonzero result remains uncertain instead of claiming no persiste
   const h = mount({ execute: async () => result({ importedCount: 1.5 }) });
   try {
     await h.choose(fixtureFile());
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.ok(h.text().includes('Impossible de confirmer le résultat.'));
     assert.ok(!h.text().includes('Aucun produit n’a été importé.'));
     assert.equal(h.calls.refresh, 0);
@@ -218,7 +218,7 @@ test('empty and oversized files never reach analyze or import; template remains 
 
 for (const [code, message, overrides] of [
   ['CSV_NO_DATA_ROWS', 'Le fichier utilise un format valide, mais aucun produit n’a été trouvé.', { rowCount: 0, preview: [] }],
-  ['CSV_NO_VALID_ROWS', 'Aucune ligne valide.', { rowCount: 1, invalidRows: 1, rowErrors: [rowError] }],
+  ['CSV_NO_VALID_ROWS', "Aucun produit valide n'a été trouvé.", { rowCount: 1, invalidRows: 1, rowErrors: [rowError] }],
   ['CSV_INVALID_FORMAT', 'Le fichier CSV est mal formé.', { headers: [], preview: [] }],
 ]) test(`${code}: no success and no enabled import action`, async () => {
   const h = mount({ analyze: async () => analysis({ status: 'ERROR', code, message, validRows: 0, canImport: false, ...overrides }) });
@@ -240,10 +240,11 @@ test('partial validation/import counts and row errors remain visible; refresh fa
   try {
     await h.choose(fixtureFile());
     assert.ok(h.text().includes('Seule la ligne valide sera importée.'));
-    await h.click('Importer 1 produit');
-    assert.ok(h.text().includes('1 produit importé.'));
-    assert.ok(h.text().includes('1 ligne n’a pas pu être importée.'));
-    assert.ok(h.text().includes('Ligne 3 — Prix invalide.'));
+    await h.click('Importer un produit');
+    assert.ok(h.text().includes('Un produit importé.'));
+    assert.ok(h.text().includes('Une ligne n’a pas pu être importée.'));
+    assert.ok(h.text().includes('Ligne 3 — Le prix doit être un nombre avec au maximum deux décimales'));
+    assert.ok(!h.text().includes(rowError.message));
     assert.ok(h.text().includes('Les produits sont importés. Actualisez le catalogue'));
     assert.ok(!h.text().includes('Aucun produit n’a été importé'));
   } finally { h.stop(); }
@@ -253,7 +254,7 @@ test('a zero count response is an error and never refreshes or displays success'
   const h = mount({ execute: async () => result({ importedCount: 0 }) });
   try {
     await h.choose(fixtureFile());
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.ok(h.text().includes('Aucun produit n’a été importé.'));
     assert.ok(!h.text().includes('avec succès'));
     assert.equal(h.calls.refresh, 0);
@@ -266,9 +267,9 @@ test('successful persistence permits immediate closing while catalog refresh is 
   const h = mount({ refresh: () => refresh.promise });
   try {
     await h.choose(fixtureFile());
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.equal(h.calls.refresh, 1);
-    assert.ok(h.text().includes('1 produit importé avec succès.'));
+    assert.ok(h.text().includes('Un produit importé avec succès.'));
     await h.click('Fermer');
     assert.equal(h.calls.close, 1);
     await act(async () => refresh.resolve());
@@ -281,14 +282,14 @@ test('synchronous double clicks only submit once and guard closing/replacing whi
   const h = mount({ execute: () => pending.promise });
   try {
     await h.choose(fixtureFile());
-    const importButton = h.button('Importer 1 produit');
+    const importButton = h.button('Importer un produit');
     act(() => { importButton.props.onClick(); importButton.props.onClick(); });
     assert.equal(h.calls.execute.length, 1);
     assert.equal(h.button('Choisir un autre fichier').props.disabled, true);
     act(() => h.button('Annuler').props.onClick());
     assert.equal(h.calls.close, 0);
     await act(async () => pending.resolve(result()));
-    assert.ok(h.text().includes('1 produit importé avec succès.'));
+    assert.ok(h.text().includes('Un produit importé avec succès.'));
   } finally { h.stop(); }
 });
 
@@ -302,7 +303,7 @@ test('replacing a file aborts the former analysis and ignores its late result', 
     await act(async () => former.resolve(analysis({ message: 'ANCIEN_RESULTAT', preview: [{ ...analysis().preview[0], name: 'Produit ancien' }] })));
     assert.ok(h.text().includes('nouveau.csv'));
     assert.ok(!h.text().includes('Produit ancien'));
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.equal(h.calls.execute[0][0].name, 'nouveau.csv');
   } finally { h.stop(); }
 });
@@ -312,7 +313,7 @@ test('session change aborts pending execution and old result cannot show data or
   const h = mount({ execute: () => pending.promise });
   try {
     await h.choose(fixtureFile('catalogue-vendeur-one.csv'));
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     h.switchSession();
     assert.equal(h.calls.execute[0][2].aborted, true);
     await act(async () => pending.resolve(result()));
@@ -327,7 +328,7 @@ test('old ready file cannot be submitted under new credentials before React has 
   try {
     await h.choose(fixtureFile('ancien-vendeur.csv'));
     h.changeCredentialsWithoutRender();
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.equal(h.calls.execute.length, 0);
     assert.equal(h.calls.refresh, 0);
   } finally { h.stop(); }
@@ -337,7 +338,7 @@ test('a transport timeout keeps the commit result uncertain and does not promise
   const h = mount({ execute: async () => { throw new Error('Network timeout'); } });
   try {
     await h.choose(fixtureFile());
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.ok(h.text().includes('Impossible de confirmer le résultat. Vérifiez le catalogue avant de réessayer avec le même fichier.'));
     assert.ok(!h.text().includes('Aucun produit n’a été importé.'));
     assert.ok(!h.text().includes('avec succès'));
@@ -349,7 +350,7 @@ test('duplicate receipt is shown as failure with recovery actions and no automat
   const h = mount({ execute: async () => { throw { response: { status: 409, data: result({ status: 'ERROR', code: 'CSV_ALREADY_IMPORTED', importedCount: 0, message: 'Ce fichier a déjà été importé. Aucun nouveau produit n’a été créé.' }) } }; } });
   try {
     await h.choose(fixtureFile());
-    await h.click('Importer 1 produit');
+    await h.click('Importer un produit');
     assert.ok(h.text().includes('Ce fichier a déjà été importé.'));
     assert.equal(h.calls.execute.length, 1);
     assert.equal(h.calls.refresh, 0);

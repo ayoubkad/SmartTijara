@@ -1,8 +1,8 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
-import { formatTime } from '../utils/formatTime';
 
 export function RelativeTime({
   value,
@@ -11,21 +11,22 @@ export function RelativeTime({
   value: string;
   absolute?: boolean;
 }) {
+  const { locale, formatDate } = useI18n();
   const [mounted, setMounted] = useState(false);
   const [relative, setRelative] = useState('');
 
   useEffect(() => {
     setMounted(true);
-    setRelative(formatRelativeTime(value));
+    setRelative(formatRelativeTime(value, { locale }));
 
     if (absolute) return;
 
     const timer = setInterval(() => {
-      setRelative(formatRelativeTime(value));
+      setRelative(formatRelativeTime(value, { locale }));
     }, 30_000);
 
     return () => clearInterval(timer);
-  }, [value, absolute]);
+  }, [value, absolute, locale]);
 
   if (!mounted) {
     return <time dateTime={value} suppressHydrationWarning />;
@@ -33,7 +34,7 @@ export function RelativeTime({
 
   return (
     <time dateTime={value} title={value}>
-      {absolute ? formatTime(value) : relative}
+      {absolute ? formatDate(value, { hour: '2-digit', minute: '2-digit' }) : relative}
     </time>
   );
 }

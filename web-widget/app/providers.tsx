@@ -4,8 +4,9 @@ import ToastHost from '@/components/ToastHost';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReactNode, useState, useEffect } from 'react';
 import { setupAxiosInterceptors } from '@/lib/api';
+import { I18nProvider, type Locale } from '@/lib/i18n';
 
-export function Providers({ children }: { children: ReactNode }) {
+export function Providers({ children, initialLocale = 'ar' }: { children: ReactNode; initialLocale?: Locale }) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -32,9 +33,9 @@ export function Providers({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <QueryClientProvider client={queryClient}>
+    <I18nProvider initialLocale={initialLocale}><QueryClientProvider client={queryClient}>
       {children}
       <ToastHost />
-    </QueryClientProvider>
+    </QueryClientProvider></I18nProvider>
   );
 }

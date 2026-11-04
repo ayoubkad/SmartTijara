@@ -115,7 +115,8 @@ test('edit keeps UUID only in URL and announces a recoverable backend error with
     assert.equal(payload.price, 42.5);
     assert.equal(Object.hasOwn(payload, 'id'), false);
     const alert = h.view.root.findByProps({ role: 'alert' });
-    assert.ok(text(alert).includes(message));
+    assert.ok(text(alert).includes('Enregistrement impossible. Vérifiez les champs et réessayez.'));
+    assert.ok(!text(alert).includes(message));
     assert.equal(h.calls.refresh, 0);
     const dismiss = alert.findByProps({ 'aria-label': 'Fermer l’erreur du produit' });
     await act(async () => dismiss.props.onClick());

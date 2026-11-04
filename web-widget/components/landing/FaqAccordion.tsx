@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { ChevronDown } from 'lucide-react';
@@ -10,6 +12,7 @@ export interface FaqItem {
 }
 
 export default function FaqAccordion({ items }: { items: FaqItem[] }) {
+  const { t } = useI18n();
   const [openIndices, setOpenIndices] = useState<number[]>([]);
   const shouldReduceMotion = useReducedMotion();
 
@@ -20,7 +23,7 @@ export default function FaqAccordion({ items }: { items: FaqItem[] }) {
   };
 
   return (
-    <div className="landing-faq-accordion" role="region" aria-label="الأسئلة الشائعة">
+    <div className="landing-faq-accordion" role="region" aria-label={t('landing.faq.aria')}>
       {items.map((item, idx) => {
         const isOpen = openIndices.includes(idx);
         return (

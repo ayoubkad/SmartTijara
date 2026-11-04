@@ -1,5 +1,6 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import Image from 'next/image';
 import { Package, Pencil, Trash2 } from 'lucide-react';
@@ -7,6 +8,7 @@ import { ActionMenu } from '@/components/ui/action-menu';
 import { Badge } from '@/components/ui/commerce';
 import { DashboardGlyph } from '@/components/ui/dashboard-glyph';
 import type { Product } from '../types';
+import { productCategoryLabel } from '../utils';
 
 function ProductThumbnail({ product }: { product: Product }) {
   const [failedSource, setFailedSource] = useState<string | null>(null);
@@ -28,6 +30,7 @@ export function ProductMobileCards({ products, onEdit, onDelete }: {
   onEdit: (product: Product) => void;
   onDelete: (productId: string) => void;
 }) {
+  const { t, formatNumber, formatCurrency } = useI18n();
   const [openProductId, setOpenProductId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,7 +40,7 @@ export function ProductMobileCards({ products, onEdit, onDelete }: {
   }, [openProductId, products]);
 
   return (
-    <ul className="commerce-product-cards" aria-label="Liste des produits">
+    <ul className="commerce-product-cards" aria-label={t('products.list.label')}>
       {products.map((product) => (
         <li key={product.id}>
           <article className="commerce-product-card" aria-label={product.name}>
@@ -45,26 +48,26 @@ export function ProductMobileCards({ products, onEdit, onDelete }: {
               <ProductThumbnail product={product} />
               <div className="commerce-product-card__identity">
                 <h2 className="commerce-product-card__name" dir="auto" title={product.name}>{product.name}</h2>
-                <p className="commerce-product-card__category" dir="auto" title={product.category || 'General'}>{product.category || 'General'}</p>
+                <p className="commerce-product-card__category" dir="auto" title={productCategoryLabel(product.category, t)}>{productCategoryLabel(product.category, t)}</p>
               </div>
               <ActionMenu
-                label={`Actions pour ${product.name}`}
+                label={t('products.actions.forProduct', { name: product.name })}
                 open={openProductId === product.id}
                 onOpenChange={(open) => setOpenProductId(open ? product.id : null)}
                 actions={[
-                  { label: 'Modifier', icon: Pencil, onSelect: () => onEdit(product) },
-                  { label: 'Supprimer', icon: Trash2, tone: 'danger', onSelect: () => onDelete(product.id) },
+                  { label: t('products.actions.edit'), icon: Pencil, onSelect: () => onEdit(product) },
+                  { label: t('products.actions.delete'), icon: Trash2, tone: 'danger', onSelect: () => onDelete(product.id) },
                 ]}
               />
             </div>
-            <p className="commerce-product-card__price">{Number(product.price || 0).toLocaleString('fr-FR')} <span>MAD</span></p>
+            <p className="commerce-product-card__price">{formatCurrency(product.price || 0)}</p>
             <div className="commerce-product-card__footer">
               <Badge tone={product.stockQuantity > 0 ? 'success' : 'danger'}>
                 <DashboardGlyph name={product.stockQuantity > 0 ? 'stock-status' : 'alert'} className="h-4 w-4 shrink-0" />
-                {product.stockQuantity > 0 ? 'En stock' : 'Rupture'}
+                {product.stockQuantity > 0 ? t('products.stock.available') : t('products.stock.shortOut')}
               </Badge>
               {product.stockQuantity != null && (
-                <span className="commerce-product-card__quantity">{product.stockQuantity} unités</span>
+                <span className="commerce-product-card__quantity">{t('products.quantity', { count: formatNumber(product.stockQuantity) })}</span>
               )}
             </div>
           </article>

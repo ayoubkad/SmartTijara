@@ -1,3 +1,4 @@
+import { translate } from '@/lib/i18n';
 import type { ConversationSummary } from './api';
 
 export interface InstagramIntegration {
@@ -34,10 +35,10 @@ export interface InstagramImportResult {
   reason: string | null;
 }
 
-export function instagramMediaLabel(media: InstagramMedia): string {
-  const type = media.mediaType === 'IMAGE' ? 'Photo' : media.mediaType === 'VIDEO' ? 'Vidéo'
-    : media.mediaType === 'CAROUSEL_ALBUM' ? 'Carrousel' : 'Publication';
-  return media.source === 'STORY' ? `Story · ${type}` : type;
+export function instagramMediaLabel(media: InstagramMedia, t: typeof translate = translate): string {
+  const type = media.mediaType === 'IMAGE' ? t('integrations.media.photo') : media.mediaType === 'VIDEO' ? t('integrations.media.video')
+    : media.mediaType === 'CAROUSEL_ALBUM' ? t('integrations.media.carousel') : t('integrations.media.publication');
+  return media.source === 'STORY' ? t('integrations.media.story', { type }) : type;
 }
 
 export function instagramPermalink(value: string | null): string | null {
@@ -50,27 +51,28 @@ export function instagramPermalink(value: string | null): string | null {
 }
 
 const OUTCOME_MESSAGES: Record<string, string> = {
-  denied: 'La connexion a été annulée. Vous pouvez réessayer quand vous le souhaitez.',
-  invalid_state: 'Cette demande de connexion a expiré. Relancez la connexion Instagram.',
-  missing_permission: 'Les autorisations nécessaires n’ont pas été accordées. Relancez la connexion et acceptez les permissions demandées.',
-  ineligible_account: 'Ce compte Instagram n’est pas éligible. Utilisez un compte professionnel Business ou Creator.',
-  account_in_use: 'Ce compte Instagram est déjà associé à une autre boutique SmartTijara.',
-  account_mismatch: 'Choisissez le compte Instagram déjà associé à cette boutique.',
-  provider_error: 'Impossible de connecter Instagram pour le moment. Veuillez réessayer.',
+  denied: 'integrations.instagram.outcome.denied',
+  invalid_state: 'integrations.instagram.outcome.invalid_state',
+  missing_permission: 'integrations.instagram.outcome.missing_permission',
+  ineligible_account: 'integrations.instagram.outcome.ineligible_account',
+  account_in_use: 'integrations.instagram.outcome.account_in_use',
+  account_mismatch: 'integrations.instagram.outcome.account_mismatch',
+  provider_error: 'integrations.instagram.outcome.provider_error',
 };
 
-export function instagramOutcomeMessage(outcome: string | null): string | null {
-  return outcome ? OUTCOME_MESSAGES[outcome] ?? null : null;
+export function instagramOutcomeMessage(outcome: string | null, t: typeof translate = translate): string | null {
+  const key = outcome ? OUTCOME_MESSAGES[outcome] : null;
+  return key ? t(key) : null;
 }
 
-export function instagramStatusLabel(integration: InstagramIntegration): string {
-  if (!integration.enabled) return 'Connexion indisponible pour le moment';
+export function instagramStatusLabel(integration: InstagramIntegration, t: typeof translate = translate): string {
+  if (!integration.enabled) return t('integrations.instagram.unavailable');
   switch (integration.status) {
-    case 'CONNECTED': return 'Connecté';
-    case 'TOKEN_EXPIRED': return 'Connexion expirée — reconnectez Instagram';
-    case 'PERMISSION_REVOKED': return 'Autorisation retirée — reconnectez Instagram';
-    case 'ERROR': return 'Connexion interrompue — reconnectez Instagram';
-    default: return 'Non connecté';
+    case 'CONNECTED': return t('integrations.instagram.status.connected');
+    case 'TOKEN_EXPIRED': return t('integrations.instagram.status.expired');
+    case 'PERMISSION_REVOKED': return t('integrations.instagram.status.revoked');
+    case 'ERROR': return t('integrations.instagram.status.error');
+    default: return t('integrations.instagram.status.disconnected');
   }
 }
 
@@ -87,10 +89,10 @@ export function canReplyOnInstagram(conversation: ConversationSummary | null, in
     && !!conversation.integrationId && conversation.integrationId === integration.integrationId;
 }
 
-export function instagramSendErrorMessage(error: unknown): string | null {
+export function instagramSendErrorMessage(error: unknown, t: typeof translate = translate): string | null {
   const response = (error as { response?: { data?: { code?: string; detail?: string } } } | null)?.response?.data;
   const code = response?.code ?? response?.detail;
-  if (code === 'INSTAGRAM_REPLY_WINDOW_CLOSED') return 'Le délai de réponse Instagram de 24 heures est dépassé. Attendez un nouveau message du client. Votre brouillon est conservé.';
-  if (code === 'INSTAGRAM_MESSAGE_TOO_LONG') return 'Message trop long pour Instagram (1 000 octets maximum). Raccourcissez-le et réessayez. Votre brouillon est conservé.';
+  if (code === 'INSTAGRAM_REPLY_WINDOW_CLOSED') return t('integrations.instagram.replyWindow');
+  if (code === 'INSTAGRAM_MESSAGE_TOO_LONG') return t('integrations.instagram.tooLong');
   return null;
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { PageHeader, Table, Badge } from '@/components/ui/commerce';
+import { useI18n } from '@/lib/i18n';
 import React, { useMemo } from 'react';
 import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
 import Link from 'next/link';
@@ -57,6 +58,7 @@ const DEFAULT_METRICS = {
 };
 
 export default function Overview() {
+  const { t, locale, formatNumber, formatCurrency } = useI18n();
   const { sellerId, generation } = useAuthSession();
   const { whatsappStatus, isLoading: isWhatsAppLoading, isError: isWhatsAppError } = useWhatsAppStatus();
   // 1. Hook réactif temps réel connecté au flux SSE (zéro bouton actualiser)
@@ -112,12 +114,12 @@ export default function Overview() {
   return (
     <div className="ui-page commerce-overview text-encre">
       {/* ─── En-tête de Pilotage ─────────────────────────────────────────── */}
-      <PageHeader title="Pilotage commercial" description="Vos ventes, vos clients et les actions à suivre."
+      <PageHeader title={t('overview.title')} description={t('overview.description')}
         status={<Link href="/dashboard/settings"><Badge tone={isWhatsAppLoading || isWhatsAppError || whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' ? 'neutral' : whatsappStatus.whatsappConnected ? 'communication' : 'warning'}>
-          {whatsappStatus.whatsappConnected ? <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" /> : whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' ? <Info className="h-3.5 w-3.5" aria-hidden="true" /> : <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
-          {isWhatsAppLoading ? 'Vérification de WhatsApp…' : isWhatsAppError ? 'État WhatsApp indisponible' : getConnectivityLabel(whatsappStatus.connectivityState)}
+          {whatsappStatus.whatsappConnected ? <MessageSquare className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" /> : whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' ? <Info className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" /> : <AlertTriangle className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />}
+          {isWhatsAppLoading ? t('overview.whatsappChecking') : isWhatsAppError ? t('overview.whatsappUnavailable') : getConnectivityLabel(whatsappStatus.connectivityState, t)}
         </Badge></Link>}
-        actions={<Link href="/dashboard/products" className="btn-brand"><Plus className="h-4 w-4" />Nouveau produit</Link>}
+        actions={<Link href="/dashboard/products" className="btn-brand"><Plus className="h-4 w-4" />{t('overview.newProduct')}</Link>}
       />
 
       {/* ─── Bannière d'erreur résiliente avec CTA Retry ─────────────────── */}
@@ -128,15 +130,14 @@ export default function Overview() {
         >
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-5 w-5 text-danger shrink-0" />
-            <span>Impossible de charger les indicateurs de pilotage en direct.</span>
+            <span>{t('overview.loadError')}</span>
           </div>
           <button
             type="button"
             onClick={() => void refetchOverview()}
             className="font-semibold text-danger hover:underline shrink-0 text-xs px-2.5 py-1 rounded border border-danger/30 hover:bg-danger/10 transition-colors"
           >
-            Réessayer
-          </button>
+            {t('common.retry')}</button>
         </div>
       )}
 
@@ -150,7 +151,7 @@ export default function Overview() {
       />
 
       {/* ─── 2. Analytique & Performance COD ──────────────────────────────── */}
-      <section aria-label="Analytique des ventes" className="commerce-overview-grid">
+      <section aria-label={t('overview.analytics')} className="commerce-overview-grid">
         {/* Graphique des commandes réelles sur 7 jours */}
         <div className="lg:col-span-2">
           <OrdersChart data={ordersDaily} loading={isOverviewLoading} unavailable={!dashboardOverview && !isOverviewLoading} trend={metrics.trend_percentage} />
@@ -158,45 +159,44 @@ export default function Overview() {
 
         <section className="ui-card commerce-activity" aria-labelledby="activity-title">
           <div className="commerce-panel-heading">
-            <h2 id="activity-title">Activité des conversations</h2>
-            <p>WhatsApp et Instagram</p>
+            <h2 id="activity-title">{t('overview.activity')}</h2>
+            <p>{t('overview.channels')}</p>
           </div>
           <dl className="commerce-activity__list">
             {[
-              { label: 'Clients', value: customersCount, icon: Users, helper: 'Enregistrés dans votre espace' },
-              { label: 'Gérés par l’IA', value: metrics.ai_handling_count, icon: Bot, helper: 'Conversations en cours' },
-              { label: 'Résolus aujourd’hui', value: metrics.resolved_today_count, icon: CheckCircle2, helper: 'Échanges clôturés' },
+              { label: t('navigation.customers'), value: customersCount, icon: Users, helper: t('overview.registered') },
+              { label: t('overview.aiManaged'), value: metrics.ai_handling_count, icon: Bot, helper: t('overview.ongoing') },
+              { label: t('overview.resolvedToday'), value: metrics.resolved_today_count, icon: CheckCircle2, helper: t('overview.closed') },
             ].map(({ label, value, icon: Icon, helper }) => (
               <div key={label}>
                 <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <dt><span>{label}</span><small>{helper}</small></dt>
-                <dd>{isOverviewLoading || !dashboardOverview ? '—' : value.toLocaleString('fr-FR')}</dd>
+                <dd>{isOverviewLoading || !dashboardOverview ? '—' : formatNumber(value)}</dd>
               </div>
             ))}
           </dl>
-          <p className="commerce-activity__note">Suivi des livraisons COD : données indisponibles.</p>
-          <Link href="/dashboard/customers" className="commerce-panel-link">Ouvrir les conversations<ArrowUpRight className="h-4 w-4" aria-hidden="true" /></Link>
+          <p className="commerce-activity__note">{t('overview.deliveryUnavailable')}</p>
+          <Link href="/dashboard/customers" className="commerce-panel-link">{t('overview.openConversations')}<ArrowUpRight className="h-4 w-4" aria-hidden="true" /></Link>
         </section>
       </section>
 
       {/* ─── 3. Opérations & Catalogue ────────────────────────────────────── */}
-      <section aria-label="Opérations et Commandes" className="commerce-overview-grid">
+      <section aria-label={t('overview.operations')} className="commerce-overview-grid">
         {/* Tableau des Derniers Échanges */}
         <div className="lg:col-span-2 bg-surface border border-bordure shadow-sm rounded-xl p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h2 className="text-base font-semibold text-encre">Derniers échanges</h2>
+                <h2 className="text-base font-semibold text-encre">{t('overview.recent')}</h2>
                 <p className="text-xs text-muet mt-0.5">
-                  Conversations récentes · WhatsApp et Instagram
-                </p>
+                  {t('overview.recentDescription')}</p>
               </div>
               <Link
                 href="/dashboard/customers"
                 className="text-xs font-semibold text-primaire hover:text-primaire-hover inline-flex items-center gap-1 transition-colors"
               >
-                <span>Voir tout</span>
-                <ChevronRight className="h-3.5 w-3.5" />
+                <span>{t('overview.viewAll')}</span>
+                <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
               </Link>
             </div>
 
@@ -204,10 +204,10 @@ export default function Overview() {
               <Table>
                 <thead>
                   <tr className="border-b border-bordure text-muet font-semibold uppercase tracking-wider">
-                    <th scope="col" className="py-3 px-3">Client</th>
-                    <th scope="col" className="py-3 px-3">Dernier Message</th>
-                    <th scope="col" className="py-3 px-3">Activité</th>
-                    <th scope="col" className="py-3 px-3 text-right">Statut</th>
+                    <th scope="col" className="py-3 px-3">{t('overview.customer')}</th>
+                    <th scope="col" className="py-3 px-3">{t('overview.lastMessage')}</th>
+                    <th scope="col" className="py-3 px-3">{t('overview.lastActivity')}</th>
+                    <th scope="col" className="py-3 px-3 text-end">{t('overview.status')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-bordure/60">
@@ -216,24 +216,23 @@ export default function Overview() {
                       <td colSpan={4} className="py-8 text-center text-muet">
                         <div className="inline-flex items-center gap-2">
                           <Loader2 className="h-4 w-4 animate-spin text-primaire" />
-                          <span>Chargement des conversations…</span>
+                          <span>{t('overview.conversationsLoading')}</span>
                         </div>
                       </td>
                     </tr>
                   ) : isConversationsError && recentConversations.length === 0 ? (
                     <tr><td colSpan={4} className="py-8 text-center">
-                      <p role="status" className="text-sm text-muted-foreground">Les conversations sont temporairement indisponibles.</p>
-                      <button type="button" className="ui-button ui-button--secondary mt-3" onClick={() => void refetchConversations()}>Réessayer</button>
+                      <p role="status" className="text-sm text-muted-foreground">{t('overview.conversationsUnavailable')}</p>
+                      <button type="button" className="ui-button ui-button--secondary mt-3" onClick={() => void refetchConversations()}>{t('common.retry')}</button>
                     </td></tr>
                   ) : recentConversations.length === 0 ? (
                     <tr>
                       <td colSpan={4} className="py-8 text-center text-muet">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <MessageSquare className="h-8 w-8 text-muet/40" />
-                          <p className="text-sm font-medium text-encre">Aucune conversation pour le moment</p>
+                          <p className="text-sm font-medium text-encre">{t('overview.noConversations')}</p>
                           <p className="text-xs text-muet">
-                            Les messages de vos clients apparaîtront ici automatiquement.
-                          </p>
+                            {t('overview.noConversationsHelp')}</p>
                         </div>
                       </td>
                     </tr>
@@ -242,18 +241,18 @@ export default function Overview() {
                       <tr key={conv.id} className="hover:bg-surface-hover transition-colors">
                         <td className="py-3.5 px-3">
                           <Link href={`/dashboard/customers?channel=${conv.channel === 'INSTAGRAM' ? 'INSTAGRAM' : 'WHATSAPP'}&selected=${encodeURIComponent(conv.id)}`} className="group block">
-                            <div className="font-semibold text-encre group-hover:text-primaire transition-colors">
-                              {conv.customerName?.trim() || (conv.channel === 'INSTAGRAM' ? 'Client Instagram' : conv.customerPhone ? maskPhone(conv.customerPhone) : 'Client')}
+                            <div dir="auto" className="font-semibold text-encre group-hover:text-primaire transition-colors">
+                              {conv.customerName?.trim() || (conv.channel === 'INSTAGRAM' ? t('overview.instagramCustomer') : conv.customerPhone ? maskPhone(conv.customerPhone) : t('overview.customer'))}
                             </div>
-                            <div className="text-xs text-muet font-mono mt-0.5">
-                              {conv.channel === 'INSTAGRAM' ? 'Instagram' : conv.customerPhone ?? 'Téléphone non renseigné'}
+                            <div dir="ltr" className="text-xs text-muet font-mono mt-0.5">
+                              {conv.channel === 'INSTAGRAM' ? 'Instagram' : conv.customerPhone ?? t('overview.noPhone')}
                             </div>
                           </Link>
                         </td>
 
                         <td className="py-3.5 px-3 max-w-[220px]">
                           <p dir="auto" className="truncate text-encre font-medium">
-                            {conv.lastMessage || (conv.channel === 'INSTAGRAM' ? 'Nouvel échange Instagram' : 'Nouvel échange WhatsApp')}
+                            {conv.lastMessage || (conv.channel === 'INSTAGRAM' ? t('overview.newInstagram') : t('overview.newWhatsapp'))}
                           </p>
                         </td>
 
@@ -263,7 +262,7 @@ export default function Overview() {
                           </span>
                         </td>
 
-                        <td className="py-3.5 px-3 text-right">
+                        <td className="py-3.5 px-3 text-end">
                           <ConversationStatusBadge status={conv.status} />
                         </td>
                       </tr>
@@ -276,9 +275,9 @@ export default function Overview() {
 
           <div className="pt-3 border-t border-bordure flex items-center justify-between text-xs text-muet mt-2">
             <span>
-              {recentConversations.length} conversation{recentConversations.length > 1 ? 's' : ''} affichée{recentConversations.length > 1 ? 's' : ''}
+              {t(`overview.conversationCount.${new Intl.PluralRules(locale).select(recentConversations.length)}`, { count: recentConversations.length })}
             </span>
-            <span>Les échanges les plus récents</span>
+            <span>{t('overview.latest')}</span>
           </div>
         </div>
 
@@ -288,31 +287,28 @@ export default function Overview() {
           <div className="min-w-0">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-base font-semibold text-encre">
-                Aperçu du catalogue
-              </h3>
+                {t('overview.catalog')}</h3>
               <Link href="/dashboard/products" className="text-xs font-semibold text-primaire hover:underline">
-                Gérer
-              </Link>
+                {t('overview.manage')}</Link>
             </div>
 
             <div className="space-y-2.5">
               {isProductsLoading ? (
                 <div className="py-4 text-center text-xs text-muet">
                   <Loader2 className="h-4 w-4 animate-spin mx-auto text-primaire mb-1" />
-                  <span>Chargement du catalogue…</span>
+                  <span>{t('overview.catalogLoading')}</span>
                 </div>
               ) : isProductsError && products.length === 0 ? (
                 <div className="py-4 text-center">
-                  <p role="status" className="text-sm text-muted-foreground">Catalogue temporairement indisponible.</p>
-                  <button type="button" className="ui-button ui-button--secondary mt-3" onClick={() => void refetchProducts()}>Réessayer</button>
+                  <p role="status" className="text-sm text-muted-foreground">{t('overview.catalogUnavailable')}</p>
+                  <button type="button" className="ui-button ui-button--secondary mt-3" onClick={() => void refetchProducts()}>{t('common.retry')}</button>
                 </div>
               ) : products.length === 0 ? (
                 <div className="p-4 rounded-lg bg-fond border border-bordure text-center">
                   <ShoppingBag className="h-6 w-6 text-muet/40 mx-auto mb-1" />
-                  <p className="text-xs font-medium text-encre">Catalogue vide</p>
+                  <p className="text-xs font-medium text-encre">{t('overview.catalogEmpty')}</p>
                   <Link href="/dashboard/products" className="text-xs text-primaire font-semibold hover:underline mt-1 inline-block">
-                    + Ajouter votre 1er produit
-                  </Link>
+                    {t('overview.firstProduct')}</Link>
                 </div>
               ) : (
                 products.slice(0, 3).map((prod) => (
@@ -327,7 +323,7 @@ export default function Overview() {
                           {prod.name}
                         </p>
                         <p className="text-xs text-muet mt-0.5">
-                          {Number(prod.price).toLocaleString('fr-FR')} MAD • Stock: {prod.stockQuantity ?? 'Dispo'}
+                          <bdi>{formatCurrency(prod.price)}</bdi> • {t('overview.stock', { stock: prod.stockQuantity == null ? t('overview.available') : formatNumber(prod.stockQuantity) })}
                         </p>
                       </div>
                     </div>
@@ -345,15 +341,14 @@ export default function Overview() {
                 className={`h-2 w-2 rounded-full ${dashboardOverview?.agent_online ? 'bg-ai' : 'bg-muet'}`}
               />
               <span className="font-medium text-encre">
-                {!dashboardOverview ? 'État IA indisponible' : dashboardOverview.agent_online ? 'Agent IA actif' : 'Agent IA en pause'}
+                {!dashboardOverview ? t('overview.aiUnavailable') : dashboardOverview.agent_online ? t('overview.aiActive') : t('overview.aiPaused')}
               </span>
             </div>
             <Link
               href="/dashboard/personalization"
               className="text-primaire font-medium hover:underline text-xs"
             >
-              Personnaliser
-            </Link>
+              {t('overview.personalize')}</Link>
           </div>
         </div>
       </section>

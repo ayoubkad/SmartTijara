@@ -1,3 +1,6 @@
+'use client';
+
+import { useI18n } from '@/lib/i18n';
 import React, { memo } from 'react';
 import { ExternalLink, Pencil, Trash2 } from 'lucide-react';
 import { ConversationSummary, OrderDTO } from '@/lib/api';
@@ -20,17 +23,18 @@ export const CustomerInfoTab = memo(function CustomerInfoTab({
   onEditCustomer: () => void;
   onDeleteCustomer: () => void;
 }) {
+  const { t } = useI18n();
   const isInstagram = conversation.channel === 'INSTAGRAM';
   const whatsapp = isInstagram ? null : getContactPhone(conversation.customerPhone);
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-sm font-semibold text-foreground">Coordonnées</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t("customers.ui.coordonnees")}</h3>
         <dl className="mt-3 space-y-3 text-sm">
           <div>
-            <dt className="text-xs text-muted-foreground">Nom du client</dt>
-            <dd className="mt-1 break-words font-medium text-foreground">
-              {conversation.customerName || (isInstagram ? 'Client Instagram' : 'Non renseigné')}
+            <dt className="text-xs text-muted-foreground">{t("customers.ui.nom_du_client")}</dt>
+            <dd dir="auto" className="mt-1 break-words font-medium text-foreground">
+              {conversation.customerName || (isInstagram ? t("customers.ui.client_instagram") : t("customers.ui.non_renseigne"))}
             </dd>
           </div>
         </dl>
@@ -40,7 +44,7 @@ export const CustomerInfoTab = memo(function CustomerInfoTab({
         </div>
         <dl className="mt-3 text-sm">
           <div>
-            <dt className="text-xs text-muted-foreground">Dernière activité</dt>
+            <dt className="text-xs text-muted-foreground">{t("customers.ui.derniere_activite")}</dt>
             <dd className="mt-1">
               <RelativeTime value={conversation.lastActivity} />
             </dd>
@@ -55,15 +59,14 @@ export const CustomerInfoTab = memo(function CustomerInfoTab({
           className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-white px-2 py-2 text-sm font-semibold text-primaire hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
         >
           <ExternalLink className="h-4 w-4" />
-          Ouvrir WhatsApp
-        </a>}
+          {t("customers.ui.ouvrir_whatsapp")}</a>}
         <button
           type="button"
           onClick={onEditCustomer}
           className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-white px-2 py-2 text-sm font-semibold text-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
         >
           <Pencil className="h-4 w-4" />
-          {isInstagram ? 'Modifier le nom' : 'Modifier le client'}
+          {isInstagram ? t("customers.ui.modifier_le_nom") : t("customers.ui.modifier_le_client")}
         </button>
         {!isInstagram && <button
           type="button"
@@ -71,8 +74,7 @@ export const CustomerInfoTab = memo(function CustomerInfoTab({
           className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-destructive/20 px-3 py-2 text-sm font-semibold text-destructive hover:bg-destructive/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-destructive"
         >
           <Trash2 className="h-4 w-4" />
-          Supprimer le client
-        </button>}
+          {t("customers.ui.supprimer_le_client")}</button>}
       </div>
     </div>
   );

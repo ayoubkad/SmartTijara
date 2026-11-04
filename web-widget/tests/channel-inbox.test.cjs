@@ -359,7 +359,10 @@ test('an unavailable initial reconnect snapshot shows a recoverable error instea
   try {
     await env.mount(); await env.run(current => current.reconcileAfterConnect());
     await env.reject(env.requests[1]);
-    assert.equal(env.current.isLoadingList, false); assert.ok(env.current.error.includes('Actualisez la liste'));
+    assert.equal(env.current.isLoadingList, false); assert.equal(env.current.error, 'customers.ui.impossible_de_charger_les_conversations_actualisez_la_liste_pour_reessayer');
+    const { translateForLocale } = loadTypescript('lib/i18n/core.ts');
+    assert.ok(translateForLocale('fr', env.current.error).includes('Actualisez la liste'));
+    assert.ok(translateForLocale('ar', env.current.error).includes('تعذّر تحميل المحادثات'));
     await env.run(current => { void current.loadConversations(0); });
     await env.resolve(env.requests[2], page([summary('ig-a', 'INSTAGRAM')]));
     assert.equal(env.current.error, null); assert.equal(env.current.conversations[0].id, 'ig-a');

@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useState } from 'react';
 import {
   BarChart3,
@@ -16,12 +18,13 @@ import {
 type Tab = 'overview' | 'conversations' | 'orders' | 'products';
 
 export function DashboardInteractivePreview() {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<Tab>('overview');
 
   return (
-    <div className="landing-dashboard-interactive" dir="rtl" aria-label="عرض تفاعلي للوحة التحكم SmartTijara">
+    <div className="landing-dashboard-interactive" aria-label={t('landing.dashboard.aria')}>
       {/* Side Navigation Rail */}
-      <nav className="landing-dashboard-rail" aria-label="أقسام لوحة التحكم">
+      <nav className="landing-dashboard-rail" aria-label={t('landing.dashboard.sections')}>
         <div className="landing-dashboard-rail-brand">
           <span className="landing-brand-mark">ST</span>
           <strong>SmartTijara</strong>
@@ -36,7 +39,7 @@ export function DashboardInteractivePreview() {
             onClick={() => setActiveTab('overview')}
           >
             <BarChart3 size={16} />
-            <span>نظرة عامة</span>
+            <span>{t('landing.labels.overview')}</span>
           </button>
 
           <button
@@ -47,8 +50,8 @@ export function DashboardInteractivePreview() {
             onClick={() => setActiveTab('conversations')}
           >
             <MessageSquare size={16} />
-            <span>المحادثات</span>
-            <span className="landing-rail-badge">3 جُدد</span>
+            <span>{t('landing.labels.conversations')}</span>
+            <span className="landing-rail-badge">{t('landing.dashboard.new')}</span>
           </button>
 
           <button
@@ -59,7 +62,7 @@ export function DashboardInteractivePreview() {
             onClick={() => setActiveTab('orders')}
           >
             <Package size={16} />
-            <span>الطلبات</span>
+            <span>{t('landing.labels.orders')}</span>
           </button>
 
           <button
@@ -70,13 +73,13 @@ export function DashboardInteractivePreview() {
             onClick={() => setActiveTab('products')}
           >
             <TrendingUp size={16} />
-            <span>المنتجات</span>
+            <span>{t('landing.labels.products')}</span>
           </button>
         </div>
 
         <div className="landing-rail-status">
           <span className="landing-rail-pulse" />
-          <small>مساعد الذكاء الاصطناعي نشط</small>
+          <small>{t('landing.dashboard.aiActive')}</small>
         </div>
       </nav>
 
@@ -85,15 +88,15 @@ export function DashboardInteractivePreview() {
         {/* Top Header */}
         <div className="landing-dashboard-top">
           <div>
-            <small>مساحة التاجر · البيانات الحية</small>
+            <small>{t('landing.dashboard.workspace')}</small>
             <strong>
-              {activeTab === 'overview' && 'نظرة عامة على النشاط التجاري اليوم'}
-              {activeTab === 'conversations' && 'المحادثات المباشرة عبر WhatsApp'}
-              {activeTab === 'orders' && 'سجل ومتابعة الطلبات المفتوحة'}
-              {activeTab === 'products' && 'الكاتالوج والمخزون المتصل بالذكاء الاصطناعي'}
+              {activeTab === 'overview' && t('landing.dashboard.overviewTitle')}
+              {activeTab === 'conversations' && t('landing.dashboard.conversationsTitle')}
+              {activeTab === 'orders' && t('landing.dashboard.ordersTitle')}
+              {activeTab === 'products' && t('landing.dashboard.productsTitle')}
             </strong>
           </div>
-          <span className="landing-demo-tag">تجربة تفاعلية مباشرة</span>
+          <span className="landing-demo-tag">{t('landing.dashboard.interactive')}</span>
         </div>
 
         {/* Tab 1: Overview */}
@@ -102,67 +105,65 @@ export function DashboardInteractivePreview() {
             <div className="landing-dashboard-cards">
               <div className="landing-stat-card">
                 <div className="landing-stat-header">
-                  <span>محادثات اليوم</span>
+                  <span>{t('landing.dashboard.todayConversations')}</span>
                   <MessageSquare size={15} color="#81DBAF" />
                 </div>
-                <strong>38 محادثة</strong>
+                <strong>{t('landing.dashboard.conversationCount')}</strong>
                 <small className="landing-stat-growth">
-                  <TrendingUp size={12} /> +24% مقارنة بالأمس
-                </small>
+                  <TrendingUp size={12} /> {t('landing.dashboard.growth')}</small>
               </div>
 
               <div className="landing-stat-card">
                 <div className="landing-stat-header">
-                  <span>الطلبات المؤكدة</span>
+                  <span>{t('landing.dashboard.confirmedOrders')}</span>
                   <Package size={15} color="#81DBAF" />
                 </div>
-                <strong>19 طلب</strong>
-                <small className="landing-stat-sub">14 منها أتممها الذكاء الاصطناعي</small>
+                <strong>{t('landing.dashboard.orderCount')}</strong>
+                <small className="landing-stat-sub">{t('landing.dashboard.aiOrders')}</small>
               </div>
 
               <div className="landing-stat-card">
                 <div className="landing-stat-header">
-                  <span>مبيعات اليوم</span>
+                  <span>{t('landing.dashboard.sales')}</span>
                   <Sparkles size={15} color="#E7B94B" />
                 </div>
-                <strong>8,450 د.م</strong>
+                <strong>{t('landing.dashboard.revenue')}</strong>
                 <small className="landing-stat-growth">
-                  <TrendingUp size={12} /> نسبة استرجاع مبيعات 92%
-                </small>
+                  <TrendingUp size={12} /> {t('landing.dashboard.recovery')}</small>
               </div>
             </div>
 
             <div className="landing-dashboard-table">
               <div className="landing-table-header-row">
-                <strong>آخر الأنشطة والطلبات المسجلة</strong>
-                <span>تحديث فوري تلقائي</span>
+                <strong>{t('landing.dashboard.activity')}</strong>
+                <span>{t('landing.dashboard.refresh')}</span>
               </div>
 
               <div className="landing-table-item">
                 <span className="landing-dashboard-dot" />
                 <div className="landing-table-item-text">
-                  <strong>طلب جديد مؤكد #ST-1082</strong>
-                  <small>سفيان المنصوري · قفطان ملكي (480 د.م) · كازا المعاريف</small>
+                  <strong>{t('landing.dashboard.activityConfirmed')}</strong>
+                  <small>{t('landing.dashboard.activityConfirmedDetail')}</small>
                 </div>
-                <span className="landing-badge-green">تم بالذكاء الاصطناعي</span>
+                <span className="landing-badge-green">{t('landing.dashboard.byAi')}</span>
               </div>
 
               <div className="landing-table-item">
                 <span className="landing-dashboard-dot landing-dashboard-dot--amber" />
                 <div className="landing-table-item-text">
-                  <strong>تدخل التاجر للمفاوضة #ST-1083</strong>
-                  <small>كريم التازي · طلبية 5 حبات · مراكش</small>
+                  <strong>{t('landing.dashboard.activityTakeover')}</strong>
+                  <small>{t('landing.dashboard.activityTakeoverDetail')}</small>
                 </div>
-                <span className="landing-badge-amber">التاجر تولى الرد</span>
+                <span className="landing-badge-amber">{t('landing.dashboard.merchantReply')}</span>
               </div>
 
               <div className="landing-table-item">
                 <span className="landing-dashboard-dot landing-dashboard-dot--teal" />
                 <div className="landing-table-item-text">
-                  <strong>تم تسليم الطلب #ST-1079</strong>
-                  <small>فاطمة الزهراء · طنجة · تم تحصيل المبلغ (620 د.م)</small>
+                  <strong>{t('landing.dashboard.activityDelivered')}</strong>
+                  <small>{t('landing.dashboard.activityDeliveredDetail')}</small>
                 </div>
-                <span className="landing-badge-blue">تم التسليم والأداء</span>
+                <span className="landing-badge-blue">{t('landing.dashboard.deliveredPaid')}</span>
               </div>
             </div>
           </div>
@@ -173,39 +174,39 @@ export function DashboardInteractivePreview() {
           <div className="landing-dashboard-tab-content">
             <div className="landing-conversations-list">
               <div className="landing-convo-row is-unread">
-                <div className="landing-convo-avatar">س</div>
+                <div className="landing-convo-avatar">{t('landing.demo.initialSoufiane')}</div>
                 <div className="landing-convo-body">
                   <div className="landing-convo-line1">
-                    <strong>سفيان المنصوري</strong>
-                    <span className="landing-convo-time">قبل 2 دقائق</span>
+                    <strong>{t('landing.demo.soufiane')}</strong>
+                    <span className="landing-convo-time">{t('landing.demo.twoMinutes')}</span>
                   </div>
-                  <p>إيه عافاك، بغيت حبة وحدة فالأخضر، العنوان: كازا المعاريف...</p>
+                  <p>{t('landing.demo.greenMessage')}</p>
                 </div>
-                <span className="landing-badge-green">طلب مؤكد</span>
+                <span className="landing-badge-green">{t('landing.labels.orderConfirmed')}</span>
               </div>
 
               <div className="landing-convo-row">
-                <div className="landing-convo-avatar landing-convo-avatar--amber">ك</div>
+                <div className="landing-convo-avatar landing-convo-avatar--amber">{t('landing.demo.initialKarim')}</div>
                 <div className="landing-convo-body">
                   <div className="landing-convo-line1">
-                    <strong>كريم (تاجر جملة)</strong>
-                    <span className="landing-convo-time">قبل 18 دقيقة</span>
+                    <strong>{t('landing.demo.karimWholesale')}</strong>
+                    <span className="landing-convo-time">{t('landing.demo.eighteenMinutes')}</span>
                   </div>
-                  <p>الله يحفظك، ثمن ممتاز! وجد ليا 2 كحلين و 3 فالأخضر...</p>
+                  <p>{t('landing.demo.wholesaleMessage')}</p>
                 </div>
-                <span className="landing-badge-amber">تدخل التاجر</span>
+                <span className="landing-badge-amber">{t('landing.labels.merchantTakeover')}</span>
               </div>
 
               <div className="landing-convo-row">
-                <div className="landing-convo-avatar landing-convo-avatar--blue">ن</div>
+                <div className="landing-convo-avatar landing-convo-avatar--blue">{t('landing.demo.initialNadia')}</div>
                 <div className="landing-convo-body">
                   <div className="landing-convo-line1">
-                    <strong>نادية برادة</strong>
-                    <span className="landing-convo-time">قبل 45 دقيقة</span>
+                    <strong>{t('landing.demo.nadia')}</strong>
+                    <span className="landing-convo-time">{t('landing.demo.fortyFiveMinutes')}</span>
                   </div>
-                  <p>شكراً بزاف، وصلني القفطان مقاد كيفما تمنيت!</p>
+                  <p>{t('landing.demo.thankYouMessage')}</p>
                 </div>
-                <span className="landing-badge-blue">مكتمل</span>
+                <span className="landing-badge-blue">{t('landing.labels.complete')}</span>
               </div>
             </div>
           </div>
@@ -218,34 +219,34 @@ export function DashboardInteractivePreview() {
               <table className="landing-orders-table">
                 <thead>
                   <tr>
-                    <th>رقم الطلب</th>
-                    <th>الزبون</th>
-                    <th>المدينة</th>
-                    <th>المبلغ</th>
-                    <th>الحالة</th>
+                    <th>{t('landing.labels.orderNumber')}</th>
+                    <th>{t('landing.labels.customer')}</th>
+                    <th>{t('landing.labels.city')}</th>
+                    <th>{t('landing.labels.amount')}</th>
+                    <th>{t('landing.labels.status')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
                     <td><strong>#ST-1082</strong></td>
-                    <td>سفيان المنصوري</td>
-                    <td>الدار البيضاء</td>
-                    <td><strong>480 د.م</strong></td>
-                    <td><span className="landing-badge-green">مؤكد · قيد التحضير</span></td>
+                    <td>{t('landing.demo.soufiane')}</td>
+                    <td>{t('landing.demo.casablanca')}</td>
+                    <td><strong>{t('landing.demo.price480')}</strong></td>
+                    <td><span className="landing-badge-green">{t('landing.labels.preparing')}</span></td>
                   </tr>
                   <tr>
                     <td><strong>#ST-1081</strong></td>
-                    <td>ياسمين الإدريسي</td>
-                    <td>الرباط</td>
-                    <td><strong>750 د.م</strong></td>
-                    <td><span className="landing-badge-blue">فطريقو للتوصيل 🚚</span></td>
+                    <td>{t('landing.demo.yasmine')}</td>
+                    <td>{t('landing.demo.rabat')}</td>
+                    <td><strong>{t('landing.demo.price750')}</strong></td>
+                    <td><span className="landing-badge-blue">{t('landing.labels.shipping')}</span></td>
                   </tr>
                   <tr>
                     <td><strong>#ST-1080</strong></td>
-                    <td>عمر بلحاج</td>
-                    <td>طنجة</td>
-                    <td><strong>350 د.م</strong></td>
-                    <td><span className="landing-badge-green">تم الاستلام والأداء ✅</span></td>
+                    <td>{t('landing.demo.omar')}</td>
+                    <td>{t('landing.demo.tangier')}</td>
+                    <td><strong>{t('landing.demo.price350')}</strong></td>
+                    <td><span className="landing-badge-green">{t('landing.labels.receivedPaid')}</span></td>
                   </tr>
                 </tbody>
               </table>
@@ -260,11 +261,11 @@ export function DashboardInteractivePreview() {
               <div className="landing-prod-card">
                 <div className="landing-prod-icon"><Package size={22} /></div>
                 <div className="landing-prod-info">
-                  <strong>قفطان ملكي أصيل</strong>
-                  <span>طاي: M, L, XL · أخضر وأسود</span>
+                  <strong>{t('landing.demo.caftan')}</strong>
+                  <span>{t('landing.demo.caftanSizes')}</span>
                   <div className="landing-prod-bottom">
-                    <strong>480 د.م</strong>
-                    <span className="landing-badge-green">متوفر (14 حبة)</span>
+                    <strong>{t('landing.demo.price480')}</strong>
+                    <span className="landing-badge-green">{t('landing.demo.stock14')}</span>
                   </div>
                 </div>
               </div>
@@ -272,11 +273,11 @@ export function DashboardInteractivePreview() {
               <div className="landing-prod-card">
                 <div className="landing-prod-icon"><Package size={22} /></div>
                 <div className="landing-prod-info">
-                  <strong>جلابة رجالية صوف ممتازة</strong>
-                  <span>طاي: 54, 56, 58 · رمادي وبيج</span>
+                  <strong>{t('landing.demo.djellaba')}</strong>
+                  <span>{t('landing.demo.djellabaSizes')}</span>
                   <div className="landing-prod-bottom">
-                    <strong>650 د.م</strong>
-                    <span className="landing-badge-green">متوفر (8 حبات)</span>
+                    <strong>{t('landing.demo.price650')}</strong>
+                    <span className="landing-badge-green">{t('landing.demo.stock8')}</span>
                   </div>
                 </div>
               </div>
@@ -284,11 +285,11 @@ export function DashboardInteractivePreview() {
               <div className="landing-prod-card">
                 <div className="landing-prod-icon"><Package size={22} /></div>
                 <div className="landing-prod-info">
-                  <strong>سبرديلة رياضية مريحة</strong>
-                  <span>نمرة: 40 إلى 44 · أسود وأبيض</span>
+                  <strong>{t('landing.demo.shoes')}</strong>
+                  <span>{t('landing.demo.shoeSizes')}</span>
                   <div className="landing-prod-bottom">
-                    <strong>350 د.م</strong>
-                    <span className="landing-badge-amber">مخزون محدود (2 حبات)</span>
+                    <strong>{t('landing.demo.price350')}</strong>
+                    <span className="landing-badge-amber">{t('landing.demo.stock2')}</span>
                   </div>
                 </div>
               </div>

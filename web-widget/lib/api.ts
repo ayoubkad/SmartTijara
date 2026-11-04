@@ -1,3 +1,4 @@
+import { translate } from '@/lib/i18n/core';
 import axios, {
   AxiosError,
   InternalAxiosRequestConfig,
@@ -230,7 +231,7 @@ export const ONBOARDING_REASON_REQUIRED = 'onboarding_required';
 
 export const ONBOARDING_REASON_MESSAGES: Record<string, string> = {
   [ONBOARDING_REASON_REQUIRED]:
-      'Terminez la configuration de WhatsApp avant d’accéder à votre tableau de bord.',
+      'integrations.whatsapp.completeSetup',
 };
 
 /** Builds a tab-safe onboarding URL (query params work across concurrent browser tabs). */
@@ -241,9 +242,10 @@ export function buildOnboardingRedirectUrl(
   return `/auth/onboarding?${params.toString()}`;
 }
 
-export function resolveOnboardingBannerMessage(reason: string | null): string | null {
+export function resolveOnboardingBannerMessage(reason: string | null, t: typeof translate = translate): string | null {
   if (!reason) return null;
-  return ONBOARDING_REASON_MESSAGES[reason] ?? null;
+  const key = ONBOARDING_REASON_MESSAGES[reason];
+  return key ? t(key) : null;
 }
 
 export function normalizePostLoginRedirect(redirectTo: string): string {

@@ -68,9 +68,9 @@ const pass = (scenario, extra = {}) => { checks.push({ scenario, result: 'PASS',
     return (await response).json();
   }
   async function execute(expectedStatus = 200, spam = false) {
-    const button = dialog.getByRole('button', { name: /^Importer \d+ produit/ });
+    const button = dialog.getByRole('button', { name: /^Importer (?:\d+|un|deux) produit/ });
     await button.waitFor();
-    await page.waitForFunction(() => [...document.querySelectorAll('[role=dialog] button')].some(b => /^Importer \d+ produit/.test(b.textContent.trim()) && !b.disabled));
+    await page.waitForFunction(() => [...document.querySelectorAll('[role=dialog] button')].some(b => /^Importer (?:\d+|un|deux) produit/.test(b.textContent.trim()) && !b.disabled));
     const before = executionCount();
     const response = waitImport();
     if (spam) await button.evaluate(b => { b.click(); b.click(); b.click(); });
@@ -193,7 +193,7 @@ const pass = (scenario, extra = {}) => { checks.push({ scenario, result: 'PASS',
     assert.equal(analysis.code, 'CSV_NO_VALID_ROWS');
     assert.equal(analysis.canImport, false);
     const beforeInvalid = executionCount();
-    assert.equal(await dialog.getByRole('button', { name: /^Importer \d+ produit/ }).count(), 0);
+    assert.equal(await dialog.getByRole('button', { name: /^Importer (?:\d+|un|deux) produit/ }).count(), 0);
     assert.doesNotMatch(await dialog.innerText(), /Successfully imported 0|0 produits? importés?/i);
     await capture(390, 'invalid-file');
     assert.equal(executionCount(), beforeInvalid);

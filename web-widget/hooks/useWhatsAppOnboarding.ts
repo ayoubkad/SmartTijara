@@ -1,5 +1,7 @@
 'use client';
 
+import { translate } from '@/lib/i18n';
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import api, { authStorage, WhatsAppOnboardingResponse } from '@/lib/api';
@@ -8,7 +10,7 @@ import { toastSuccess } from '@/lib/appToast';
 const REGULAR_POLL_INTERVAL_MS = 1_500;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const QR_LIFETIME_SECONDS = 60;
-const QR_EXPIRED_MESSAGE = 'Le code QR a expiré. Veuillez en générer un nouveau pour poursuivre la connexion.';
+const QR_EXPIRED_MESSAGE = 'integrations.qr.expired';
 
 interface UseWhatsAppOnboardingOptions {
   autoRedirect?: boolean;
@@ -59,7 +61,7 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
     clearCountdown();
     onConnected?.();
     if (autoRedirect) {
-      toastSuccess('WhatsApp connecté avec succès !');
+      toastSuccess('integrations.whatsapp.success');
       router.push('/dashboard');
     }
   }, [autoRedirect, clearCountdown, clearPolling, onConnected, router]);
@@ -70,7 +72,7 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
     setOnboarding({
       status: 'EXPIRED',
       qrCodeBase64: null,
-      errorMessage: QR_EXPIRED_MESSAGE,
+      errorMessage: translate(QR_EXPIRED_MESSAGE),
     });
   }, [clearCountdown, clearPolling]);
 
@@ -233,7 +235,7 @@ export function useWhatsAppOnboarding(options?: UseWhatsAppOnboardingOptions) {
       setOnboarding({
         status: 'FAILED',
         qrCodeBase64: null,
-        errorMessage: 'Impossible de régénérer le QR Code pour le moment. Veuillez réessayer.',
+        errorMessage: translate('integrations.qr.regenerateFailed'),
       });
     } finally {
       setIsRetrying(false);
