@@ -19,8 +19,10 @@ public class InstagramWebhookMetricsFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !"POST".equals(request.getMethod())
-                || !"/api/integrations/instagram/webhook".equals(request.getRequestURI());
+        if (!"POST".equals(request.getMethod())) return true;
+        String uri = request.getRequestURI();
+        return !"/api/integrations/instagram/webhook".equals(uri)
+                && !"/api/integrations/instagram/webhook/unified".equals(uri);
     }
 
     @Override

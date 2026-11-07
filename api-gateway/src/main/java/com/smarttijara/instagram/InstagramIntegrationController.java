@@ -57,7 +57,12 @@ public class InstagramIntegrationController {
             sellerId = binding.sellerId();
             if (error != null) outcome = "access_denied".equals(error) ? "denied" : "provider_error";
             else if (code != null && !code.isBlank() && code.length() < 4096) {
-                service.connect(binding, code); outcome = "connected";
+                var saved = service.connect(binding, code);
+                if (saved != null && saved.mode() == InstagramConnectionMode.UNIFIED_LOGIN && "CONNECTED".equals(saved.status())) {
+                    outcome = "connected";
+                } else {
+                    outcome = binding.mode() == InstagramConnectionMode.UNIFIED_LOGIN ? "unified_pending" : "connected";
+                }
             }
         } catch (InstagramApiClient.ConnectionFailure e) { outcome = e.outcome(); }
         catch (InstagramApiException e) {
@@ -71,6 +76,35 @@ public class InstagramIntegrationController {
     }
     @PostMapping("/disconnect")
     public InstagramIntegrationService.View disconnect(@AuthenticationPrincipal AuthenticatedSeller seller) { return service.disconnect(sellerId(seller)); }
+    @PostMapping("/connect/unified")
+    public Map<String,String> connectUnified(@AuthenticationPrincipal AuthenticatedSeller seller,HttpServletResponse response) {
+        service.requireUnifiedEnabled();
+        UUID id=sellerId(seller);
+        long revision=store.seller(id).map(SellerIntegrationStore.Integration::revision).orElse(-1L);
+        String state=states.issue(id,revision,InstagramConnectionMode.UNIFIED_LOGIN);
+        response.addHeader(HttpHeaders.SET_COOKIE,cookie(state,600).toString());
+        response.setHeader(HttpHeaders.CACHE_CONTROL,"no-store");
+        return Map.of("authorizationUrl",api.unifiedAuthorizationUrl(state));
+    }
+    @PostMapping("/migration/activate")
+    public InstagramIntegrationService.View activate(@AuthenticationPrincipal AuthenticatedSeller seller) {
+        long started=System.nanoTime();
+        UUID id=seller==null ? null : seller.sellerId();
+        try {
+            id=sellerId(seller);
+            var result=service.activateUnified(id);
+            log.info("event=instagram_unified_activate seller_id={} outcome=success reason=activated layer=controller status=200 duration_ms={}",
+                    id,(System.nanoTime()-started)/1_000_000);
+            return result;
+        } catch (RuntimeException e) {
+            int status=e instanceof ResponseStatusException response ? response.getStatusCode().value() : HttpStatus.INTERNAL_SERVER_ERROR.value();
+            log.warn("event=instagram_unified_activate seller_id={} outcome=failure reason={} layer=controller status={} duration_ms={}",
+                    id,InstagramIntegrationService.activationFailureReason(e),status,(System.nanoTime()-started)/1_000_000);
+            throw e;
+        }
+    }
+    @PostMapping("/migration/rollback")
+    public InstagramIntegrationService.View rollback(@AuthenticationPrincipal AuthenticatedSeller seller) {return service.rollbackUnified(sellerId(seller));}
     private ResponseCookie cookie(String value, long age) {
         return ResponseCookie.from(STATE_COOKIE, value).httpOnly(true).secure(properties.getRedirectUri().startsWith("https://"))
                 .sameSite("Lax").path("/api/integrations/instagram/callback").maxAge(age).build();

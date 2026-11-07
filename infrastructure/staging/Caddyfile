@@ -19,7 +19,7 @@ http://127.0.0.1:8088 {
 	route {
 		@instagramWebhook {
 			method GET POST
-			path /api/integrations/instagram/webhook
+			path /api/integrations/instagram/webhook /api/integrations/instagram/webhook/unified
 		}
 		handle @instagramWebhook {
 			request_body {

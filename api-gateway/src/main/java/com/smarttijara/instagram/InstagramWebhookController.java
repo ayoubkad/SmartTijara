@@ -34,21 +34,40 @@ public class InstagramWebhookController {
     public ResponseEntity<String> verify(@RequestParam(name = "hub.mode", required = false) String mode,
                                          @RequestParam(name = "hub.verify_token", required = false) String token,
                                          @RequestParam(name = "hub.challenge", required = false) String challenge) {
+        return verify(mode, token, challenge, InstagramConnectionMode.INSTAGRAM_LOGIN);
+    }
+    @GetMapping(value = "/unified", produces = MediaType.TEXT_PLAIN_VALUE)
+    public ResponseEntity<String> verifyUnified(@RequestParam(name = "hub.mode", required = false) String mode,
+                                                @RequestParam(name = "hub.verify_token", required = false) String token,
+                                                @RequestParam(name = "hub.challenge", required = false) String challenge) {
+        return verify(mode, token, challenge, InstagramConnectionMode.UNIFIED_LOGIN);
+    }
+    private ResponseEntity<String> verify(String mode, String token, String challenge, InstagramConnectionMode source) {
         logReceived("GET");
-        if (properties.isEnabled() && "subscribe".equals(mode) && token != null && !properties.getWebhookVerifyToken().isBlank()
+        if (properties.isEnabled() && (source == InstagramConnectionMode.INSTAGRAM_LOGIN || properties.isUnifiedEnabled())
+                && "subscribe".equals(mode) && token != null && !properties.getWebhookVerifyToken().isBlank()
                 && MessageDigest.isEqual(token.getBytes(StandardCharsets.UTF_8), properties.getWebhookVerifyToken().getBytes(StandardCharsets.UTF_8))
                 && challenge != null && challenge.matches("[0-9]{1,100}")) return ResponseEntity.ok(challenge);
         return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Void> receive(@RequestBody byte[] body, @RequestHeader(value = "X-Hub-Signature-256", required = false) String header) {
+        return receive(body, header, InstagramConnectionMode.INSTAGRAM_LOGIN);
+    }
+    @PostMapping(value = "/unified", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Void> receiveUnified(@RequestBody byte[] body,
+            @RequestHeader(value = "X-Hub-Signature-256", required = false) String header) {
+        return receive(body, header, InstagramConnectionMode.UNIFIED_LOGIN);
+    }
+    private ResponseEntity<Void> receive(byte[] body, String header, InstagramConnectionMode source) {
         UUID requestId = logReceived("POST");
         if (body.length > 1024 * 1024) {
             logSignatureVerdict(requestId, "NOT_CHECKED");
             return completed(requestId, HttpStatus.PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");
         }
-        logSignatureDiagnostics(requestId, body, header);
-        boolean authenticated = signature.valid(body, header);
+        logSignatureDiagnostics(requestId, body, header, source);
+        boolean authenticated = source == InstagramConnectionMode.INSTAGRAM_LOGIN
+                ? signature.valid(body, header) : signature.valid(body, header, source);
         logSignatureVerdict(requestId, authenticated ? "ACCEPTED" : "REJECTED");
         if (!authenticated) return completed(requestId, HttpStatus.FORBIDDEN, "SIGNATURE_REJECTED");
         boolean jsonParsed = false;
@@ -57,7 +76,8 @@ public class InstagramWebhookController {
             var payload = mapper.readTree(body);
             jsonParsed = true;
             InstagramWebhookTrace.step(InstagramWebhookTrace.Stage.WEBHOOK_PAYLOAD_PARSED, InstagramWebhookTrace.Result.PARSED);
-            inbox.accept(payload);
+            if (source == InstagramConnectionMode.INSTAGRAM_LOGIN) inbox.accept(payload);
+            else inbox.accept(payload, source);
         } catch (java.io.IOException | IllegalArgumentException e) {
             return completed(requestId, HttpStatus.BAD_REQUEST, jsonParsed ? "INBOX_REJECTED" : "INVALID_JSON");
         } catch (RuntimeException e) {
@@ -75,11 +95,12 @@ public class InstagramWebhookController {
         log.info("INSTAGRAM_WEBHOOK_SIGNATURE_VERDICT method=POST request_id={} verdict={}", requestId, verdict);
     }
     // Candidate comparison is diagnostic only; configured verifier remains the sole acceptance decision.
-    private void logSignatureDiagnostics(UUID requestId, byte[] exactBody, String header) {
+    private void logSignatureDiagnostics(UUID requestId, byte[] exactBody, String header, InstagramConnectionMode source) {
         log.info("INSTAGRAM_WEBHOOK_SIGNATURE_DIAGNOSTICS method=POST request_id={} signature_header_present={} signature_scheme={} signature_length={} configured_secret_hmac_matches={} oauth_product_secret_hmac_matches={}",
                 requestId, header != null, header != null && header.startsWith("sha256=") ? "sha256" : "UNRECOGNIZED",
-                header == null ? 0 : header.length(), candidateHmacMatches(exactBody, header, properties.getWebhookAppSecret()),
-                candidateHmacMatches(exactBody, header, properties.getClientSecret()));
+                header == null ? 0 : header.length(), candidateHmacMatches(exactBody, header,
+                        source == InstagramConnectionMode.UNIFIED_LOGIN ? properties.getMetaAppSecret() : properties.getWebhookAppSecret()),
+                source == InstagramConnectionMode.INSTAGRAM_LOGIN && candidateHmacMatches(exactBody, header, properties.getClientSecret()));
     }
     private static boolean candidateHmacMatches(byte[] exactBody, String header, String candidateSecret) {
         if (candidateSecret == null || candidateSecret.isBlank() || header == null || !header.matches("sha256=[0-9a-fA-F]{64}")) return false;

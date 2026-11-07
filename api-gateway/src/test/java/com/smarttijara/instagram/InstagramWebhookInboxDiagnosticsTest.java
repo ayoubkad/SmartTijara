@@ -54,6 +54,8 @@ class InstagramWebhookInboxDiagnosticsTest {
 
     @BeforeEach void setup() {
         when(store.account(ACCOUNT)).thenReturn(Optional.of(integration("CONNECTED", NOW.plusSeconds(86400), seller)));
+        when(store.lockIngress(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(store.admitSource(any(), any(), any())).thenReturn(true);
         when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
         when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         doAnswer(invocation -> {
@@ -170,7 +172,7 @@ class InstagramWebhookInboxDiagnosticsTest {
     @Test void committedInsertKeepsExtractionAndLogsSavedOnlyAfterCommit() {
         inbox.accept(envelope(event()));
         verify(jdbc).update(argThat(sql -> sql.contains("ON CONFLICT(integration_id,provider_message_id) DO NOTHING")),
-                eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0), isNull());
+                eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0), isNull(), eq("INSTAGRAM_LOGIN"));
         assertThat(committed).isTrue();
         assertThat(logs().get(logs().size() - 1)).contains("INSTAGRAM_INBOX_PERSISTENCE", "result=SAVED", "request_id=" + requestId);
         assertThat(metrics.counter("instagram.webhook.received").count()).isEqualTo(1);
@@ -202,7 +204,7 @@ class InstagramWebhookInboxDiagnosticsTest {
                 .putObject("payload").put("url", "https://media.example.invalid/synthetic");
         inbox.accept(envelope(event));
         verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER),
-                eq("[Image Instagram — contenu non analysé]"), eq(Timestamp.from(NOW)), eq("SUPPORTED_MEDIA"), eq("IMAGE"), eq(1), isNull());
+                eq("[Image Instagram — contenu non analysé]"), eq(Timestamp.from(NOW)), eq("SUPPORTED_MEDIA"), eq("IMAGE"), eq(1), isNull(), eq("INSTAGRAM_LOGIN"));
     }
 
     @Test void imageLocatorIsEncryptedBeforeTheDurableInboxInsertAndBoundToItsAttachment() throws Exception {
@@ -216,7 +218,7 @@ class InstagramWebhookInboxDiagnosticsTest {
         ArgumentCaptor<String> sealed = ArgumentCaptor.forClass(String.class);
         verify(jdbc).update(argThat(sql -> sql.contains("attachment_descriptors") && sql.contains("?::jsonb")),
                 eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq("[Image Instagram — contenu non analysé]"),
-                eq(Timestamp.from(NOW)), eq("SUPPORTED_MEDIA"), eq("IMAGE"), eq(1), sealed.capture());
+                eq(Timestamp.from(NOW)), eq("SUPPORTED_MEDIA"), eq("IMAGE"), eq(1), sealed.capture(), eq("INSTAGRAM_LOGIN"));
         assertThat(sealed.getValue()).doesNotContain(locator, "private-locator-secret", "private-photo.jpg");
         var descriptor = mapper.readTree(sealed.getValue()).get(0);
         UUID attachmentId = UUID.fromString(descriptor.path("id").asText());
@@ -237,7 +239,7 @@ class InstagramWebhookInboxDiagnosticsTest {
         inbox.accept(envelope(event));
         verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER),
                 eq("[Contenu Instagram non identifié — décrivez votre demande par écrit]"), eq(Timestamp.from(NOW)),
-                eq("UNKNOWN_EVENT"), eq("UNKNOWN"), eq(1), isNull());
+                eq("UNKNOWN_EVENT"), eq("UNKNOWN"), eq(1), isNull(), eq("INSTAGRAM_LOGIN"));
     }
 
     @Test void referralWithTextKeepsOnlyItsUserTextAndBoundedMetadata() {
@@ -246,7 +248,7 @@ class InstagramWebhookInboxDiagnosticsTest {
                 .put("type", "OPEN_THREAD").putObject("ads_context_data").put("photo_url", "https://private.example.invalid/photo");
         inbox.accept(envelope(event));
         verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER),
-                eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("REFERRAL"), eq(0), isNull());
+                eq(CONTENT), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("REFERRAL"), eq(0), isNull(), eq("INSTAGRAM_LOGIN"));
     }
 
     @Test void reactionTargetMidDoesNotCreateAnotherCustomerMessage() {
@@ -260,7 +262,7 @@ class InstagramWebhookInboxDiagnosticsTest {
         ObjectNode event = event(); String content = CONTENT.repeat(600);
         ((ObjectNode) event.path("message")).put("text", content);
         inbox.accept(envelope(event));
-        verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(content.substring(0, 16000)), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0), isNull());
+        verify(jdbc).update(anyString(), eq(integrationId), eq(9L), eq(MID), eq(SENDER), eq(content.substring(0, 16000)), eq(Timestamp.from(NOW)), eq("SUPPORTED_TEXT"), eq("TEXT"), eq(0), isNull(), eq("INSTAGRAM_LOGIN"));
     }
     @Test void sellerFoundIsNeverClaimedForMissingStoredOwner() {
         when(store.account(ACCOUNT)).thenReturn(Optional.of(integration("CONNECTED", NOW.plusSeconds(86400), null)));

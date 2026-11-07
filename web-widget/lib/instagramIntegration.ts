@@ -12,6 +12,18 @@ export interface InstagramIntegration {
   scopes: string[];
   apiVersion: string | null;
   storiesEnabled?: boolean;
+  connectionMode?: 'INSTAGRAM_LOGIN' | 'UNIFIED_LOGIN';
+  unifiedEnabled?: boolean;
+  migration?: {
+    status: 'UNIFIED_PENDING' | 'UNIFIED_VERIFIED' | 'UNIFIED_ACTIVE' | 'MIGRATION_FAILED';
+    accountId: string;
+    username: string | null;
+    webhookVerified: boolean;
+    identityVerified: boolean;
+    canActivate: boolean;
+    canRollback: boolean;
+    failure: string | null;
+  } | null;
 }
 
 export interface InstagramMedia {
@@ -58,6 +70,9 @@ const OUTCOME_MESSAGES: Record<string, string> = {
   account_in_use: 'integrations.instagram.outcome.account_in_use',
   account_mismatch: 'integrations.instagram.outcome.account_mismatch',
   provider_error: 'integrations.instagram.outcome.provider_error',
+  no_accounts: 'integrations.instagram.outcome.no_accounts',
+  ambiguous_accounts: 'integrations.instagram.outcome.ambiguous_accounts',
+  identity_unverified: 'integrations.instagram.outcome.identity_unverified',
 };
 
 export function instagramOutcomeMessage(outcome: string | null, t: typeof translate = translate): string | null {
@@ -79,8 +94,9 @@ export function instagramStatusLabel(integration: InstagramIntegration, t: typeo
 export function isInstagramAuthorizationUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname === 'www.instagram.com'
-      && url.pathname === '/oauth/authorize' && !url.username && !url.password;
+    const destination = (url.hostname === 'www.instagram.com' && url.pathname === '/oauth/authorize')
+      || (url.hostname === 'www.facebook.com' && url.pathname === '/dialog/oauth');
+    return url.protocol === 'https:' && destination && !url.port && !url.username && !url.password;
   } catch { return false; }
 }
 

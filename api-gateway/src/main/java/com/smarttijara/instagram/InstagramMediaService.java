@@ -45,7 +45,9 @@ public class InstagramMediaService {
             if (cursor != null && !seen.add(cursor)) return partial(imported, pages, cursor, "PAGINATION_LOOP");
             final String pageCursor = cursor;
             JsonNode response;
-            try { response = integrations.call(integration, token -> api.media(integration.accountId(), token, stories, pageCursor)); }
+            try { response = integrations.call(integration, token -> integration.mode()==InstagramConnectionMode.INSTAGRAM_LOGIN
+                    ? api.media(integration.accountId(), token, stories, pageCursor)
+                    : api.media(integration.mode(),integration.accountId(),token,stories,pageCursor)); }
             catch (ResponseStatusException e) {
                 if (pages == 0) throw e;
                 return partial(imported, pages, cursor, e.getStatusCode().value() == 429 ? "RATE_LIMITED" : "PROVIDER_UNAVAILABLE");

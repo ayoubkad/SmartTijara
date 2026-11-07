@@ -17,9 +17,13 @@ public class InstagramOAuthStateStore {
     private final StringRedisTemplate redis;
     private final SecureRandom random = new SecureRandom();
     public String issue(UUID sellerId, long revision) {
+        return issue(sellerId, revision, InstagramConnectionMode.INSTAGRAM_LOGIN);
+    }
+    public String issue(UUID sellerId, long revision, InstagramConnectionMode mode) {
         byte[] bytes = new byte[32]; random.nextBytes(bytes);
         String state = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        redis.opsForValue().set(key(state), sellerId + ":" + revision, Duration.ofMinutes(10));
+        redis.opsForValue().set(key(state), sellerId + ":" + revision
+                + (mode == InstagramConnectionMode.INSTAGRAM_LOGIN ? "" : ":" + mode.name()), Duration.ofMinutes(10));
         return state;
     }
     public Binding consume(String state, String browserCookie) {
@@ -29,13 +33,17 @@ public class InstagramOAuthStateStore {
         String value = redis.opsForValue().getAndDelete(key(state));
         if (value == null) throw new InstagramApiClient.ConnectionFailure("invalid_state");
         try {
-            String[] parts = value.split(":");
-            return new Binding(UUID.fromString(parts[0]), Long.parseLong(parts[1]));
+            String[] parts = value.split(":", -1);
+            if (parts.length != 2 && parts.length != 3) throw new IllegalArgumentException();
+            return new Binding(UUID.fromString(parts[0]), Long.parseLong(parts[1]),
+                    parts.length == 2 ? InstagramConnectionMode.INSTAGRAM_LOGIN : InstagramConnectionMode.valueOf(parts[2]));
         } catch (RuntimeException e) { throw new InstagramApiClient.ConnectionFailure("invalid_state"); }
     }
     static String key(String state) {
         try { return "smarttijara:instagram:oauth:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(state.getBytes(StandardCharsets.UTF_8))); }
         catch (Exception e) { throw new IllegalStateException("OAuth state unavailable."); }
     }
-    public record Binding(UUID sellerId, long revision) {}
+    public record Binding(UUID sellerId, long revision, InstagramConnectionMode mode) {
+        public Binding(UUID sellerId, long revision) { this(sellerId, revision, InstagramConnectionMode.INSTAGRAM_LOGIN); }
+    }
 }

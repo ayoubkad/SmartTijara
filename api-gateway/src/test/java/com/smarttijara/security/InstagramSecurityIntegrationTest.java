@@ -148,6 +148,10 @@ class InstagramSecurityIntegrationTest {
         mvc.perform(get("/api/integrations/instagram")).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/integrations/instagram/connect").cookie(new Cookie("jwt", "test-session"))).andExpect(status().isForbidden());
         mvc.perform(post("/api/integrations/instagram/disconnect").cookie(new Cookie("jwt", "test-session"))).andExpect(status().isForbidden());
+        for (String action : new String[]{"connect/unified","migration/activate","migration/rollback"}) {
+            mvc.perform(post("/api/integrations/instagram/"+action).with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())).andExpect(status().isUnauthorized());
+            mvc.perform(post("/api/integrations/instagram/"+action).cookie(new Cookie("jwt","test-session"))).andExpect(status().isForbidden());
+        }
         verifyNoInteractions(integrations, states);
     }
     @Test void authenticatedReadUsesSellerFromJwtAndRejectsCrossTenantHeader() throws Exception {
@@ -164,6 +168,21 @@ class InstagramSecurityIntegrationTest {
                 .andExpect(status().isSeeOther()).andExpect(redirectedUrl("http://localhost:3000/dashboard/settings?instagram=invalid_state"))
                 .andExpect(header().string("Referrer-Policy", "no-referrer"));
         verify(integrations, never()).connect(any(), any());
+    }
+    @Test void unifiedCallbackStagesWithoutActivationAndDenialStillConsumesBoundState() throws Exception {
+        var binding=new InstagramOAuthStateStore.Binding(sellerId,-1,InstagramConnectionMode.UNIFIED_LOGIN);
+        when(states.consume("private-unified-state","private-cookie")).thenReturn(binding);
+        mvc.perform(get("/api/integrations/instagram/callback").param("state","private-unified-state").param("code","private-code")
+                .cookie(new Cookie("smarttijara_ig_state","private-cookie")))
+                .andExpect(status().isSeeOther()).andExpect(redirectedUrl("http://localhost:3000/dashboard/settings?instagram=unified_pending"));
+        verify(integrations).connect(binding,"private-code");
+        verify(integrations,never()).activateUnified(any());
+        reset(integrations);
+        mvc.perform(get("/api/integrations/instagram/callback").param("state","private-unified-state").param("error","access_denied")
+                .cookie(new Cookie("smarttijara_ig_state","private-cookie")))
+                .andExpect(status().isSeeOther()).andExpect(redirectedUrl("http://localhost:3000/dashboard/settings?instagram=denied"));
+        verify(states,times(2)).consume("private-unified-state","private-cookie");
+        verify(integrations,never()).connect(any(),any());
     }
     @Test void callbackPermissionFailureLogsSafeOutcomeWithoutCodeStateOrCookie() throws Exception {
         var binding = new InstagramOAuthStateStore.Binding(sellerId, -1);
@@ -192,6 +211,16 @@ class InstagramSecurityIntegrationTest {
                 .header("X-Hub-Signature-256", "signed").content("{\"object\":\"instagram\",\"entry\":[]}"))
                 .andExpect(status().isOk());
         verify(inbox).accept(any());
+    }
+    @Test void unifiedWebhookIsPublicAndCsrfExemptButRequiresItsSourceSpecificSignature() throws Exception {
+        mvc.perform(post("/api/integrations/instagram/webhook/unified").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(inbox);
+        when(signature.valid(any(), any(), eq(com.smarttijara.instagram.InstagramConnectionMode.UNIFIED_LOGIN))).thenReturn(true);
+        mvc.perform(post("/api/integrations/instagram/webhook/unified").contentType(MediaType.APPLICATION_JSON)
+                .header("X-Hub-Signature-256", "signed").content("{\"object\":\"instagram\",\"entry\":[]}"))
+                .andExpect(status().isOk());
+        verify(inbox).accept(any(), eq(com.smarttijara.instagram.InstagramConnectionMode.UNIFIED_LOGIN));
     }
     @Test void webhookEntryLogsGeneratedMetadataBeforeChecksAndReturnsExactVerificationChallenge() throws Exception {
         var properties = context.getBean(InstagramProperties.class);
@@ -273,6 +302,7 @@ class InstagramSecurityIntegrationTest {
             var old = new GoogleOAuthSecurityIntegrationTest.TestConfiguration().securityProperties();
             var routes = new ArrayList<>(old.publicRoutes());
             routes.add("GET:/api/integrations/instagram/callback"); routes.add("GET:/api/integrations/instagram/webhook"); routes.add("POST:/api/integrations/instagram/webhook");
+            routes.add("GET:/api/integrations/instagram/webhook/unified"); routes.add("POST:/api/integrations/instagram/webhook/unified");
             routes.add("POST:/api/internal/conversations/ai-turn/claim");
             routes.add("POST:/api/internal/conversations/ai-turn/claim-batch");
             routes.add("POST:/api/internal/conversations/ai-turn/admit");

@@ -71,6 +71,19 @@ class InstagramSecurityTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void unifiedStateRetainsItsServerSideModeInsteadOfBecomingLegacy() {
+        var redis = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        var store = new InstagramOAuthStateStore(redis);
+        String state = "a".repeat(43);
+        UUID seller = UUID.randomUUID();
+        when(values.getAndDelete(InstagramOAuthStateStore.key(state))).thenReturn(seller + ":7:UNIFIED_LOGIN");
+        assertThat(store.consume(state, state).toString()).contains("mode=UNIFIED_LOGIN");
+    }
+
+    @Test
     void webhookSignatureAuthenticatesExactBytesWithParentAppSecret() throws Exception {
         var properties = properties();
         properties.setClientSecret("different-oauth-product-secret");

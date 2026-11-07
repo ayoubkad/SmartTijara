@@ -302,7 +302,7 @@ public class ConversationAiTurnService {
                 SELECT c.checkout_context::text AS context,i.connection_generation FROM conversations c
                 JOIN seller_integrations i ON i.id=c.integration_id AND i.seller_id=c.seller_id
                 WHERE c.seller_id=? AND c.id=? AND c.channel='INSTAGRAM'
-                    AND i.provider='INSTAGRAM' AND i.status='CONNECTED' AND i.token_expires_at>NOW()
+                    AND i.provider='INSTAGRAM' AND i.status='CONNECTED' AND (i.token_expires_at>NOW() OR i.token_non_expiring)
                     AND c.checkout_context IS NOT NULL
                 """, conversation.getSellerId(), conversation.getId());
         if (rows.isEmpty()) return List.of();

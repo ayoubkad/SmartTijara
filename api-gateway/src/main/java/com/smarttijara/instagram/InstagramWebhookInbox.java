@@ -34,16 +34,26 @@ public class InstagramWebhookInbox {
     private final InstagramProperties properties;
     private final AtomicBoolean draining = new AtomicBoolean();
     private ConversationMediaRepository media;
+    private InstagramIntegrationService integrations;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setIntegrations(InstagramIntegrationService integrations) { this.integrations=integrations; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setMedia(ConversationMediaRepository media) { this.media = media; }
 
     public void accept(JsonNode root) {
+        accept(root, InstagramConnectionMode.INSTAGRAM_LOGIN);
+    }
+
+    public void accept(JsonNode root, InstagramConnectionMode source) {
+        if (source == null) throw new IllegalArgumentException("Instagram delivery source is required.");
         if (!"instagram".equals(root.path("object").asText()) || !root.path("entry").isArray()) {
             InstagramWebhookTrace.step(InstagramWebhookTrace.Stage.WEBHOOK_EVENT_CLASSIFIED,
                     InstagramWebhookTrace.Result.INVALID, InstagramWebhookTrace.Reason.INVALID_ENVELOPE);
             throw new IllegalArgumentException("Invalid Instagram envelope.");
         }
+        if (source == InstagramConnectionMode.UNIFIED_LOGIN && !properties.isUnifiedEnabled()) return;
         if (root.path("entry").isEmpty()) InstagramWebhookTrace.step(InstagramWebhookTrace.Stage.WEBHOOK_EVENT_CLASSIFIED,
                 InstagramWebhookTrace.Result.EMPTY_ENVELOPE);
         List<InstagramWebhookTrace.Result> persistence = new ArrayList<>();
@@ -53,16 +63,21 @@ public class InstagramWebhookInbox {
                     classify(entry);
                     String account = entry.path("id").asText("");
                     var integration = store.account(account).orElse(null);
+                    // The integration lock serializes admission with source-epoch changes. No conversation
+                    // locks are taken here; the asynchronous drainer keeps its existing lock order.
+                    if (integration != null) integration = store.lockIngress(integration);
                     if (integration == null) {
                         InstagramWebhookTrace.step(InstagramWebhookTrace.Stage.ACCOUNT_RESOLUTION,
                                 InstagramWebhookTrace.Result.NOT_FOUND, InstagramWebhookTrace.Reason.UNKNOWN_ACCOUNT);
                         skipped(InstagramWebhookTrace.Reason.UNKNOWN_ACCOUNT); continue;
                     }
                     InstagramWebhookTrace.step(InstagramWebhookTrace.Stage.ACCOUNT_RESOLUTION, InstagramWebhookTrace.Result.FOUND);
-                    if (!"CONNECTED".equals(integration.status())) {
+                    // A candidate can prove receipt while legacy credentials are disconnected or expired.
+                    // Its business events remain suppressed until explicit activation selects this source.
+                    if (source == InstagramConnectionMode.INSTAGRAM_LOGIN && !"CONNECTED".equals(integration.status())) {
                         skipped(InstagramWebhookTrace.Reason.DISCONNECTED_INTEGRATION); continue;
                     }
-                    if (integration.expiresAt() == null || !integration.expiresAt().isAfter(Instant.now(clock))) {
+                    if (source == InstagramConnectionMode.INSTAGRAM_LOGIN && expired(integration)) {
                         skipped(InstagramWebhookTrace.Reason.EXPIRED_TOKEN); continue;
                     }
                     InstagramWebhookTrace.step(InstagramWebhookTrace.Stage.SELLER_RESOLUTION,
@@ -95,13 +110,22 @@ public class InstagramWebhookInbox {
                         if (millis <= 0 || millis > Instant.now(clock).plusSeconds(60).toEpochMilli()) {
                             skipped(InstagramWebhookTrace.Reason.INVALID_TIMESTAMP); continue;
                         }
+                        Instant occurredAt = Instant.ofEpochMilli(millis);
+                        if (source == InstagramConnectionMode.UNIFIED_LOGIN) store.observeUnifiedWebhook(integration, occurredAt);
+                        if (!"CONNECTED".equals(integration.status())) {
+                            skipped(InstagramWebhookTrace.Reason.DISCONNECTED_INTEGRATION); continue;
+                        }
+                        if (expired(integration)) { skipped(InstagramWebhookTrace.Reason.EXPIRED_TOKEN); continue; }
+                        if (!store.admitSource(integration, source, occurredAt)) {
+                            skipped(InstagramWebhookTrace.Reason.INACTIVE_SOURCE); continue;
+                        }
                         int inserted = jdbc.update("""
                                 INSERT INTO provider_webhook_inbox(integration_id,integration_generation,provider_message_id,sender_id,content,occurred_at,
-                                    source_kind,source_subtype,attachment_count,attachment_descriptors)
-                                VALUES(?,?,?,?,?,?,?,?,?,?::jsonb) ON CONFLICT(integration_id,provider_message_id) DO NOTHING
-                                """, integration.id(), integration.generation(), mid, sender, content, Timestamp.from(Instant.ofEpochMilli(millis)),
+                                    source_kind,source_subtype,attachment_count,attachment_descriptors,source_connection_mode)
+                                VALUES(?,?,?,?,?,?,?,?,?,?::jsonb,?) ON CONFLICT(integration_id,provider_message_id) DO NOTHING
+                                """, integration.id(), integration.generation(), mid, sender, content, Timestamp.from(occurredAt),
                                 classified.metadata().kind().name(), classified.metadata().subtype().name(), classified.metadata().attachmentCount(),
-                                media == null ? null : media.seal(classified.attachments()));
+                                media == null ? null : media.seal(classified.attachments()),source.name());
                         persistence.add(inserted == 0 ? InstagramWebhookTrace.Result.DUPLICATE : InstagramWebhookTrace.Result.SAVED);
                     }
                 }
@@ -116,6 +140,11 @@ public class InstagramWebhookInbox {
             throw e;
         }
         metrics.counter("instagram.webhook.received").increment();
+    }
+
+    private boolean expired(SellerIntegrationStore.Integration integration) {
+        return !integration.nonExpiring()
+                && (integration.expiresAt() == null || !integration.expiresAt().isAfter(Instant.now(clock)));
     }
 
     private void skipped(InstagramWebhookTrace.Reason reason) {
@@ -161,14 +190,20 @@ public class InstagramWebhookInbox {
                         UUID integrationId = (UUID) row.get("integration_id");
                         // Read connection state before dispatch; no integration lock is held while the conversation is locked.
                         // This avoids deadlock when an outbound authorization failure clears credentials in REQUIRES_NEW.
-                        var integrations = jdbc.queryForList("SELECT seller_id,status,connection_generation,token_expires_at FROM seller_integrations WHERE id=?", integrationId);
-                        if (integrations.isEmpty() || !"CONNECTED".equals(integrations.get(0).get("status"))
-                                || !row.get("integration_generation").equals(integrations.get(0).get("connection_generation"))
-                                || integrations.get(0).get("token_expires_at") == null
-                                || !((Timestamp) integrations.get(0).get("token_expires_at")).toInstant().isAfter(Instant.now(clock))) {
+                        var connections = jdbc.queryForList("SELECT seller_id,status,connection_generation,token_expires_at,token_non_expiring,connection_mode FROM seller_integrations WHERE id=?", integrationId);
+                        if (connections.isEmpty() || !"CONNECTED".equals(connections.get(0).get("status"))
+                                || !row.get("integration_generation").equals(connections.get(0).get("connection_generation"))
+                                || (!Boolean.TRUE.equals(connections.get(0).get("token_non_expiring"))
+                                    && (connections.get(0).get("token_expires_at") == null
+                                        || !((Timestamp) connections.get(0).get("token_expires_at")).toInstant().isAfter(Instant.now(clock))))) {
                             jdbc.update("UPDATE provider_webhook_inbox SET status='IGNORED',content='',attachment_descriptors=NULL WHERE id=?", id); return true;
                         }
-                        UUID sellerId = (UUID) integrations.get(0).get("seller_id");
+                        UUID sellerId = (UUID) connections.get(0).get("seller_id");
+                        String eventSource=(String)row.getOrDefault("source_connection_mode","INSTAGRAM_LOGIN");
+                        String activeSource=(String)connections.get(0).getOrDefault("connection_mode","INSTAGRAM_LOGIN");
+                        if (!eventSource.equals(activeSource) && (integrations==null || !integrations.verifyRecipient(sellerId,
+                                ((Number)connections.get(0).get("connection_generation")).longValue(),(String)row.get("sender_id"))))
+                            throw new IllegalStateException("Instagram participant identity is not verified.");
                         var metadata = InstagramSourceMetadata.fromStored((String) row.get("source_kind"),
                                 (String) row.get("source_subtype"), row.get("attachment_count") == null ? null
                                         : ((Number) row.get("attachment_count")).intValue(), (String) row.get("content"));

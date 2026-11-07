@@ -682,6 +682,25 @@ class CheckoutContextPostgresTest {
         assertThat(count("orders")).isEqualTo(1);assertThat(count("seller_order_notifications")).isEqualTo(1);
         assertThat(stock()).isEqualTo(19);
     }
+    @ParameterizedTest @ValueSource(booleans={false,true})
+    void unifiedTokenLifecyclePreservesReviewedCheckoutOrderAndNotificationIdempotence(boolean nonExpiring) {
+        jdbc.update("""
+                UPDATE seller_integrations SET connection_mode='UNIFIED_LOGIN',token_non_expiring=?,
+                    token_expires_at=CASE WHEN ? THEN NULL ELSE NOW()+INTERVAL '1 day' END WHERE id=?
+                """,nonExpiring,nonExpiring,integration);
+        var context=prepared();
+        assertReason(()->orders.createOrder(command(context.checkoutId())),"CHECKOUT_CONFIRMATION_REQUIRED");
+        summarySent(context);claim("oui");approve(context);
+        var first=orders.createOrder(command(context.checkoutId()));
+        var retry=orders.createOrder(command(context.checkoutId()));
+        assertThat(retry.id()).isEqualTo(first.id());
+        assertThat(retry.duplicate()).isTrue();
+        assertThat(count("orders")).isEqualTo(1);
+        assertThat(count("seller_order_notifications")).isEqualTo(1);
+        assertThat(stock()).isEqualTo(19);
+        assertThat(jdbc.queryForObject("SELECT integration_id FROM conversations WHERE id=?",UUID.class,conversation)).isEqualTo(integration);
+        verifyNoInteractions(transport);
+    }
     @ParameterizedTest @ValueSource(strings={"UNKNOWN_EVENT","UNSUPPORTED_MEDIA"})
     void shortDarijaConfirmationCannotIgnoreNonTextSourceInSameBatch(String sourceKind) {
         var context=prepared();summarySent(context);claim("اه");

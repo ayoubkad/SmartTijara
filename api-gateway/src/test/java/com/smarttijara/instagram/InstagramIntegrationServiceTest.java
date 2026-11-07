@@ -278,6 +278,93 @@ class InstagramIntegrationServiceTest {
         assertThat(nearExpiry.generation()).isEqualTo(5L);
     }
 
+    @Test
+    void unifiedAuthorizationStagesSeparateCredentialWithoutReplacingLegacyOrDispatchingImport() {
+        properties.setUnifiedEnabled(true);
+        var profile = new InstagramApiClient.Profile("17841401", "merchant", "PROFESSIONAL");
+        var token = new InstagramApiClient.UnifiedToken("bis-user-token",now.plusSeconds(3600),false,
+                List.of("instagram_basic","instagram_manage_messages"),"1234");
+        when(api.exchangeUnifiedCode("unified-code")).thenReturn(token);
+        when(api.assignedAccounts(token.value())).thenReturn(List.of(profile));
+        when(store.customerIds(id)).thenReturn(List.of("12345"));
+        when(api.unifiedParticipants(profile.accountId(),token.value())).thenReturn(java.util.Set.of("12345"));
+        when(cipher.encrypt(token.value(),connected.encryptionContext()+":UNIFIED_LOGIN")).thenReturn("encrypted-bisu");
+        when(store.stageUnified(any(),eq(profile),eq("encrypted-bisu"),eq(token.expiresAt()),eq(false),eq("1234"),anyList(),eq(true),eq(now))).thenReturn(connected);
+        assertThat(service.connect(new InstagramOAuthStateStore.Binding(seller,3,InstagramConnectionMode.UNIFIED_LOGIN),"unified-code")).isEqualTo(connected);
+        verify(api).subscribeUnified(profile.accountId(),token.value());
+        verify(store,never()).save(any(),anyLong(),any(),anyString(),any(),anyList());
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void unifiedAuthorizationWithDisconnectedLegacyMarksIdentityVerifiedEvenIfParticipantsFails() {
+        properties.setUnifiedEnabled(true);
+        var disconnectedLegacy = new SellerIntegrationStore.Integration(id, seller, "17841401", "merchant", "BUSINESS",
+                "encrypted-test-token", now.plusSeconds(3600), InstagramApiClient.SCOPES, "DISCONNECTED", 3, now, 5);
+        when(store.seller(seller)).thenReturn(Optional.of(disconnectedLegacy));
+        when(store.customerIds(id)).thenReturn(List.of("12345"));
+        var profile = new InstagramApiClient.Profile("17841401", "merchant", "PROFESSIONAL");
+        var token = new InstagramApiClient.UnifiedToken("bis-user-token", now.plusSeconds(3600), false,
+                List.of("instagram_basic", "instagram_manage_messages"), "1234");
+        when(api.exchangeUnifiedCode("unified-code")).thenReturn(token);
+        when(api.assignedAccounts(token.value())).thenReturn(List.of(profile));
+        when(api.unifiedParticipants(profile.accountId(), token.value())).thenThrow(new RuntimeException("API error"));
+        when(cipher.encrypt(token.value(), disconnectedLegacy.encryptionContext() + ":UNIFIED_LOGIN")).thenReturn("encrypted-bisu");
+        when(store.stageUnified(any(), eq(profile), eq("encrypted-bisu"), eq(token.expiresAt()), eq(false), eq("1234"), anyList(), eq(true), eq(now)))
+                .thenReturn(disconnectedLegacy);
+
+        assertThat(service.connect(new InstagramOAuthStateStore.Binding(seller, 3, InstagramConnectionMode.UNIFIED_LOGIN), "unified-code"))
+                .isEqualTo(disconnectedLegacy);
+        verify(api).subscribeUnified(profile.accountId(), token.value());
+    }
+
+    @Test
+    void unifiedAuthorizationWithEmptyCustomerHistoryMarksIdentityVerified() {
+        properties.setUnifiedEnabled(true);
+        var profile = new InstagramApiClient.Profile("17841401", "merchant", "PROFESSIONAL");
+        var token = new InstagramApiClient.UnifiedToken("bis-user-token", now.plusSeconds(3600), false,
+                List.of("instagram_basic", "instagram_manage_messages"), "1234");
+        when(api.exchangeUnifiedCode("unified-code")).thenReturn(token);
+        when(api.assignedAccounts(token.value())).thenReturn(List.of(profile));
+        when(store.customerIds(id)).thenReturn(List.of());
+        when(cipher.encrypt(token.value(), connected.encryptionContext() + ":UNIFIED_LOGIN")).thenReturn("encrypted-bisu");
+        when(store.stageUnified(any(), eq(profile), eq("encrypted-bisu"), eq(token.expiresAt()), eq(false), eq("1234"), anyList(), eq(true), eq(now)))
+                .thenReturn(connected);
+
+        assertThat(service.connect(new InstagramOAuthStateStore.Binding(seller, 3, InstagramConnectionMode.UNIFIED_LOGIN), "unified-code"))
+                .isEqualTo(connected);
+    }
+
+    @Test
+    void multipleNewAssignmentsAreRejectedAndNeverSubscribed() {
+        properties.setUnifiedEnabled(true);
+        when(store.seller(seller)).thenReturn(Optional.empty());
+        var token = new InstagramApiClient.UnifiedToken("bis-user-token",now.plusSeconds(3600),false,List.of(),"1234");
+        when(api.exchangeUnifiedCode("code")).thenReturn(token);
+        when(api.assignedAccounts(token.value())).thenReturn(List.of(new InstagramApiClient.Profile("1","a","PROFESSIONAL"),new InstagramApiClient.Profile("2","b","PROFESSIONAL")));
+        assertThatThrownBy(()->service.connect(new InstagramOAuthStateStore.Binding(seller,-1,InstagramConnectionMode.UNIFIED_LOGIN),"code"))
+                .isInstanceOfSatisfying(InstagramApiClient.ConnectionFailure.class,e->assertThat(e.outcome()).isEqualTo("ambiguous_accounts"));
+        verify(api,never()).subscribeUnified(anyString(),anyString());
+        verifyNoInteractions(cipher,events);
+    }
+
+    @Test
+    void explicitlyNonExpiringUnifiedCredentialUsesFacebookTransportAndIsNeverInstagramRefreshed() {
+        properties.setUnifiedEnabled(true);
+        connected = new SellerIntegrationStore.Integration(id,seller,"17841401","merchant","PROFESSIONAL","encrypted-test-token",null,
+                List.of("instagram_basic","instagram_manage_messages"),"CONNECTED",3,now,5,InstagramConnectionMode.UNIFIED_LOGIN,true);
+        when(store.seller(seller)).thenReturn(Optional.of(connected));
+        when(store.connected()).thenReturn(List.of(connected));
+        when(cipher.decrypt(connected.ciphertext(),connected.encryptionContext())).thenReturn("bisu");
+        when(api.sendText(InstagramConnectionMode.UNIFIED_LOGIN,"17841401","12345","Reply","bisu")).thenReturn("unified.mid");
+        assertThat(service.sendText(seller,id,"12345","Reply",now)).isEqualTo("unified.mid");
+        service.renewTokens();
+        verify(api).unifiedTokenMetadata("bisu");
+        verify(api,never()).refresh(anyString(),anyList());
+        verify(api,never()).profile(anyString());
+        verify(store,never()).invalidate(any(),anyString());
+    }
+
     private SellerIntegrationStore.Integration integration(UUID owner, Instant expires, Instant updated) {
         return new SellerIntegrationStore.Integration(id, owner, "17841401", "merchant", "BUSINESS", "encrypted-test-token",
                 expires, InstagramApiClient.SCOPES, "CONNECTED", 3, updated, 5);

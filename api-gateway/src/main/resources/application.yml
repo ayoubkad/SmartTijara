@@ -116,6 +116,13 @@ smarttijara:
     client-id: ${IG_APP_ID:}
     client-secret: ${IG_APP_SECRET:}
     api-version: ${IG_GRAPH_API_VERSION:}
+    unified-enabled: ${IG_UNIFIED_ENABLED:false}
+    meta-app-id: ${IG_META_APP_ID:}
+    meta-app-secret: ${IG_META_APP_SECRET:${META_APP_SECRET:}}
+    unified-config-id: ${IG_UNIFIED_CONFIG_ID:}
+    unified-api-version: ${IG_UNIFIED_GRAPH_API_VERSION:v26.0}
+    unified-non-expiring-tokens: ${IG_UNIFIED_NON_EXPIRING_TOKENS:false}
+    unified-source-routing-verified: ${IG_UNIFIED_SOURCE_ROUTING_VERIFIED:false}
     redirect-uri: ${IG_REDIRECT_URI:}
     settings-uri: ${IG_SETTINGS_URI:http://localhost:3000/dashboard/settings}
     webhook-verify-token: ${IG_WEBHOOK_VERIFY_TOKEN:}
@@ -161,6 +168,8 @@ smarttijara:
       - GET:/api/integrations/instagram/callback
       - GET:/api/integrations/instagram/webhook
       - POST:/api/integrations/instagram/webhook
+      - GET:/api/integrations/instagram/webhook/unified
+      - POST:/api/integrations/instagram/webhook/unified
     tenant-header-name: X-Tenant-ID
     seller-header-name: X-Seller-ID
     request-id-header-name: X-Request-ID

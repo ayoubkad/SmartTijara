@@ -71,7 +71,8 @@ public class SecurityConfig {
                                 "/api/chat/webhook/**",
                                 "/api/internal/**",
                                 "/api/webhook/notify-seller",
-                                "/api/integrations/instagram/webhook"
+                                "/api/integrations/instagram/webhook",
+                                "/api/integrations/instagram/webhook/unified"
                         ))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)

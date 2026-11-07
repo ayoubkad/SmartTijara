@@ -591,7 +591,7 @@ public class CheckoutContextService {
         var integration = jdbc.queryForList("""
                 SELECT provider_account_id,connection_generation,updated_at FROM seller_integrations
                 WHERE id=? AND seller_id=? AND provider='INSTAGRAM' AND status='CONNECTED'
-                    AND token_expires_at>NOW()
+                    AND (token_expires_at>NOW() OR token_non_expiring)
                 FOR SHARE
                 """, conversation.getIntegrationId(), request.sellerId());
         if (integration.isEmpty()) throw rejected("CHECKOUT_CONNECTION_CHANGED");

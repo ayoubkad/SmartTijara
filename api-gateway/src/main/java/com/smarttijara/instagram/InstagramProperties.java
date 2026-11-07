@@ -23,6 +23,13 @@ public class InstagramProperties {
     private String redirectUri = "";
     private String settingsUri = "http://localhost:3000/dashboard/settings";
     private String apiVersion = "";
+    private boolean unifiedEnabled;
+    private String metaAppId = "";
+    private String metaAppSecret = "";
+    private String unifiedConfigId = "";
+    private String unifiedApiVersion = "";
+    private boolean unifiedNonExpiringTokens;
+    private boolean unifiedSourceRoutingVerified;
     private boolean mediaEnabled = true;
     private int mediaMaxBytes = 8_000_000;
     private long mediaMaxPixels = 40_000_000;
@@ -48,6 +55,9 @@ public class InstagramProperties {
         }
         validateUri(redirectUri, "/api/integrations/instagram/callback");
         validateUri(settingsUri, "/dashboard/settings");
+        if (unifiedEnabled && (!metaAppId.matches("[0-9]+") || metaAppSecret.isBlank()
+                || !unifiedConfigId.matches("[0-9]+") || !unifiedApiVersion.matches("v[0-9]+\\.[0-9]+")))
+            throw new IllegalStateException("Unified Login requires explicit Meta app credentials, configuration ID and API version.");
     }
 
     static void validateUri(String raw, String path) {
