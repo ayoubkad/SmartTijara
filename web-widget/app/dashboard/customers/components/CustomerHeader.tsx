@@ -108,7 +108,7 @@ export const CustomerHeader = memo(function CustomerHeader({
             conversation.status === 'HUMAN_TAKEN' ? onRelease : onTakeover
           }
           disabled={isUpdating}
-          className={`${styles.primaryAction} ${primaryInMobileFooter ? styles.desktopTakeover : ''}`}
+          className={`${styles.primaryAction} ${primaryInMobileFooter ? styles.desktopTakeover : ''} ${conversation.status !== 'HUMAN_TAKEN' ? styles.hiddenWhenAiHandling : ''}`}
           aria-label={primaryLabel}
           title={primaryLabel}
         >

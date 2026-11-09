@@ -3022,16 +3022,53 @@ body:has(> .landing) {
 [dir="ltr"] .landing { font-family: var(--font-inter), var(--font-arabic), system-ui, sans-serif; }
 .landing-language { flex: 0 0 auto; }
 .landing-language .locale-selector {
-  --locale-border: var(--landing-nav-glass-rim);
-  --locale-background: rgba(216, 255, 232, .045);
-  --locale-hover: var(--landing-nav-glass-hover);
-  --locale-hover-border: rgba(127, 226, 169, .38);
-  --locale-focus: var(--landing-emerald-bright);
-  --locale-icon: var(--landing-muted-on-dark);
-  color: var(--landing-text-light);
+  flex: 0 0 auto;
 }
-.landing-language .locale-selector select { font-size: 13px; }
-.landing-language option { color: #192b24; background: #fff; }
+.landing-language .locale-selector__trigger {
+  border-color: var(--landing-nav-glass-rim, rgba(255, 255, 255, 0.15));
+  background-color: rgba(216, 255, 232, .045);
+  color: var(--landing-text-light, #ffffff);
+  box-shadow: none;
+}
+.landing-language .locale-selector__trigger:hover {
+  background-color: var(--landing-nav-glass-hover, rgba(255, 255, 255, 0.08));
+  border-color: rgba(127, 226, 169, .38);
+}
+.landing-language .locale-selector__trigger:focus-visible,
+.landing-language .locale-selector__trigger[data-open="true"] {
+  border-color: var(--landing-emerald-bright, #10B981);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+.landing-language .locale-selector__icon { color: rgba(255, 255, 255, 0.7); }
+.landing-language .locale-selector__chevron { color: rgba(255, 255, 255, 0.7); }
+.landing-language .locale-selector__menu {
+  background-color: #0E352B;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+}
+.landing-language .locale-selector__menu-header { color: rgba(255, 255, 255, 0.5); }
+.landing-language .locale-selector__option {
+  color: rgba(255, 255, 255, 0.85);
+}
+.landing-language .locale-selector__option:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+.landing-language .locale-selector__option.is-selected {
+  background-color: rgba(127, 226, 169, 0.15);
+  color: #7FE2A9;
+}
+.landing-language .locale-selector__badge {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.7);
+}
+.landing-language .locale-selector__option.is-selected .locale-selector__badge {
+  background-color: rgba(127, 226, 169, 0.2);
+  color: #7FE2A9;
+}
+.landing-language .locale-selector__check {
+  color: #7FE2A9;
+}
 @media (max-width: 1200px) {
   .landing-nav { gap: 12px; }
   .landing-nav-links, .landing-nav-actions { gap: 16px; }
@@ -3040,7 +3077,6 @@ body:has(> .landing) {
   .landing-nav { gap: 8px; padding-inline: 12px; }
   .landing-brand { gap: 7px; font-size: 16px; }
   .landing-brand-mark { width: 28px; height: 28px; }
-  .landing-language .locale-selector { inline-size: 5.5rem; }
-  .landing-language .locale-selector select { font-size: 12px; padding-inline: .625rem 1.625rem; }
+  .landing-language .locale-selector__trigger { font-size: 12px; padding-inline: .5rem; gap: .375rem; }
   .landing-language .locale-selector__icon { display: none; }
 }

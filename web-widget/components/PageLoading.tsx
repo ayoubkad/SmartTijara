@@ -9,8 +9,8 @@ interface PageLoadingProps {
 export function PageLoading({ title, withSidebar = false }: PageLoadingProps) {
   const { t } = useI18n();
   return (
-    <div className="flex min-h-screen bg-slate-50" aria-busy="true" aria-live="polite">
-      {withSidebar && <div className="hidden w-64 border-e border-slate-200 bg-slate-900 lg:block" />}
+    <div className="flex min-h-screen bg-background" aria-busy="true" aria-live="polite">
+      {withSidebar && <div className="hidden w-64 border-e border-sidebar-border bg-sidebar lg:block" />}
       <main className="mx-auto w-full max-w-7xl space-y-6 p-6 sm:p-8">
         <span className="sr-only">{title ?? t('navigation.loading')}</span>
         <div className="skeleton h-8 w-52" />

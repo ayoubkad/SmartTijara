@@ -56,7 +56,7 @@ export const ConversationRow = memo(function ConversationRow({
             {conversation.lastMessage ? (
               <p className={styles.previewText}>
                 {senderLabel && <><bdi className={styles.previewSource}>{senderLabel}:</bdi>{' '}</>}
-                <bdi dir="auto">{conversation.lastMessage}</bdi>
+                <bdi dir="auto" style={{ unicodeBidi: 'plaintext' }}>{conversation.lastMessage}</bdi>
               </p>
             ) : (
               <span className={styles.previewText}>{t("customers.ui.aucun_message")}</span>

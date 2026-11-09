@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import { EmptyState } from '@/components/EmptyState';
+import { ProductsSkeleton } from '@/components/skeletons/ProductsSkeleton';
 
 interface PageResponse<T> {
   content: T[];
@@ -289,14 +290,7 @@ export default function ProductsPage() {
   }, []);
 
   if (isInitialLoading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh]">
-        <div className="rounded-lg border border-border bg-white p-4 shadow-sm">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        </div>
-        <p className="mt-4 text-sm font-medium text-muted-foreground">{t('products.loading')}</p>
-      </div>
-    );
+    return <ProductsSkeleton />;
   }
 
   return (

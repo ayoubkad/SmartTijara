@@ -45,7 +45,7 @@ export const ChatBubble = memo(function ChatBubble({
             ))}
           </div>
         )}
-        <div dir="auto" className={styles.messageContent}>
+        <div dir="auto" style={{ unicodeBidi: 'plaintext' }} className={styles.messageContent}>
           <MarkdownText content={message.content} />
         </div>
         <div className={styles.messageMetadata}>

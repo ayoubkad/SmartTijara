@@ -256,21 +256,39 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <a href="#dashboard-main" className="skip-link">{t('navigation.skip')}</a>
       {/* Sidebar - Desktop */}
       <aside
-        className={`commerce-sidebar relative z-40 hidden shrink-0 flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex ${
+        className={`commerce-sidebar relative z-40 hidden shrink-0 flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] will-change-[width] ${
           isCollapsed ? 'w-20' : 'w-60'
         }`}
       >
-        <div className={`p-5 flex items-center gap-3 ${isCollapsed ? 'justify-center' : ''}`}>
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-sidebar-primary shadow-sm">
-            <Store className="h-6 w-6 text-white" />
-          </div>
+        <div className={`p-4 flex items-center border-b border-sidebar-border/50 ${isCollapsed ? 'justify-center p-3' : 'justify-between'}`}>
+          <button
+            type="button"
+            onClick={isCollapsed ? toggleSidebar : undefined}
+            className={`flex items-center gap-3 text-start min-w-0 transition-opacity ${isCollapsed ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
+            title={isCollapsed ? t('navigation.expand') : undefined}
+            tabIndex={isCollapsed ? 0 : -1}
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-sidebar-primary shadow-sm transition-transform hover:scale-105">
+              <Store className="h-6 w-6 text-white" />
+            </div>
+            {!isCollapsed && (
+              <span className="truncate text-xl font-semibold tracking-tight text-sidebar-foreground">SmartTijara</span>
+            )}
+          </button>
           {!isCollapsed && (
-            <span className="text-xl font-semibold tracking-tight text-sidebar-foreground">SmartTijara</span>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="commerce-sidebar-header-toggle"
+              aria-label={t('navigation.collapse')}
+              title={t('navigation.collapse')}
+            >
+              <ChevronLeft className="h-4.5 w-4.5 rtl:rotate-180" aria-hidden="true" />
+            </button>
           )}
         </div>
 
         <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label={t('navigation.main')}>
-          {!isCollapsed && <p className="commerce-nav-label">{t('navigation.commerce')}</p>}
           {navItems.map((item) => {
             const itemSegment = item.href === '/dashboard'
               ? null
@@ -278,28 +296,17 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             const isActive = mounted && (itemSegment === null ? segment === null : segment === itemSegment);
 
             return (
-              <React.Fragment key={item.href}>
-                {item.href === '/dashboard/personalization' && !isCollapsed && <p className="commerce-nav-label commerce-nav-label--section">{t('navigation.configuration')}</p>}
-                <SidebarItem
-                  icon={item.icon}
-                  label={item.label}
-                  href={item.href}
-                  isActive={isActive}
-                  isCollapsed={isCollapsed}
-                />
-              </React.Fragment>
+              <SidebarItem
+                key={item.href}
+                icon={item.icon}
+                label={item.label}
+                href={item.href}
+                isActive={isActive}
+                isCollapsed={isCollapsed}
+              />
             );
           })}
         </nav>
-
-        <button
-          onClick={toggleSidebar}
-          className="commerce-sidebar-toggle"
-          aria-label={isCollapsed ? t('navigation.expand') : t('navigation.collapse')}
-          aria-pressed={isCollapsed}
-        >
-          {isCollapsed ? <ChevronRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" /> : <><ChevronLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" /><span>{t('navigation.collapse')}</span></>}
-        </button>
 
         <div className="space-y-2 border-t border-sidebar-border p-4">
           <button
@@ -425,7 +432,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         style={{ '--shell-header-height': 'calc(56px + var(--whatsapp-banner-height, 0px))' } as React.CSSProperties}
         ref={(node) => { if (node) node.inert = isMobileMenuOpen; }}
       >
-        <header className={`commerce-shell-header z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-card ${isConversationWorkspace ? 'commerce-shell-header--conversation gap-2 px-3 lg:px-6' : 'px-4 lg:px-8'}`}>
+        <header className="commerce-shell-header sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between border-b border-slate-200/80 bg-background/85 px-4 backdrop-blur-md shadow-[0_1px_3px_0_rgba(15,61,62,0.04)] lg:px-8">
           <div className="flex min-w-0 items-center gap-2 sm:gap-4">
             <button
               ref={mobileNavigationOpenerRef}
@@ -437,17 +444,29 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             >
               <Menu className="h-6 w-6" />
             </button>
+
+            {/* Desktop Sidebar Toggle */}
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="commerce-sidebar-toggle hidden lg:flex"
+              aria-label={isCollapsed ? t('navigation.expand') : t('navigation.collapse')}
+              aria-pressed={isCollapsed}
+              title={isCollapsed ? t('navigation.expand') : t('navigation.collapse')}
+            >
+              <Menu className="h-4.5 w-4.5" aria-hidden="true" />
+            </button>
+
             <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
               <span className={`hidden shrink-0 ${isConversationWorkspace ? 'md:inline' : 'sm:inline'}`}>{t('navigation.workspace')}<span aria-hidden="true" className="ms-2">/</span></span>
               {isConversationWorkspace ? <h1 className="truncate text-sm font-semibold text-foreground">{t('customers.ui.conversations')}</h1> : <span className="truncate font-medium text-foreground">{navItems.find(item => item.href === (segment ? `/dashboard/${segment}` : '/dashboard'))?.label}</span>}
             </div>
           </div>
 
-          <div className={`flex items-center ${isConversationWorkspace ? 'shrink-0 gap-1 sm:gap-3' : 'gap-2 sm:gap-4'}`}>
-            {isConversationWorkspace && <div id="dashboard-page-actions" className="contents" />}
+          <div className="flex items-center gap-2 sm:gap-4">
             <LanguageSelector />
-            <Link href="/dashboard/settings" aria-label={t('navigation.storeSettings')} className={`${isConversationWorkspace ? 'hidden sm:flex' : 'flex'} min-h-11 items-center gap-3 rounded-lg ps-2 group cursor-pointer`}>
-              <div className={`${isConversationWorkspace ? 'hidden' : 'hidden sm:block'} text-end`}>
+            <Link href="/dashboard/settings" aria-label={t('navigation.storeSettings')} className="flex min-h-11 items-center gap-3 rounded-lg ps-2 group cursor-pointer">
+              <div className="hidden sm:block text-end">
                 {sellerName ? (
                   <p className="max-w-40 truncate text-sm font-semibold text-foreground transition-colors group-hover:text-primaire">{sellerName || t('navigation.admin')}</p>
                 ) : (
@@ -464,7 +483,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
         <WhatsAppDegradedMode />
 
-        <main id="dashboard-main" tabIndex={-1} className="custom-scrollbar relative flex-1 overflow-y-auto bg-background focus:outline-none">
+        <main id="dashboard-main" tabIndex={-1} className="custom-scrollbar relative flex-1 overflow-y-auto bg-background pb-10 focus:outline-none">
           {children}
         </main>
       </div>

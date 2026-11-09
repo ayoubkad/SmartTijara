@@ -3,6 +3,7 @@
 import { useI18n } from '@/lib/i18n';
 
 import { PageHeader, Button, Input, Badge } from '@/components/ui/commerce';
+import { SettingsSkeleton } from '@/components/skeletons/SettingsSkeleton';
 import React, { useEffect, useState, useTransition } from 'react';
 import api, { authStorage, ProfileResponse, UpdateProfileRequest } from '@/lib/api';
 import { fetchSellerProfile } from '@/lib/sellerProfile';
@@ -19,7 +20,9 @@ import {
   CheckCircle2,
   AlertCircle,
   Link2,
-  CreditCard
+  CreditCard,
+  Info,
+  Lock
 } from 'lucide-react';
 
 
@@ -36,6 +39,7 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [activeSection, setActiveSection] = useState<'channel-connections' | 'profile-details' | 'subscription-plan'>('channel-connections');
 
   // Helper to format Moroccan/Intl numbers for display (e.g., 212658957078 -> 0658 95 70 78)
   const formatPhoneForDisplay = (val: string) => {
@@ -48,12 +52,40 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
+    const handleScroll = () => {
+      const sections = ['channel-connections', 'profile-details', 'subscription-plan'] as const;
+      for (const sectionId of sections) {
+        const el = document.getElementById(sectionId);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.top <= 200 && rect.bottom >= 100) {
+            setActiveSection(sectionId);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  const scrollToSection = (e: React.MouseEvent<HTMLAnchorElement>, sectionId: 'channel-connections' | 'profile-details' | 'subscription-plan') => {
+    e.preventDefault();
+    setActiveSection(sectionId);
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      window.history.replaceState(null, '', `#${sectionId}`);
+    }
+  };
+
+  useEffect(() => {
     const controller = new AbortController();
     setProfile(null);
     setError(null);
     setSuccess(null);
     setIsLoading(true);
-    void fetchSellerProfile(false, { signal: controller.signal }).then((profile) => {
+    void fetchSellerProfile(false, { force: true, signal: controller.signal }).then((profile) => {
       if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
       setProfile(profile);
       setFormData({
@@ -111,12 +143,7 @@ export default function SettingsPage() {
   }
 
   if (isLoading) {
-    return (
-      <div className="flex min-h-[60vh] flex-col items-center justify-center">
-        <Loader2 className="h-10 w-10 animate-spin text-primary" />
-        <p className="mt-4 text-muted-foreground font-medium">{translate('settings.loading')}</p>
-      </div>
-    );
+    return <SettingsSkeleton />;
   }
 
   return (
@@ -125,9 +152,42 @@ export default function SettingsPage() {
 
       <div className="commerce-settings-grid">
         <nav className="commerce-settings-nav" aria-label={translate('settings.sections')}>
-          <a href="#channel-connections"><Link2 className="h-4 w-4" aria-hidden="true" />{translate('settings.connections')}</a>
-          <a href="#profile-details"><User className="h-4 w-4" aria-hidden="true" />{translate('settings.profile')}</a>
-          <a href="#subscription-plan"><CreditCard className="h-4 w-4" aria-hidden="true" />{translate('settings.subscription')}</a>
+          <a
+            href="#channel-connections"
+            onClick={(e) => scrollToSection(e, 'channel-connections')}
+            className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+              activeSection === 'channel-connections'
+                ? 'bg-[#0F3D3E]/8 text-[#0F3D3E] font-semibold border-s-2 border-[#0F3D3E]'
+                : 'text-muted-foreground hover:bg-[#E3EFEF] hover:text-[#0F3D3E]'
+            }`}
+          >
+            <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{translate('settings.connections')}</span>
+          </a>
+          <a
+            href="#profile-details"
+            onClick={(e) => scrollToSection(e, 'profile-details')}
+            className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+              activeSection === 'profile-details'
+                ? 'bg-[#0F3D3E]/8 text-[#0F3D3E] font-semibold border-s-2 border-[#0F3D3E]'
+                : 'text-muted-foreground hover:bg-[#E3EFEF] hover:text-[#0F3D3E]'
+            }`}
+          >
+            <User className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{translate('settings.profile')}</span>
+          </a>
+          <a
+            href="#subscription-plan"
+            onClick={(e) => scrollToSection(e, 'subscription-plan')}
+            className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+              activeSection === 'subscription-plan'
+                ? 'bg-[#0F3D3E]/8 text-[#0F3D3E] font-semibold border-s-2 border-[#0F3D3E]'
+                : 'text-muted-foreground hover:bg-[#E3EFEF] hover:text-[#0F3D3E]'
+            }`}
+          >
+            <CreditCard className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{translate('settings.subscription')}</span>
+          </a>
         </nav>
 
         {/* Main Content Area */}
@@ -162,10 +222,10 @@ export default function SettingsPage() {
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <label htmlFor="name" className="text-sm font-medium text-muted-foreground">
+                  <label htmlFor="name" className="text-sm font-medium text-slate-700">
                     {translate('auth.name')}</label>
                   <div className="relative group">
-                    <User className="absolute start-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
+                    <User className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 transition-colors group-focus-within:text-[#0F3D3E] pointer-events-none" />
                     <Input
                       id="name"
                       name="name"
@@ -173,47 +233,53 @@ export default function SettingsPage() {
                       required
                       value={formData.name}
                       onChange={handleInputChange}
-                      className="input-premium ps-12 rtl:ps-4 rtl:pe-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
+                      className="input-premium ps-10 w-full"
                       placeholder={translate('settings.namePlaceholder')}
                     />
                   </div>
                 </div>
 
                 <div className="space-y-2">
-                  <label htmlFor="email" className="text-sm font-medium text-muted-foreground">
+                  <label htmlFor="email" className="text-sm font-medium text-slate-700">
                     {translate('auth.email')}</label>
                   <div className="relative">
-                    <Mail className="absolute start-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
+                    <Mail className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                     <Input
                       id="email"
                       type="email" dir="ltr"
                       readOnly
                       value={profile?.email || ''}
                       aria-describedby="email-help"
-                      className="input-premium ps-12 rtl:ps-4 rtl:pe-12 text-muted-foreground"
+                      className="input-premium ps-10 pe-10 w-full cursor-not-allowed select-all"
                     />
+                    <Lock className="absolute end-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                   </div>
-                  <p id="email-help" className="text-xs font-medium text-muted-foreground">{translate('settings.emailHint')}</p>
+                  <p id="email-help" className="text-xs text-slate-400 mt-1.5 flex items-center gap-1.5">
+                    <Lock className="h-3 w-3 shrink-0 text-slate-400" />
+                    <span>{translate('settings.emailHint')}</span>
+                  </p>
                 </div>
 
                 <div className="space-y-2 sm:col-span-2">
-                  <label htmlFor="personalPhone" className="text-sm font-medium text-muted-foreground">
-                    {translate('settings.whatsappPhone')}</label>
-                  <div className="relative group">
-                    <Phone className="absolute start-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground transition-colors group-focus-within:text-primary" />
+                  <label htmlFor="personalPhone" className="text-sm font-medium text-slate-700">
+                    <bdi>{translate('settings.whatsappPhone')}</bdi>
+                  </label>
+                  <div className="relative group" dir="ltr">
+                    <Phone className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 transition-colors group-focus-within:text-[#0F3D3E] pointer-events-none" />
                     <Input
                       id="personalPhone"
                       name="personalPhone"
                       type="tel" dir="ltr"
                       value={formData.personalPhone}
                       onChange={handleInputChange}
-                      className="input-premium ps-12 rtl:ps-4 rtl:pe-12 w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-primary/15 focus:border-primary transition-[background-color,border-color,color,box-shadow,opacity]"
+                      className="input-premium font-mono tabular-nums ps-10 w-full"
                       placeholder="+212600000000"
                     />
                   </div>
                   {formData.personalPhone && (
-                     <p className="text-xs text-muted-foreground flex items-center gap-1.5 mt-1">
-                        {translate('settings.phoneDisplay')}<span className="font-bold text-foreground"><bdi dir="ltr">{formatPhoneForDisplay(formData.personalPhone)}</bdi></span>
+                     <p className="text-xs text-muted-foreground flex items-center gap-1.5 mt-1.5">
+                        <span>{translate('settings.phoneDisplay')}</span>
+                        <span className="font-semibold text-foreground font-mono tabular-nums"><bdi dir="ltr">{formatPhoneForDisplay(formData.personalPhone)}</bdi></span>
                      </p>
                   )}
                 </div>
@@ -224,7 +290,7 @@ export default function SettingsPage() {
                       <Shield className="h-4 w-4 shrink-0 text-warning" />
                       {translate('settings.phoneConfirmation')}</div>
                     <div className="flex items-center justify-between">
-                      <label htmlFor="currentPassword" className="text-sm font-medium text-muted-foreground">
+                      <label htmlFor="currentPassword" className="text-sm font-medium text-slate-700">
                         {translate('settings.currentPassword')}</label>
                       <span className="text-xs text-warning font-bold bg-amber-100 px-2 py-0.5 rounded uppercase">{translate('settings.verification')}</span>
                     </div>
@@ -235,7 +301,7 @@ export default function SettingsPage() {
                       required
                       value={formData.currentPassword}
                       onChange={handleInputChange}
-                      className="input-premium w-full border-border bg-muted focus:bg-white focus:ring-4 focus:ring-amber-100 focus:border-amber-500 transition-[background-color,border-color,color,box-shadow,opacity]"
+                      className="input-premium w-full"
                       placeholder={translate('settings.passwordPlaceholder')}
                     />
                   </div>
@@ -274,11 +340,13 @@ export default function SettingsPage() {
                     {translate('settings.active')}</Badge>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {translate('settings.currentPlan')}<span className="font-bold text-primary">{translate(profile?.plan === 'PRO' ? 'settings.plan.pro' : profile?.plan === 'STARTER' ? 'settings.plan.starter' : 'settings.plan.free')}</span>.
+                  {translate('settings.currentPlan')}{' '}<span className="font-bold text-primary">{translate(profile?.plan === 'PRO' ? 'settings.plan.pro' : profile?.plan === 'STARTER' ? 'settings.plan.starter' : 'settings.plan.free')}</span>.
                 </p>
 
-                <p className="mt-4 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">
-                  {translate('settings.billingHint')}</p>
+                <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-border bg-slate-50/80 p-3 text-xs sm:text-sm text-muted-foreground">
+                  <Info className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                  <span>{translate('settings.billingHint')}</span>
+                </div>
               </div>
             </div>
           </section>

@@ -26,12 +26,12 @@ export function EmptyState({
   const ActionIcon = action?.icon;
 
   return (
-    <div className={`flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-10 text-center shadow-premium ${className}`}>
+    <div className={`flex flex-col items-center justify-center rounded-xl border border-border bg-card px-6 py-10 text-center shadow-premium ${className}`}>
       <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-fond text-primaire ring-1 ring-bordure">
         <Icon className="h-6 w-6" />
       </div>
-      <h3 className="mt-4 text-base font-semibold tracking-tight text-slate-900">{title}</h3>
-      <p className="mt-1 max-w-sm text-sm text-slate-500 leading-relaxed">{description}</p>
+      <h3 className="mt-4 text-base font-semibold tracking-tight text-foreground">{title}</h3>
+      <p className="mt-1 max-w-sm text-sm text-muted-foreground leading-relaxed">{description}</p>
       {action && (
         <div className="mt-5">
           {action.href ? (

@@ -1,0 +1,119 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e3]:
+    - link "الانتقال إلى النموذج" [ref=e4] [cursor=pointer]:
+      - /url: "#auth-form"
+    - complementary "اكتشف SmartTijara" [ref=e5]:
+      - link "SmartTijara — الرئيسية" [ref=e6] [cursor=pointer]:
+        - /url: /
+        - img [ref=e8]
+        - generic [ref=e13]: SmartTijara.
+      - generic [ref=e14]:
+        - paragraph [ref=e15]: مساعدك الذكي على WhatsApp
+        - heading "تجارتك. كل شيء مترابط." [level=2] [ref=e17]:
+          - text: تجارتك.
+          - text: كل شيء مترابط.
+        - paragraph [ref=e18]: يرد مساعدك الذكي على WhatsApp ويتابع الطلبات، لتبقى مطّلعاً على نشاطك.
+        - generic [ref=e19]:
+          - generic [ref=e20]:
+            - generic [ref=e21]:
+              - generic [ref=e26]: مساحتك في SmartTijara
+              - generic [ref=e27]: معاينة
+            - generic [ref=e28]:
+              - generic [ref=e29]:
+                - img [ref=e31]
+                - img [ref=e38]
+                - img [ref=e44]
+                - img [ref=e47]
+                - img [ref=e53]
+                - img [ref=e59]
+              - generic [ref=e63]:
+                - generic [ref=e64]:
+                  - generic [ref=e65]: SA
+                  - generic [ref=e66]:
+                    - strong [ref=e67]: Sara A.
+                    - generic [ref=e68]: محادثة WhatsApp
+                  - generic [ref=e70]: ···
+                - generic [ref=e71]:
+                  - generic [ref=e72]: اليوم
+                  - generic [ref=e73]:
+                    - text: مرحباً، هل الحقيبة البيج متوفرة؟
+                    - generic [ref=e74]: 10:42
+                  - generic [ref=e75]:
+                    - generic [ref=e76]:
+                      - img [ref=e77]
+                      - text: مساعد SmartTijara الذكي
+                    - text: نعم سارة! سأجهّز طلبك للحقيبة البيج.
+                    - generic [ref=e83]:
+                      - text: 10:43
+                      - img [ref=e84]
+                - generic [ref=e86]:
+                  - generic [ref=e87]: الرد على سارة…
+                  - img [ref=e88]
+          - generic [ref=e91]:
+            - img [ref=e93]
+            - generic [ref=e98]:
+              - strong [ref=e99]: من المحادثة إلى الطلب.
+              - generic [ref=e100]: كل التفاصيل في مكان واحد.
+            - img [ref=e102]
+          - generic [ref=e104]: "معاينة توضيحية: يرد مساعد SmartTijara الذكي على سارة عبر WhatsApp ويجهّز طلبها."
+        - generic [ref=e105]:
+          - generic [ref=e106]:
+            - img [ref=e107]
+            - text: محادثات في مكان واحد
+          - generic [ref=e109]:
+            - img [ref=e110]
+            - text: متابعة أسهل
+      - paragraph [ref=e112]: مصمّم للتجار في المغرب.
+    - generic [ref=e114]:
+      - banner [ref=e115]:
+        - generic [ref=e116]:
+          - img
+          - generic [ref=e117]: لغة الواجهة
+          - combobox "لغة الواجهة" [ref=e118] [cursor=pointer]:
+            - option "العربية" [selected]
+            - option "Français"
+          - img
+        - navigation "الدخول إلى الحساب" [ref=e119]:
+          - generic [ref=e120]: جديد على SmartTijara؟
+          - link "إنشاء حساب" [ref=e121] [cursor=pointer]:
+            - /url: /auth/register
+            - text: إنشاء حساب
+            - img [ref=e122]
+      - main [ref=e124]:
+        - generic [ref=e125]:
+          - generic [ref=e126]:
+            - img [ref=e128]
+            - heading "مرحباً بعودتك" [level=1] [ref=e133]
+            - paragraph [ref=e134]: سجّل الدخول وتابع نشاطك التجاري.
+          - generic [ref=e135]:
+            - generic [ref=e136]:
+              - generic [ref=e137]: البريد الإلكتروني
+              - generic [ref=e138]:
+                - generic:
+                  - img
+                - textbox "البريد الإلكتروني" [ref=e139]:
+                  - /placeholder: name@company.com
+            - generic [ref=e141]:
+              - generic [ref=e142]: كلمة المرور
+              - generic [ref=e143]:
+                - generic:
+                  - img
+                - textbox "كلمة المرور" [ref=e144]:
+                  - /placeholder: كلمة المرور الخاصة بك
+                - button "إظهار كلمة المرور" [ref=e145] [cursor=pointer]:
+                  - img [ref=e146]
+            - button "تسجيل الدخول" [ref=e150] [cursor=pointer]:
+              - text: تسجيل الدخول
+              - img [ref=e151]
+          - generic [ref=e153]:
+            - generic [ref=e155]: أو
+            - button "المتابعة باستخدام Google" [ref=e156] [cursor=pointer]:
+              - img [ref=e157]
+              - text: المتابعة باستخدام Google
+      - contentinfo [ref=e162]:
+        - link "العودة إلى الموقع" [ref=e163] [cursor=pointer]:
+          - /url: /
+          - img [ref=e164]
+          - text: العودة إلى الموقع
+        - generic [ref=e166]: © 2026 SmartTijara
+  - alert [ref=e167]

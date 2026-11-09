@@ -1,5 +1,5 @@
-import { PageLoading } from '@/components/PageLoading';
+import { DashboardSkeleton } from '@/components/skeletons/DashboardSkeleton';
 
 export default function DashboardLoading() {
-  return <PageLoading withSidebar />;
+  return <DashboardSkeleton />;
 }

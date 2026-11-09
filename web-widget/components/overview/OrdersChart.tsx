@@ -16,6 +16,16 @@ import { Badge } from '@/components/ui/commerce';
 import { ChevronDown, TrendingUp, TrendingDown } from 'lucide-react';
 import type { DailyPoint } from '@/hooks/useDashboardOverview';
 
+const AR_DAYS: Record<number, string> = {
+  0: 'الأحد',
+  1: 'الإثنين',
+  2: 'الثلاثاء',
+  3: 'الأربعاء',
+  4: 'الخميس',
+  5: 'الجمعة',
+  6: 'السبت',
+};
+
 export function OrdersChart({
   data,
   loading,
@@ -27,10 +37,69 @@ export function OrdersChart({
   unavailable?: boolean;
   trend?: number | null;
 }) {
-  const { t, formatDate, formatNumber } = useI18n();
-  const fmtDay = (value: string) => formatDate(value, { weekday: 'short', day: 'numeric', timeZone: 'Africa/Casablanca' });
-  const fmtFullDay = (value: React.ReactNode) => formatDate(String(value ?? ''), { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'Africa/Casablanca' });
+  const { t, locale, formatDate, formatNumber } = useI18n();
+
+  const getDayParts = (value: string) => {
+    if (!value) return { name: '', num: '' };
+    const dateObj = new Date(value);
+    if (!Number.isFinite(dateObj.getTime())) return { name: String(value), num: '' };
+    if (locale === 'ar') {
+      const name = AR_DAYS[dateObj.getDay()] ?? '';
+      const num = String(dateObj.getDate());
+      return { name, num };
+    }
+    const name = formatDate(value, { weekday: 'short', timeZone: 'Africa/Casablanca' });
+    const num = formatDate(value, { day: 'numeric', timeZone: 'Africa/Casablanca' });
+    return { name, num };
+  };
+
+  const fmtDay = (value: string) => {
+    const { name, num } = getDayParts(value);
+    return num ? `${name} ${num}` : name;
+  };
+
+  const fmtFullDay = (value: React.ReactNode) => {
+    if (!value) return '';
+    const dateObj = new Date(String(value));
+    if (!Number.isFinite(dateObj.getTime())) return String(value);
+    if (locale === 'ar') {
+      const name = AR_DAYS[dateObj.getDay()] ?? '';
+      const num = dateObj.getDate();
+      const month = new Intl.DateTimeFormat('ar-MA', { month: 'long', timeZone: 'Africa/Casablanca' }).format(dateObj);
+      return `${name} ${num} ${month}`;
+    }
+    return formatDate(String(value), { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'Africa/Casablanca' });
+  };
+
   const hasData = data && data.some((p) => p.orders > 0);
+
+  const renderXAxisTick = (props: any) => {
+    const { x, y, payload } = props;
+    const { name, num } = getDayParts(payload?.value);
+    const width = 80;
+    return (
+      <foreignObject
+        x={x - width / 2}
+        y={y + 6}
+        width={width}
+        height={48}
+        style={{ overflow: 'visible' }}
+      >
+        <div
+          dir={locale === 'ar' ? 'rtl' : 'ltr'}
+          className="flex flex-col items-center justify-center text-center select-none"
+          style={{ letterSpacing: 0 }}
+        >
+          <span className="whitespace-nowrap text-[11px] font-medium text-slate-500 tracking-normal leading-tight">
+            {name}
+          </span>
+          <span className="whitespace-nowrap text-[11px] font-semibold tabular-nums text-slate-700 tracking-normal leading-tight mt-0.5">
+            {num}
+          </span>
+        </div>
+      </foreignObject>
+    );
+  };
 
   return (
     <section aria-label={t('chart.title')} className="ui-card commerce-orders-chart p-5 h-full flex flex-col">
@@ -62,50 +131,58 @@ export function OrdersChart({
       ) : (
         <div dir="ltr" className="min-w-0 w-full">
           <ResponsiveContainer width="100%" height={240} minWidth={0}>
-            <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+            <AreaChart data={data} margin={{ top: 12, right: 24, bottom: 4, left: 24 }}>
+              <defs>
+                <linearGradient id="ordersAreaGradient" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0F3D3E" stopOpacity={0.14} />
+                  <stop offset="100%" stopColor="#0F3D3E" stopOpacity={0.0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(226, 232, 240, 0.7)" vertical={false} />
               <XAxis
                 dataKey="day"
-                tickFormatter={fmtDay}
-                stroke="hsl(var(--muted-foreground))"
+                tick={renderXAxisTick}
+                padding={{ left: 24, right: 24 }}
+                stroke="#DCE7E7"
                 fontSize={12}
                 tickLine={false}
-                axisLine={{ stroke: 'hsl(var(--border))' }}
+                axisLine={{ stroke: '#DCE7E7' }}
+                height={50}
               />
               <YAxis
                 tickFormatter={(value) => formatNumber(value)}
                 allowDecimals={false}
                 domain={[0, 'auto']}
-                stroke="hsl(var(--muted-foreground))"
+                stroke="#526E6E"
                 fontSize={12}
                 tickLine={false}
                 axisLine={false}
               />
               <Tooltip
-                formatter={(value: any, name: any) => [
-                  formatNumber(value),
-                  name === 'orders' ? t('metrics.orders') : t('chart.revenue'),
+                formatter={(value: any) => [
+                  <span key="val" className="font-bold tabular-nums text-foreground">{formatNumber(value)}</span>,
+                  <span key="lbl" className="text-muted-foreground">{t('metrics.orders')}</span>,
                 ]}
                 labelFormatter={fmtFullDay}
                 contentStyle={{
-                  backgroundColor: 'hsl(var(--card))',
-                  borderColor: 'hsl(var(--border))',
-                  borderRadius: '0.5rem',
+                  backgroundColor: '#FFFFFF',
+                  borderColor: 'rgba(15, 61, 62, 0.12)',
+                  borderRadius: '0.75rem',
                   fontSize: '12px',
-                  color: 'hsl(var(--foreground))',
-                  boxShadow: '0 4px 12px rgba(8, 42, 51, 0.08)',
+                  color: '#0B292A',
+                  boxShadow: '0 8px 24px -4px rgba(15, 61, 62, 0.12)',
+                  padding: '8px 12px',
                 }}
               />
               <Area
                 isAnimationActive={false}
-                type="linear"
+                type="monotone"
                 dataKey="orders"
-                stroke="hsl(var(--primary))"
-                fill="hsl(var(--primary))"
-                fillOpacity={0.06}
-                strokeWidth={2}
-                dot={{ r: 3, stroke: 'hsl(var(--primary))', strokeWidth: 2, fill: 'hsl(var(--card))' }}
-                activeDot={{ r: 5, stroke: 'hsl(var(--primary))', strokeWidth: 2, fill: 'hsl(var(--card))' }}
+                stroke="#0F3D3E"
+                fill="url(#ordersAreaGradient)"
+                strokeWidth={2.5}
+                dot={{ r: 3.5, stroke: '#0F3D3E', strokeWidth: 2, fill: '#FFFFFF' }}
+                activeDot={{ r: 5.5, stroke: '#0F3D3E', strokeWidth: 2.5, fill: '#FFFFFF' }}
               />
             </AreaChart>
           </ResponsiveContainer>

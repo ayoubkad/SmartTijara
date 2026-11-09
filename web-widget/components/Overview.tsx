@@ -1,6 +1,7 @@
 'use client';
 
 import { PageHeader, Table, Badge } from '@/components/ui/commerce';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n } from '@/lib/i18n';
 import React, { useMemo } from 'react';
 import { ConversationStatusBadge } from '@/components/ConversationStatusBadge';
@@ -183,7 +184,7 @@ export default function Overview() {
       {/* ─── 3. Opérations & Catalogue ────────────────────────────────────── */}
       <section aria-label={t('overview.operations')} className="commerce-overview-grid">
         {/* Tableau des Derniers Échanges */}
-        <div className="lg:col-span-2 bg-surface border border-bordure shadow-sm rounded-xl p-5 flex flex-col justify-between">
+        <div className="lg:col-span-2 bg-white border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_1px_1px_rgba(15,23,42,0.02)] rounded-xl p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
               <div>
@@ -203,23 +204,34 @@ export default function Overview() {
             <div className="overflow-x-auto">
               <Table>
                 <thead>
-                  <tr className="border-b border-bordure text-muet font-semibold uppercase tracking-wider">
-                    <th scope="col" className="py-3 px-3">{t('overview.customer')}</th>
-                    <th scope="col" className="py-3 px-3">{t('overview.lastMessage')}</th>
-                    <th scope="col" className="py-3 px-3">{t('overview.lastActivity')}</th>
-                    <th scope="col" className="py-3 px-3 text-end">{t('overview.status')}</th>
+                  <tr className="border-y border-slate-200/80 bg-slate-50/80 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    <th scope="col" className="!bg-slate-50/80 !text-slate-500 py-3 px-3 text-start font-semibold text-xs uppercase tracking-wider">{t('overview.customer')}</th>
+                    <th scope="col" className="!bg-slate-50/80 !text-slate-500 py-3 px-3 text-start font-semibold text-xs uppercase tracking-wider">{t('overview.lastMessage')}</th>
+                    <th scope="col" className="!bg-slate-50/80 !text-slate-500 py-3 px-3 text-start font-semibold text-xs uppercase tracking-wider">{t('overview.lastActivity')}</th>
+                    <th scope="col" className="!bg-slate-50/80 !text-slate-500 py-3 px-3 text-end font-semibold text-xs uppercase tracking-wider">{t('overview.status')}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-bordure/60">
+                <tbody className="divide-y divide-slate-100">
                   {isConversationsLoading ? (
-                    <tr>
-                      <td colSpan={4} className="py-8 text-center text-muet">
-                        <div className="inline-flex items-center gap-2">
-                          <Loader2 className="h-4 w-4 animate-spin text-primaire" />
-                          <span>{t('overview.conversationsLoading')}</span>
-                        </div>
-                      </td>
-                    </tr>
+                    [0, 1, 2, 3].map((i) => (
+                      <tr key={i} className="hover:bg-slate-50/50">
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-2.5">
+                            <Skeleton className="h-8 w-8 rounded-full" />
+                            <Skeleton className="h-4 w-28 rounded-md" />
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <Skeleton className="h-3.5 w-44 rounded-md" />
+                        </td>
+                        <td className="py-3 px-3">
+                          <Skeleton className="h-3 w-16 rounded-md" />
+                        </td>
+                        <td className="py-3 px-3 text-end">
+                          <Skeleton className="h-5 w-20 rounded-full ms-auto" />
+                        </td>
+                      </tr>
+                    ))
                   ) : isConversationsError && recentConversations.length === 0 ? (
                     <tr><td colSpan={4} className="py-8 text-center">
                       <p role="status" className="text-sm text-muted-foreground">{t('overview.conversationsUnavailable')}</p>
@@ -273,7 +285,7 @@ export default function Overview() {
             </div>
           </div>
 
-          <div className="pt-3 border-t border-bordure flex items-center justify-between text-xs text-muet mt-2">
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 mt-2">
             <span>
               {t(`overview.conversationCount.${new Intl.PluralRules(locale).select(recentConversations.length)}`, { count: recentConversations.length })}
             </span>
@@ -282,7 +294,7 @@ export default function Overview() {
         </div>
 
         {/* Actions Rapides & Top Produits */}
-        <div className="lg:col-span-1 bg-surface border border-bordure shadow-sm rounded-xl p-5 flex flex-col justify-between space-y-6">
+        <div className="lg:col-span-1 bg-white border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_1px_1px_rgba(15,23,42,0.02)] rounded-xl p-5 flex flex-col justify-between space-y-6">
           {/* Aperçu du catalogue */}
           <div className="min-w-0">
             <div className="flex items-center justify-between mb-3">
@@ -294,9 +306,21 @@ export default function Overview() {
 
             <div className="space-y-2.5">
               {isProductsLoading ? (
-                <div className="py-4 text-center text-xs text-muet">
-                  <Loader2 className="h-4 w-4 animate-spin mx-auto text-primaire mb-1" />
-                  <span>{t('overview.catalogLoading')}</span>
+                <div className="space-y-2.5 py-1">
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50/50 border border-slate-200/70"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Skeleton className="h-8 w-8 rounded-lg shrink-0" />
+                        <div className="space-y-1.5 min-w-0">
+                          <Skeleton className="h-4 w-24 rounded-md" />
+                          <Skeleton className="h-3 w-20 rounded-md" />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : isProductsError && products.length === 0 ? (
                 <div className="py-4 text-center">
@@ -314,7 +338,7 @@ export default function Overview() {
                 products.slice(0, 3).map((prod) => (
                   <div
                     key={prod.id}
-                    className="flex items-center justify-between p-2.5 rounded-lg bg-fond border border-bordure hover:border-bordure/80 transition-colors"
+                    className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50/50 border border-slate-200/70 hover:border-slate-300 transition-colors"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <ShoppingBag className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -335,7 +359,7 @@ export default function Overview() {
           </div>
 
           {/* Statut Agent IA */}
-          <div className="pt-3 border-t border-bordure flex items-center justify-between text-xs text-muet">
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <div className="flex items-center gap-1.5">
               <span
                 className={`h-2 w-2 rounded-full ${dashboardOverview?.agent_online ? 'bg-ai' : 'bg-muet'}`}

@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/commerce';
+import { InstagramMediaGridSkeleton } from '@/components/skeletons/InstagramPostSkeleton';
 import api, { authStorage } from '@/lib/api';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { instagramMediaLabel, instagramPermalink, type InstagramImportResult, type InstagramIntegration, type InstagramMediaPage } from '@/lib/instagramIntegration';
@@ -97,7 +98,12 @@ export function InstagramMediaControls({ integration }: { integration: Instagram
         {result.status === 'PARTIAL' && result.nextCursor && canImport && <Button className="min-h-11" disabled={pending} onClick={() => void importMedia(true)}>{translate('integrations.media.continue')}</Button>}
         {result.status === 'PARTIAL' && !result.nextCursor && canImport && <span>{translate('integrations.media.retry')}</span>}
       </div>}
-      {media.isLoading ? <p className="text-sm text-muted-foreground" role="status">{translate('integrations.media.loading')}</p>
+      {media.isLoading ? (
+        <div role="status" aria-busy="true">
+          <span className="sr-only">{translate('integrations.media.loading')}</span>
+          <InstagramMediaGridSkeleton count={4} />
+        </div>
+      )
         : media.isError ? <div className="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">{translate('integrations.media.unavailable')}<Button className="min-h-11" onClick={() => void media.refetch()}>{translate('integrations.retry')}</Button></div>
         : media.data?.items.length ? <ul className="divide-y divide-border rounded-lg border border-border px-3">
           {media.data.items.map(item => {
