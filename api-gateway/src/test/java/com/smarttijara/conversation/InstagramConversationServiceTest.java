@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.smarttijara.auth.SellerRepository;
+import com.smarttijara.instagram.InstagramCustomerProfileService;
 import com.smarttijara.instagram.InstagramSourceMetadata;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.time.Instant;
@@ -42,6 +43,7 @@ class InstagramConversationServiceTest {
     private final EvolutionApiService evolution = mock(EvolutionApiService.class);
     private final InstagramMessagingGateway instagram = mock(InstagramMessagingGateway.class);
     private final ConversationAiTurnService aiTurns = mock(ConversationAiTurnService.class);
+    private final InstagramCustomerProfileService profileService = mock(InstagramCustomerProfileService.class);
     private final ConversationService service = new ConversationService(conversations, sellers, redis, evolution,
             new ObjectMapper().registerModule(new JavaTimeModule()));
     private Conversation conversation;
@@ -50,6 +52,7 @@ class InstagramConversationServiceTest {
     void setUp() {
         service.setInstagramSupport(messages, instagram);
         service.setProviderAiSupport(aiTurns);
+        service.setInstagramCustomerProfileService(profileService);
         conversation = new Conversation();
         conversation.setId(conversationId);
         conversation.setSellerId(sellerId);
@@ -190,7 +193,45 @@ class InstagramConversationServiceTest {
                 conversation.getProviderExternalId(), "mid.human", "Salam", "CUSTOMER", receivedAt);
 
         assertThat(summary.status()).isEqualTo(MessageClassifier.HUMAN_TAKEN);
-        verifyNoInteractions(aiTurns, evolution, instagram);
+        verify(aiTurns).queue(sellerId, conversationId, "mid.human");
+        verifyNoInteractions(evolution, instagram);
+    }
+
+    @Test
+    void customerMessageDuringHumanTakeoverPreservesLastActivityTimer() {
+        stubPublish();
+        conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+        Instant takeoverActivity = Instant.parse("2026-10-03T10:00:00Z");
+        conversation.setLastActivity(takeoverActivity);
+        Instant customerMessageTime = Instant.parse("2026-10-03T10:02:00Z");
+        when(messages.insertIfAbsent(sellerId, conversationId, integrationId, "mid.c1", "CUSTOMER", "Still there?",
+                customerMessageTime, null)).thenReturn(1);
+
+        var summary = service.recordProviderMessage(sellerId, integrationId, "INSTAGRAM",
+                conversation.getProviderExternalId(), "mid.c1", "Still there?", "CUSTOMER", customerMessageTime);
+
+        assertThat(summary.status()).isEqualTo(MessageClassifier.HUMAN_TAKEN);
+        assertThat(conversation.getLastActivity()).isEqualTo(takeoverActivity);
+        verify(aiTurns).queue(sellerId, conversationId, "mid.c1");
+    }
+
+    @Test
+    void merchantManualReplyRefreshesLastActivityTimer() {
+        stubPublish();
+        conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+        Instant oldActivity = Instant.parse("2026-10-03T10:00:00Z");
+        conversation.setLastActivity(oldActivity);
+        when(instagram.sendText(eq(sellerId), eq(integrationId), eq(conversation.getProviderExternalId()),
+                eq("Hello from merchant"), any())).thenReturn("mid.outbound.1");
+        when(messages.insertIfAbsent(eq(sellerId), eq(conversationId), eq(integrationId), eq("mid.outbound.1"),
+                eq("HUMAN"), eq("Hello from merchant"), any(), eq("client-corr-1"))).thenReturn(1);
+
+        var summary = service.sendMessage(sellerId, conversationId, "Hello from merchant", "client-corr-1");
+
+        assertThat(summary.status()).isEqualTo(MessageClassifier.HUMAN_TAKEN);
+        assertThat(conversation.getLastActivity()).isAfter(oldActivity);
+        assertThat(conversation.getLastMessage()).isEqualTo("Hello from merchant");
+        assertThat(conversation.getLastMessageRole()).isEqualTo("HUMAN");
     }
 
     @Test
@@ -347,15 +388,17 @@ class InstagramConversationServiceTest {
     }
 
     @Test
-    void scheduledReleaseLeavesInstagramHumanTakeoverAlone() {
+    void scheduledReleaseAutoReleasesInstagramHumanTakeover() {
+        stubPublish();
         conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+        conversation.setPreviousStatus(MessageClassifier.HOT_LEAD);
         when(conversations.findStuckHumanTakenConversations(any())).thenReturn(List.of(conversation));
 
         service.autoReleaseStuckConversations();
 
-        assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.HUMAN_TAKEN);
-        verify(conversations, never()).save(any());
-        verifyNoInteractions(redis);
+        assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.HOT_LEAD);
+        assertThat(conversation.getPreviousStatus()).isNull();
+        verify(conversations).save(conversation);
     }
 
     @Test
@@ -383,6 +426,30 @@ class InstagramConversationServiceTest {
         assertThat(detail.messages()).extracting(ConversationDTOs.ChatMessage::id).containsExactly("mid.20", "mid.30");
         assertThat(detail.nextCursor()).isEqualTo("20");
         verifyNoInteractions(redis, evolution, instagram, sellers);
+    }
+
+    @Test
+    void deleteConversationDetachesOrdersDeletesConversationAndCleansAvatar() {
+        conversation.setCustomerAvatarPublicId("smarttijara/avatars/seller/ig_123");
+
+        service.deleteConversation(sellerId, conversationId);
+
+        verify(conversations).detachOrdersFromConversation(conversationId);
+        verify(conversations).delete(conversation);
+        verify(profileService).deleteAvatarAsync("smarttijara/avatars/seller/ig_123");
+        verify(redis).delete("smarttijara:conversation:previous-status:" + conversationId);
+    }
+
+    @Test
+    void inboundCustomerMessageTriggersProfileEnrichmentWhenMissingOrStale() {
+        stubPublish();
+        conversation.setProfileUpdatedAt(null);
+        when(messages.insertIfAbsent(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+
+        service.recordProviderMessage(sellerId, integrationId, "INSTAGRAM",
+                conversation.getProviderExternalId(), "mid.inbound.enrich", "Hello", "CUSTOMER", receivedAt);
+
+        verify(profileService).enrichCustomerProfileAsync(sellerId, conversationId, conversation.getProviderExternalId());
     }
 
     private ConversationMessage row(long id, String mid) {

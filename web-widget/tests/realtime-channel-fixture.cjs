@@ -18,7 +18,7 @@ export const listConversationCounts=(signal?:AbortSignal,channel?:string)=>get('
 export const getConversationDetail=(id:string,before:any,limit:number,timestamp:any,signal?:AbortSignal)=>get('/api/conversations/'+id,signal);
 export const getCustomerOrders=async()=>[];
 export const sendConversationMessage=async()=>{throw new Error('Sending disabled in fixture');};
-export const createCustomer=sendConversationMessage,updateCustomer=sendConversationMessage,deleteCustomer=sendConversationMessage;
+export const createCustomer=sendConversationMessage,updateCustomer=sendConversationMessage,deleteCustomer=sendConversationMessage,deleteConversation=sendConversationMessage;
 export const takeoverConversation=sendConversationMessage,releaseConversation=sendConversationMessage,resolveConversation=sendConversationMessage;
 `);
 write('auth.ts', `import {fixtureSession} from './api';export const useAuthSession=()=>fixtureSession;`);

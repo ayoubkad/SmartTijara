@@ -77,10 +77,20 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
     @Query("""
         SELECT c FROM Conversation c
         WHERE c.status = 'HUMAN_TAKEN'
-          AND c.channel = 'WHATSAPP'
           AND c.lastActivity < :cutoff
         """)
     List<Conversation> findStuckHumanTakenConversations(@Param("cutoff") Instant cutoff);
+
+    @Modifying
+    @Query(value = "UPDATE orders SET conversation_id = NULL WHERE conversation_id = :conversationId", nativeQuery = true)
+    int detachOrdersFromConversation(@Param("conversationId") UUID conversationId);
+
+    @Query("SELECT c.customerAvatarPublicId FROM Conversation c WHERE c.sellerId = :sellerId AND c.channel = 'INSTAGRAM' AND c.customerAvatarPublicId IS NOT NULL")
+    List<String> findInstagramAvatarPublicIdsBySellerId(@Param("sellerId") UUID sellerId);
+
+    @Modifying
+    @Query("UPDATE Conversation c SET c.customerAvatarUrl = NULL, c.customerAvatarPublicId = NULL WHERE c.sellerId = :sellerId AND c.channel = 'INSTAGRAM'")
+    int clearInstagramAvatarsBySellerId(@Param("sellerId") UUID sellerId);
 
     interface StatusCountProjection {
         String getStatus();

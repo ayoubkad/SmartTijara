@@ -7,7 +7,7 @@ const load = require('./load-typescript.cjs');
 const keys = load('lib/customerOrders.ts');
 const contact = load('lib/customerContact.ts', { './phone': load('lib/phone.ts') });
 const text = node => Array.isArray(node) ? node.map(text).join('') : typeof node === 'string' ? node : (node?.children ?? []).map(text).join('');
-const wait = () => new Promise(done => setTimeout(done, 5));
+const wait = () => new Promise(done => setTimeout(done, 25));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
 test('real Query observers isolate seller/generation/conversation and abort replaced history requests', async () => {

@@ -13,6 +13,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
@@ -52,6 +54,13 @@ public class ConversationAiTurnService {
     private CheckoutContextService checkoutContext;
     private ConversationMediaRepository media;
     private InstagramProductImageDelivery productImages;
+
+    @Value("${smarttijara.conversation.auto-release-minutes:5}")
+    private int autoReleaseMinutes = 5;
+
+    public void setAutoReleaseMinutes(int autoReleaseMinutes) {
+        this.autoReleaseMinutes = autoReleaseMinutes;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setMedia(ConversationMediaRepository media, InstagramProductImageDelivery productImages) {
@@ -86,6 +95,7 @@ public class ConversationAiTurnService {
         transaction.executeWithoutResult(tx -> {
             Conversation conversation = owned(sellerId, conversationId);
             Source existing = source(sellerId, conversationId, sourceMessageId);
+            autoResumeIfTakeoverExpired(conversation);
             boolean eligible = properties.isEnabled() && eligible(conversation)
                     && existing != null && existing.metadata().aiSource();
             UUID requestId = UUID.randomUUID();
@@ -171,6 +181,7 @@ public class ConversationAiTurnService {
             Conversation conversation = owned(request.sellerId(), request.conversationId());
             if (!request.integrationId().equals(conversation.getIntegrationId()))
                 return new AdmissionResponse(false, "SOURCE_OWNER_MISMATCH");
+            autoResumeIfTakeoverExpired(conversation);
             if (!properties.isEnabled() || !eligible(conversation) || !connected(conversation))
                 return new AdmissionResponse(false, "CONVERSATION_NOT_AI_MANAGED");
             Boolean queued = jdbc.queryForObject("""
@@ -214,6 +225,7 @@ public class ConversationAiTurnService {
                     .comparing((BoundSource item) -> item.source().occurredAt())
                     .thenComparingLong(item -> item.source().id())).toList();
             Source earliestTurn = chronologicalSources.get(0).source();
+            autoResumeIfTakeoverExpired(conversation);
             if (!properties.isEnabled() || !eligible(conversation) || !connected(conversation)) {
                 fresh.forEach(item -> markSource(item.source().id(), "SKIPPED"));
                 return skippedBatch(conversation, first.requestId(), "CONVERSATION_NOT_AI_MANAGED");
@@ -694,6 +706,31 @@ public class ConversationAiTurnService {
 
     private static AiReplyMetadata replyMetadata(Map<String, Object> row) {
         return AiReplyMetadata.from((String) row.get("generation_outcome"), (String) row.get("failure_category"));
+    }
+
+    private boolean autoResumeIfTakeoverExpired(Conversation conversation) {
+        if (!conversation.isInstagram() || !MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
+            return false;
+        }
+        Instant lastActivity = conversation.getLastActivity();
+        if (lastActivity == null) {
+            return false;
+        }
+        Instant cutoff = Instant.now(clock).minus(autoReleaseMinutes, ChronoUnit.MINUTES);
+        if (!lastActivity.isBefore(cutoff)) {
+            return false;
+        }
+        String previousStatus = conversation.getPreviousStatus();
+        String restoredStatus = MessageClassifier.HOT_LEAD.equals(previousStatus)
+                ? MessageClassifier.HOT_LEAD : MessageClassifier.AI_HANDLING;
+        conversation.setStatus(restoredStatus);
+        conversation.setPreviousStatus(null);
+        conversation.setLastActivity(Instant.now(clock));
+        repository.save(conversation);
+        log.info("event=CONVERSATION_AI_AUTO_RESUMED channel=INSTAGRAM conversation_id={} seller_id={} reason=TAKEOVER_TIMEOUT_EXPIRED",
+                conversation.getId(), conversation.getSellerId());
+        conversations.publishProviderConversationUpdate(conversation);
+        return true;
     }
 
     private static boolean eligible(Conversation conversation) {

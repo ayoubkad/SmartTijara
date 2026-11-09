@@ -5,8 +5,10 @@ import React, { memo } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ExternalLink,
   Loader2,
   PanelRight,
+  Trash2,
   UserCheck,
 } from 'lucide-react';
 import { ConversationSummary } from '@/lib/api';
@@ -25,6 +27,7 @@ export const CustomerHeader = memo(function CustomerHeader({
   onResolve,
   onBack,
   onShowContext,
+  onDeleteConversation,
   isUpdating = false,
 }: {
   conversation: ConversationSummary;
@@ -33,6 +36,7 @@ export const CustomerHeader = memo(function CustomerHeader({
   onResolve: () => void;
   onBack: () => void;
   onShowContext: () => void;
+  onDeleteConversation?: () => void;
   isUpdating?: boolean;
 }) {
   const { t } = useI18n();
@@ -58,18 +62,31 @@ export const CustomerHeader = memo(function CustomerHeader({
         <CustomerAvatar
           name={conversation.customerName}
           phone={isInstagram ? null : conversation.customerPhone}
+          avatarUrl={conversation.customerAvatarUrl}
           size="md"
         />
         <div className={styles.identityText}>
           <h2
-            className={styles.customerName}
-            dir="auto"
+            className={`${styles.customerName} text-start`}
             title={conversationDisplayName(conversation, t)}
           >
-            {conversationDisplayName(conversation, t)}
+            {isInstagram && !conversation.customerName?.trim() && conversation.instagramUsername ? (
+              <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
+            ) : (
+              <bdi>{conversationDisplayName(conversation, t)}</bdi>
+            )}
           </h2>
-          <p className={styles.activity}>
-            <span className={styles.platformIdentity}><PlatformLogo channel={conversationChannel(conversation)} size={14} />{channelLabel(conversationChannel(conversation))}</span>
+          <p className={`${styles.activity} text-start`}>
+            <span className={styles.platformIdentity}>
+              <PlatformLogo channel={conversationChannel(conversation)} size={14} />
+              {channelLabel(conversationChannel(conversation))}
+              {isInstagram && conversation.instagramUsername && (
+                <>
+                  <span> · </span>
+                  <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
+                </>
+              )}
+            </span>
             <span aria-hidden="true"> · </span>
             <span className="sr-only">{t("customers.ui.derniere_activite_label")} </span>
             <RelativeTime value={conversation.lastActivity} />
@@ -78,6 +95,18 @@ export const CustomerHeader = memo(function CustomerHeader({
       </div>
       <div className={`${styles.headerActions} ${conversation.status === 'RESOLVED' ? styles.resolvedActions : ''}`}>
         <ConversationStatusBadge status={conversation.status} presentation="dot" className={styles.headerStatus} />
+        {isInstagram && (
+          <a
+            href={conversation.instagramUsername ? `https://ig.me/m/${encodeURIComponent(conversation.instagramUsername)}` : 'https://www.instagram.com/'}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`${styles.iconButton}`}
+            aria-label={t("customers.ui.ouvrir_sur_instagram")}
+            title={t("customers.ui.ouvrir_sur_instagram")}
+          >
+            <ExternalLink className="h-5 w-5" aria-hidden="true" />
+          </a>
+        )}
         <button
           type="button"
           onClick={onShowContext}
@@ -89,6 +118,17 @@ export const CustomerHeader = memo(function CustomerHeader({
         >
           <PanelRight className="h-5 w-5 rtl:rotate-180" aria-hidden="true" />
         </button>
+        {onDeleteConversation && (
+          <button
+            type="button"
+            onClick={onDeleteConversation}
+            className={`${styles.iconButton} text-red-500 hover:text-red-600 hover:bg-red-500/10`}
+            aria-label={t("customers.ui.supprimer_la_conversation")}
+            title={t("customers.ui.supprimer_la_conversation")}
+          >
+            <Trash2 className="h-5 w-5" aria-hidden="true" />
+          </button>
+        )}
         {conversation.status !== 'RESOLVED' && (
           <button
             type="button"

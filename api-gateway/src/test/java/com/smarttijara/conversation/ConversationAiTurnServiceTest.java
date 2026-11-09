@@ -117,7 +117,8 @@ class ConversationAiTurnServiceTest {
                     .doesNotContain(SOURCE, CONTENT, REPLY, "private-prior-history", "secret-provider-error",
                             conversation.getProviderExternalId(), integration.toString());
             for (ILoggingEvent event : logs.list) {
-                if (!event.getFormattedMessage().contains("event=AI_CONTEXT_HISTORY_LOADED"))
+                if (!event.getFormattedMessage().contains("event=AI_CONTEXT_HISTORY_LOADED")
+                        && !event.getFormattedMessage().contains("event=CONVERSATION_AI_AUTO_RESUMED"))
                     assertThat(event.getFormattedMessage()).doesNotContain(seller.toString());
             }
         } finally { logger.detachAppender(logs); logs.stop(); }
@@ -177,6 +178,63 @@ class ConversationAiTurnServiceTest {
         verify(jdbc).update(contains("ai_processing_status IS NULL"), eq("QUEUED"), any(UUID.class),
                 eq(seller), eq(conversationId), eq(SOURCE));
         verifyNoInteractions(sender, redis);
+    }
+
+    @Test
+    void activeTakeoverWindowSkipsAiDispatch() {
+        conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+        conversation.setLastActivity(NOW.minusSeconds(120));
+
+        service.queue(seller, conversationId, SOURCE);
+
+        assertThat(sourceStatus).isEqualTo("SKIPPED");
+        assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.HUMAN_TAKEN);
+        verify(conversations, never()).publishProviderConversationUpdate(any());
+        boolean hasEligibilityLog = logs.list.stream()
+                .anyMatch(event -> event.getFormattedMessage().contains("event=INSTAGRAM_AI_ELIGIBILITY")
+                        && event.getFormattedMessage().contains("result=NOT_ELIGIBLE")
+                        && event.getFormattedMessage().contains("reason=CONVERSATION_NOT_AI_MANAGED"));
+        assertThat(hasEligibilityLog).isTrue();
+    }
+
+    @Test
+    void takeoverAutoResumesAfterTimeoutOnInboundMessage() {
+        conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+        conversation.setPreviousStatus(MessageClassifier.HOT_LEAD);
+        conversation.setLastActivity(NOW.minusSeconds(360));
+
+        service.queue(seller, conversationId, SOURCE);
+
+        assertThat(sourceStatus).isEqualTo("QUEUED");
+        assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.HOT_LEAD);
+        assertThat(conversation.getPreviousStatus()).isNull();
+        assertThat(conversation.getLastActivity()).isEqualTo(NOW);
+        verify(conversations).publishProviderConversationUpdate(conversation);
+        boolean hasAutoResumeLog = logs.list.stream()
+                .anyMatch(event -> event.getFormattedMessage().contains("event=CONVERSATION_AI_AUTO_RESUMED")
+                        && event.getFormattedMessage().contains("channel=INSTAGRAM")
+                        && event.getFormattedMessage().contains("conversation_id=" + conversationId)
+                        && event.getFormattedMessage().contains("reason=TAKEOVER_TIMEOUT_EXPIRED"));
+        assertThat(hasAutoResumeLog).isTrue();
+        boolean hasEligibilityLog = logs.list.stream()
+                .anyMatch(event -> event.getFormattedMessage().contains("event=INSTAGRAM_AI_ELIGIBILITY")
+                        && event.getFormattedMessage().contains("result=ELIGIBLE")
+                        && event.getFormattedMessage().contains("reason=AI_MANAGED"));
+        assertThat(hasEligibilityLog).isTrue();
+    }
+
+    @Test
+    void takeoverAutoResumesToAiHandlingWhenPreviousStatusNull() {
+        conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+        conversation.setPreviousStatus(null);
+        conversation.setLastActivity(NOW.minusSeconds(400));
+
+        service.queue(seller, conversationId, SOURCE);
+
+        assertThat(sourceStatus).isEqualTo("QUEUED");
+        assertThat(conversation.getStatus()).isEqualTo(MessageClassifier.AI_HANDLING);
+        assertThat(conversation.getPreviousStatus()).isNull();
+        verify(conversations).publishProviderConversationUpdate(conversation);
     }
 
     @Test void foreignSellerCannotClaimKnownConversation() {

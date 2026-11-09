@@ -365,6 +365,17 @@ class InstagramIntegrationServiceTest {
         verify(store,never()).invalidate(any(),anyString());
     }
 
+    @Test
+    void disconnectTriggersStoreDisconnectAndAvatarCleanup() {
+        InstagramCustomerProfileService avatarService = mock(InstagramCustomerProfileService.class);
+        service.setAvatarService(avatarService);
+
+        var view = service.disconnect(seller);
+
+        verify(store).disconnect(seller);
+        verify(avatarService).cleanupAvatarsOnDisconnect(seller);
+    }
+
     private SellerIntegrationStore.Integration integration(UUID owner, Instant expires, Instant updated) {
         return new SellerIntegrationStore.Integration(id, owner, "17841401", "merchant", "BUSINESS", "encrypted-test-token",
                 expires, InstagramApiClient.SCOPES, "CONNECTED", 3, updated, 5);

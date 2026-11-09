@@ -1,8 +1,11 @@
-import React from 'react';
+'use client';
+
+import React, { useState } from 'react';
 
 interface CustomerAvatarProps {
   name?: string | null;
   phone: string | null;
+  avatarUrl?: string | null;
   size?: 'sm' | 'md' | 'lg';
 }
 
@@ -26,7 +29,20 @@ function getInitials(name?: string | null, phone?: string | null): string {
   return '?';
 }
 
-export function CustomerAvatar({ name, phone, size = 'md' }: CustomerAvatarProps) {
+export function CustomerAvatar({ name, phone, avatarUrl, size = 'md' }: CustomerAvatarProps) {
+  const [hasError, setHasError] = useState(false);
+
+  if (avatarUrl && !hasError) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={name || phone || ''}
+        onError={() => setHasError(true)}
+        className={`${sizeClasses[size]} rounded-full object-cover ring-1 ring-slate-200/80 dark:ring-slate-700/80 flex-shrink-0`}
+      />
+    );
+  }
+
   const initials = getInitials(name, phone);
 
   return (

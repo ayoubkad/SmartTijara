@@ -86,6 +86,15 @@ public class ConversationController {
         return conversationService.resolve(requireSellerId(authenticatedSeller), conversationId);
     }
 
+    @org.springframework.web.bind.annotation.DeleteMapping("/{conversationId}")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @PathVariable UUID conversationId
+    ) {
+        conversationService.deleteConversation(requireSellerId(authenticatedSeller), conversationId);
+    }
+
     private static UUID requireSellerId(AuthenticatedSeller authenticatedSeller) {
         if (authenticatedSeller == null || authenticatedSeller.sellerId() == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated seller is required.");

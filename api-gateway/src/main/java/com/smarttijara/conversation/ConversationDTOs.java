@@ -28,14 +28,26 @@ public final class ConversationDTOs {
             String channel,
             String providerExternalId,
             UUID integrationId,
-            Instant lastCustomerMessageAt
+            Instant lastCustomerMessageAt,
+            String instagramUsername,
+            String customerAvatarUrl
     ) {
         /** Compatibility constructor for existing WhatsApp callers. */
         public ConversationSummary(UUID id, String customerPhone, String customerName, String lastMessage,
                 String lastMessageRole, String lastMessageId, String status, int priorityScore,
                 int unreadCount, Instant lastActivity) {
             this(id, customerPhone, customerName, lastMessage, lastMessageRole, lastMessageId,
-                    status, priorityScore, unreadCount, lastActivity, "WHATSAPP", null, null, null);
+                    status, priorityScore, unreadCount, lastActivity, "WHATSAPP", null, null, null, null, null);
+        }
+
+        /** Compatibility constructor without profile enrichment fields. */
+        public ConversationSummary(UUID id, String customerPhone, String customerName, String lastMessage,
+                String lastMessageRole, String lastMessageId, String status, int priorityScore,
+                int unreadCount, Instant lastActivity, String channel, String providerExternalId,
+                UUID integrationId, Instant lastCustomerMessageAt) {
+            this(id, customerPhone, customerName, lastMessage, lastMessageRole, lastMessageId,
+                    status, priorityScore, unreadCount, lastActivity, channel, providerExternalId,
+                    integrationId, lastCustomerMessageAt, null, null);
         }
 
         public static ConversationSummary fromEntity(Conversation conversation, int unreadCount) {
@@ -57,7 +69,9 @@ public final class ConversationDTOs {
                     conversation.getChannel(),
                     conversation.getProviderExternalId(),
                     conversation.getIntegrationId(),
-                    conversation.getLastCustomerMessageAt()
+                    conversation.getLastCustomerMessageAt(),
+                    conversation.getInstagramUsername(),
+                    conversation.getCustomerAvatarUrl()
             );
         }
     }

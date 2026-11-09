@@ -78,6 +78,18 @@ public class Conversation {
     @Column(name = "previous_status", length = 20)
     private String previousStatus;
 
+    @Column(name = "instagram_username", length = 100)
+    private String instagramUsername;
+
+    @Column(name = "customer_avatar_url", columnDefinition = "TEXT")
+    private String customerAvatarUrl;
+
+    @Column(name = "customer_avatar_public_id", length = 255)
+    private String customerAvatarPublicId;
+
+    @Column(name = "profile_updated_at")
+    private Instant profileUpdatedAt;
+
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -183,6 +195,38 @@ public class Conversation {
 
     public void setPreviousStatus(String previousStatus) {
         this.previousStatus = previousStatus;
+    }
+
+    public String getInstagramUsername() {
+        return instagramUsername;
+    }
+
+    public void setInstagramUsername(String instagramUsername) {
+        this.instagramUsername = instagramUsername;
+    }
+
+    public String getCustomerAvatarUrl() {
+        return customerAvatarUrl;
+    }
+
+    public void setCustomerAvatarUrl(String customerAvatarUrl) {
+        this.customerAvatarUrl = customerAvatarUrl;
+    }
+
+    public String getCustomerAvatarPublicId() {
+        return customerAvatarPublicId;
+    }
+
+    public void setCustomerAvatarPublicId(String customerAvatarPublicId) {
+        this.customerAvatarPublicId = customerAvatarPublicId;
+    }
+
+    public Instant getProfileUpdatedAt() {
+        return profileUpdatedAt;
+    }
+
+    public void setProfileUpdatedAt(Instant profileUpdatedAt) {
+        this.profileUpdatedAt = profileUpdatedAt;
     }
 
     public Instant getCreatedAt() {

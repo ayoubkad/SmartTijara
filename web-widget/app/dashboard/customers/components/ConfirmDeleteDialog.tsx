@@ -10,11 +10,15 @@ import { GlassSurface } from '@/components/ui/commerce';
 export function ConfirmDeleteDialog({
   customerName,
   customerPhone,
+  title,
+  description,
   onClose,
   onConfirm,
 }: {
   customerName: string | null;
-  customerPhone: string;
+  customerPhone?: string | null;
+  title?: string;
+  description?: string;
   onClose: () => void;
   onConfirm: () => Promise<void>;
 }) {
@@ -42,7 +46,15 @@ export function ConfirmDeleteDialog({
     }
   };
 
-  const displayName = customerName ? `${customerName} (${customerPhone})` : customerPhone;
+  const displayName = customerName
+    ? (customerPhone ? `${customerName} (${customerPhone})` : customerName)
+    : (customerPhone || '');
+  const dialogTitle = title || t("customers.ui.supprimer_la_conversation");
+  const dialogDescription = description || t("customers.ui.confirmation_suppression_conversation");
+  const prompt = t("customers.ui.voulez_vous_supprimer");
+  const [promptBefore, promptAfter] = prompt.includes('{name}')
+    ? prompt.split('{name}')
+    : [prompt + ' ', '?'];
 
   return (
     <div className="ui-dialog-backdrop fixed inset-0 z-[80] flex items-center justify-center p-4" role="alertdialog" aria-modal="true" aria-labelledby="delete-customer-title">
@@ -53,7 +65,7 @@ export function ConfirmDeleteDialog({
               <Trash2 className="h-4 w-4" />
             </div>
             <div>
-              <h3 id="delete-customer-title" className="text-base font-semibold text-foreground">{t("customers.ui.supprimer_le_client")}</h3>
+              <h3 id="delete-customer-title" className="text-base font-semibold text-foreground">{dialogTitle}</h3>
             </div>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={t("customers.ui.fermer")}>
@@ -62,10 +74,15 @@ export function ConfirmDeleteDialog({
         </div>
         <div className="space-y-4 px-5 py-5">
           <p className="text-sm font-medium text-muted-foreground">
-            {t("customers.ui.voulez_vous_supprimer")}<strong dir="auto" className="text-foreground"><bdi>{displayName}</bdi></strong>?
+            {promptBefore}
+            <strong className="text-foreground">
+              <bdi>{displayName}</bdi>
+            </strong>
+            {promptAfter}
           </p>
           <p className="text-xs font-semibold text-muted-foreground">
-            {t("customers.ui.cette_action_est_irreversible_les_conversations_et_leur_historique_seront_supprimes")}</p>
+            {dialogDescription}
+          </p>
           
           {formError && (
             <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive" role="alert">

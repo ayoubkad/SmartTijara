@@ -912,6 +912,26 @@ class ConversationAiTurnPostgresTest {
         verify(sender, times(1)).sendText(any(), any(), anyString(), anyString(), any());
     }
 
+    @Test void takeoverActiveWindowRejectsTurnAndExpiredTakeoverAutoResumesInDatabase() {
+        jdbc.update("UPDATE conversations SET status='HUMAN_TAKEN',previous_status='HOT_LEAD',last_activity=NOW()-INTERVAL '2 minutes' WHERE id=?", conversationId);
+        service.queue(seller, conversationId, source);
+        assertThat(state()).isEqualTo("SKIPPED");
+        assertThat(jdbc.queryForObject("SELECT status FROM conversations WHERE id=?", String.class, conversationId))
+                .isEqualTo("HUMAN_TAKEN");
+
+        jdbc.update("UPDATE conversations SET last_activity=NOW()-INTERVAL '10 minutes' WHERE id=?", conversationId);
+        addSource("mid.auto.resumed", "Need price info");
+        service.queue(seller, conversationId, "mid.auto.resumed");
+        assertThat(jdbc.queryForObject("SELECT ai_processing_status FROM conversation_messages WHERE provider_message_id=?", String.class, "mid.auto.resumed"))
+                .isEqualTo("QUEUED");
+        assertThat(jdbc.queryForObject("SELECT status FROM conversations WHERE id=?", String.class, conversationId))
+                .isEqualTo("HOT_LEAD");
+        assertThat(jdbc.queryForObject("SELECT previous_status FROM conversations WHERE id=?", String.class, conversationId))
+                .isNull();
+        var claim = batch("mid.auto.resumed");
+        assertThat(claim.result()).isEqualTo("CLAIMED");
+    }
+
     private void addSource(String id, String content) {
         jdbc.update("""
                 INSERT INTO conversation_messages(seller_id,conversation_id,integration_id,provider_message_id,role,content,occurred_at)

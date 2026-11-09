@@ -304,6 +304,8 @@ export interface ConversationSummary {
   priorityScore: number;
   unreadCount: number;
   lastActivity: string;
+  instagramUsername?: string | null;
+  customerAvatarUrl?: string | null;
 }
 
 export interface ChatMessage {
@@ -608,6 +610,10 @@ export async function updateCustomer(customerId: string, payload: UpdateCustomer
 
 export async function deleteCustomer(customerId: string): Promise<void> {
   await api.delete(`/api/customers/${customerId}`);
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await api.delete(`/api/conversations/${encodeURIComponent(conversationId)}`);
 }
 
 // ─── Orders ─────────────────────────────────────────────────────────────────

@@ -52,11 +52,40 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
       }}
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <GlassSurface variant="dialog" className="flex h-[min(720px,calc(100dvh-32px))] flex-col overflow-hidden">
-        <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-4 sm:px-5">
-          <CustomerAvatar name={conversation.customerName} phone={whatsapp?.canonical ?? ''} size="md" />
-          <div className="min-w-0 flex-1">
-            <h2 id={titleId} className="text-base font-semibold text-foreground">{t("customers.ui.contexte_client")}</h2>
-            <p dir="auto" className="break-words text-sm text-muted-foreground">{conversation.customerName || (conversation.channel === 'INSTAGRAM' ? t("customers.ui.client_instagram") : whatsapp ? maskPhone(whatsapp.canonical) : t("customers.ui.client"))}</p>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-4 sm:px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <CustomerAvatar
+              name={conversation.customerName}
+              phone={whatsapp?.canonical ?? ''}
+              avatarUrl={conversation.customerAvatarUrl}
+              size="md"
+            />
+            <div className="min-w-0">
+              <h2 id={titleId} className="text-base font-semibold text-foreground text-start">{t("customers.ui.contexte_client")}</h2>
+              <p className="break-words text-sm text-muted-foreground text-start">
+                {conversation.customerName ? (
+                  <>
+                    <bdi>{conversation.customerName}</bdi>
+                    {conversation.channel === 'INSTAGRAM' && conversation.instagramUsername && (
+                      <>
+                        <span> · </span>
+                        <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
+                      </>
+                    )}
+                  </>
+                ) : conversation.channel === 'INSTAGRAM' ? (
+                  conversation.instagramUsername ? (
+                    <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
+                  ) : (
+                    t("customers.ui.client_instagram")
+                  )
+                ) : whatsapp ? (
+                  <span dir="ltr" className="inline-block">{maskPhone(whatsapp.canonical)}</span>
+                ) : (
+                  t("customers.ui.client")
+                )}
+              </p>
+            </div>
           </div>
           <button type="button" autoFocus onClick={onClose} aria-label={t("customers.ui.retour_a_la_conversation")}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted">

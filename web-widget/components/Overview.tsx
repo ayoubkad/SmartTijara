@@ -26,6 +26,7 @@ import { OrdersChart } from '@/components/overview/OrdersChart';
 import api, { listConversations, type ConversationSummary, type PageResponse } from '@/lib/api';
 import { maskPhone } from '@/lib/phone';
 import { formatRelativeTime } from '@/lib/formatRelativeTime';
+import { CustomerAvatar } from '@/app/dashboard/customers/components/CustomerAvatar';
 import { useWhatsAppStatus } from '@/hooks/useWhatsAppStatus';
 import { getConnectivityLabel } from '@/lib/whatsappConnectivity';
 import { useAuthSession } from '@/hooks/useAuthSession';
@@ -252,12 +253,32 @@ export default function Overview() {
                     recentConversations.map((conv) => (
                       <tr key={conv.id} className="hover:bg-surface-hover transition-colors">
                         <td className="py-3.5 px-3">
-                          <Link href={`/dashboard/customers?channel=${conv.channel === 'INSTAGRAM' ? 'INSTAGRAM' : 'WHATSAPP'}&selected=${encodeURIComponent(conv.id)}`} className="group block">
-                            <div dir="auto" className="font-semibold text-encre group-hover:text-primaire transition-colors">
-                              {conv.customerName?.trim() || (conv.channel === 'INSTAGRAM' ? t('overview.instagramCustomer') : conv.customerPhone ? maskPhone(conv.customerPhone) : t('overview.customer'))}
-                            </div>
-                            <div dir="ltr" className="text-xs text-muet font-mono mt-0.5">
-                              {conv.channel === 'INSTAGRAM' ? 'Instagram' : conv.customerPhone ?? t('overview.noPhone')}
+                          <Link href={`/dashboard/customers?channel=${conv.channel === 'INSTAGRAM' ? 'INSTAGRAM' : 'WHATSAPP'}&selected=${encodeURIComponent(conv.id)}`} className="group flex items-center gap-3">
+                            <CustomerAvatar
+                              name={conv.customerName}
+                              phone={conv.channel === 'INSTAGRAM' ? null : conv.customerPhone}
+                              avatarUrl={conv.customerAvatarUrl}
+                              size="md"
+                            />
+                            <div>
+                              <div className="font-semibold text-encre group-hover:text-primaire transition-colors text-start">
+                                {conv.customerName?.trim() ? (
+                                  <bdi>{conv.customerName.trim()}</bdi>
+                                ) : conv.channel === 'INSTAGRAM' ? (
+                                  conv.instagramUsername ? (
+                                    <span dir="ltr" className="inline-block">@{conv.instagramUsername}</span>
+                                  ) : (
+                                    t('overview.instagramCustomer')
+                                  )
+                                ) : conv.customerPhone ? (
+                                  maskPhone(conv.customerPhone)
+                                ) : (
+                                  t('overview.customer')
+                                )}
+                              </div>
+                              <div dir="ltr" className="text-xs text-muet font-mono mt-0.5">
+                                {conv.channel === 'INSTAGRAM' ? (conv.instagramUsername ? <span dir="ltr" className="inline-block">@{conv.instagramUsername}</span> : 'Instagram') : conv.customerPhone ?? t('overview.noPhone')}
+                              </div>
                             </div>
                           </Link>
                         </td>

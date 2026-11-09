@@ -204,6 +204,35 @@ public class InstagramApiClient {
         return new Profile(returnedId, required(profile, "username"), "PROFESSIONAL");
     }
 
+    public CustomerProfile fetchCustomerProfile(InstagramConnectionMode mode, String igsid, String accessToken) {
+        if (!org.springframework.util.StringUtils.hasText(igsid) || !org.springframework.util.StringUtils.hasText(accessToken)) {
+            return CustomerProfile.EMPTY;
+        }
+        try {
+            requirePathId(igsid);
+            URI uri = mode == InstagramConnectionMode.UNIFIED_LOGIN
+                    ? unifiedGraph(igsid, Map.of("fields", "name,username,profile_pic"))
+                    : graph(igsid, Map.of("fields", "name,username,profile_pic"));
+            JsonNode result = request(() -> readJson(client.get().uri(uri)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .retrieve()));
+            if (result == null || result.isMissingNode()) {
+                return CustomerProfile.EMPTY;
+            }
+            String name = result.path("name").isTextual() ? result.path("name").asText().trim() : null;
+            String username = result.path("username").isTextual() ? result.path("username").asText().trim() : null;
+            String profilePic = result.path("profile_pic").isTextual() ? result.path("profile_pic").asText().trim() : null;
+            return new CustomerProfile(
+                    org.springframework.util.StringUtils.hasText(name) ? name : null,
+                    org.springframework.util.StringUtils.hasText(username) ? username : null,
+                    org.springframework.util.StringUtils.hasText(profilePic) ? profilePic : null
+            );
+        } catch (Exception e) {
+            log.debug("event=instagram_customer_profile_fetch_failed mode={} igsid={} reason={}", mode, igsid, e.getMessage());
+            return CustomerProfile.EMPTY;
+        }
+    }
+
     public void verifyUnifiedCapabilities(String accountId, String accessToken) {
         requirePathId(accountId);
         oauthStage("unified_basic_capability", () -> {

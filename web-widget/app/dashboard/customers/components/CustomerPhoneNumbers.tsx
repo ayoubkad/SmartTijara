@@ -51,10 +51,13 @@ export function CustomerPhoneNumbers({
             )}
           </dt>
           <dd aria-busy={row.busy}
-            className="mt-1 flex min-h-11 items-center gap-2 rounded-lg border border-border bg-white py-1 ps-3 pe-1">
-            <span className={`min-w-0 flex-1 break-words tabular-nums ${row.phone ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
-              dir={row.phone ? 'ltr' : undefined}>
-              {row.phone?.display ?? row.missing}
+            className="mt-1 flex min-h-11 items-center justify-between gap-2 rounded-lg border border-border bg-white py-1 ps-3 pe-1">
+            <span className={`min-w-0 flex-1 break-words tabular-nums text-start ${row.phone ? 'font-medium text-foreground' : 'text-muted-foreground'}`}>
+              {row.phone ? (
+                <span dir="ltr" className="inline-block">{row.phone.display}</span>
+              ) : (
+                row.missing
+              )}
             </span>
             {row.phone && (
               <button type="button" onClick={() => void copyPhone(row.phone!)}

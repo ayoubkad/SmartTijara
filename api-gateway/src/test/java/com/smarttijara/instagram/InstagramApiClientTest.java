@@ -499,6 +499,61 @@ class InstagramApiClientTest {
         }
     }
 
+    @Test
+    void fetchCustomerProfileUnifiedReturnsNameUsernameAndAvatar() {
+        server.expect(request -> {
+            assertThat(request.getURI().getHost()).isEqualTo("graph.facebook.com");
+            assertThat(request.getURI().getPath()).endsWith("/987654321");
+            assertThat(request.getMethod()).isEqualTo(HttpMethod.GET);
+            String query = URLDecoder.decode(request.getURI().getRawQuery(), StandardCharsets.UTF_8);
+            assertThat(query).contains("fields=name,username,profile_pic");
+        }).andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-unified-token"))
+                .andRespond(withSuccess("{\"name\":\"Fatima Zahra\",\"username\":\"fatima_z\",\"profile_pic\":\"https://lookaside.fbsbx.com/ig_avatar.jpg\"}", MediaType.APPLICATION_JSON));
+
+        CustomerProfile profile = client.fetchCustomerProfile(InstagramConnectionMode.UNIFIED_LOGIN, "987654321", "test-unified-token");
+
+        assertThat(profile.name()).isEqualTo("Fatima Zahra");
+        assertThat(profile.username()).isEqualTo("fatima_z");
+        assertThat(profile.profilePicUrl()).isEqualTo("https://lookaside.fbsbx.com/ig_avatar.jpg");
+        assertThat(profile.isEmpty()).isFalse();
+        server.verify();
+    }
+
+    @Test
+    void fetchCustomerProfileInstagramLoginReturnsProfile() {
+        server.expect(request -> {
+            assertThat(request.getURI().getHost()).isEqualTo("graph.instagram.com");
+            assertThat(request.getURI().getPath()).isEqualTo("/v26.0/123456789");
+            assertThat(request.getMethod()).isEqualTo(HttpMethod.GET);
+            String query = URLDecoder.decode(request.getURI().getRawQuery(), StandardCharsets.UTF_8);
+            assertThat(query).contains("fields=name,username,profile_pic");
+        }).andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-legacy-token"))
+                .andRespond(withSuccess("{\"username\":\"yassine_store\",\"profile_pic\":\"https://scontent.cdninstagram.com/pic.jpg\"}", MediaType.APPLICATION_JSON));
+
+        CustomerProfile profile = client.fetchCustomerProfile(InstagramConnectionMode.INSTAGRAM_LOGIN, "123456789", "test-legacy-token");
+
+        assertThat(profile.name()).isNull();
+        assertThat(profile.username()).isEqualTo("yassine_store");
+        assertThat(profile.profilePicUrl()).isEqualTo("https://scontent.cdninstagram.com/pic.jpg");
+        assertThat(profile.isEmpty()).isFalse();
+        server.verify();
+    }
+
+    @Test
+    void fetchCustomerProfileGracefullyHandlesProviderErrorWithoutThrowing() {
+        server.expect(request -> {
+            assertThat(request.getURI().getHost()).isEqualTo("graph.facebook.com");
+            assertThat(request.getURI().getPath()).endsWith("/987654321");
+        }).andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withBadRequest()
+                .body("{\"error\":{\"message\":\"Unsupported get request on object\",\"code\":100}}"));
+
+        CustomerProfile profile = client.fetchCustomerProfile(InstagramConnectionMode.UNIFIED_LOGIN, "987654321", "test-unified-token");
+
+        assertThat(profile).isEqualTo(CustomerProfile.EMPTY);
+        assertThat(profile.isEmpty()).isTrue();
+        server.verify();
+    }
+
     private static ListAppender<ILoggingEvent> captureLogs() {
         var captured = new ListAppender<ILoggingEvent>();
         captured.start();

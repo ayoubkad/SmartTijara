@@ -29,6 +29,12 @@ public class InstagramIntegrationService implements InstagramMessagingGateway {
     private final Clock clock;
     private final PlatformTransactionManager transactionManager;
     private final org.springframework.context.ApplicationEventPublisher events;
+    private InstagramCustomerProfileService avatarService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAvatarService(InstagramCustomerProfileService avatarService) {
+        this.avatarService = avatarService;
+    }
 
     public View view(UUID sellerId) {
         var integration = store.seller(sellerId).orElse(null);
@@ -80,6 +86,9 @@ public class InstagramIntegrationService implements InstagramMessagingGateway {
         var tx = new TransactionTemplate(transactionManager);
         tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         tx.executeWithoutResult(ignored -> store.disconnect(sellerId));
+        if (avatarService != null) {
+            avatarService.cleanupAvatarsOnDisconnect(sellerId);
+        }
         log.info("event=instagram_disconnected provider=INSTAGRAM seller_id={} integration_id={}", sellerId, value.id());
         return view(sellerId);
     }

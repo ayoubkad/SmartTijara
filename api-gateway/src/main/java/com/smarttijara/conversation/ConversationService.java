@@ -10,6 +10,7 @@ import com.smarttijara.auth.AuthDTOs;
 import com.smarttijara.common.LogSanitizer;
 import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.common.PhoneNormalizer;
+import com.smarttijara.instagram.InstagramCustomerProfileService;
 import com.smarttijara.instagram.InstagramSourceMetadata;
 import com.smarttijara.webhook.EvolutionApiService;
 import com.smarttijara.order.WhatsAppPurchaseService;
@@ -128,6 +129,13 @@ public class ConversationService {
         this.instagramMessagingGateway = instagramMessagingGateway;
     }
 
+    private InstagramCustomerProfileService instagramCustomerProfileService;
+
+    @Autowired(required = false)
+    public void setInstagramCustomerProfileService(InstagramCustomerProfileService instagramCustomerProfileService) {
+        this.instagramCustomerProfileService = instagramCustomerProfileService;
+    }
+
     @Value("${smarttijara.conversation.auto-release-minutes:5}")
     private int autoReleaseMinutes;
 
@@ -226,8 +234,8 @@ public class ConversationService {
         if (!MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
             conversation.setPreviousStatus(conversation.getStatus());
             conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
-            conversation.setLastActivity(Instant.now());
         }
+        conversation.setLastActivity(Instant.now());
         cancelPendingAi(conversation);
         Conversation saved = conversationRepository.save(conversation);
         publish(saved);
@@ -311,6 +319,16 @@ public class ConversationService {
                 .findBySellerIdAndIntegrationIdAndChannelAndProviderExternalId(sellerId, integrationId, channel, externalId)
                 .orElseThrow(() -> new IllegalArgumentException("Instagram integration does not belong to this seller."));
         recordProviderHistory(conversation, mid, content, role, timestamp, null, sourceMetadata);
+
+        if (instagramCustomerProfileService != null && "CUSTOMER".equals(role)) {
+            Instant profileUpdatedAt = conversation.getProfileUpdatedAt();
+            boolean isMissingOrStale = profileUpdatedAt == null
+                    || profileUpdatedAt.isBefore(timestamp.minus(7, ChronoUnit.DAYS));
+            if (isMissingOrStale) {
+                instagramCustomerProfileService.enrichCustomerProfileAsync(sellerId, conversation.getId(), externalId);
+            }
+        }
+
         return ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
     }
 
@@ -346,7 +364,9 @@ public class ConversationService {
             conversation.setLastMessage(content);
             conversation.setLastMessageRole(role);
             conversation.setLastMessageId(mid);
-            conversation.setLastActivity(occurredAt);
+            if (!"CUSTOMER".equals(role) || !MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
+                conversation.setLastActivity(occurredAt);
+            }
             if ("HUMAN".equals(role)) {
                 conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
             } else if ((sourceMetadata == null || sourceMetadata.semanticText())
@@ -369,7 +389,8 @@ public class ConversationService {
         publish(saved);
         if (latestCustomerTurn && aiTurns != null
                 && (MessageClassifier.AI_HANDLING.equals(saved.getStatus())
-                    || MessageClassifier.HOT_LEAD.equals(saved.getStatus()))) {
+                    || MessageClassifier.HOT_LEAD.equals(saved.getStatus())
+                    || MessageClassifier.HUMAN_TAKEN.equals(saved.getStatus()))) {
             aiTurns.queue(saved.getSellerId(), saved.getId(), mid);
         }
     }
@@ -871,16 +892,20 @@ public class ConversationService {
 
         log.info("Auto-releasing {} stuck HUMAN_TAKEN conversations (cutoff={})", stuck.size(), cutoff);
         for (Conversation conversation : stuck) {
-            if (conversation.isInstagram()) {
-                continue;
-            }
             try {
                 String previousStatus = conversation.getPreviousStatus();
-                conversation.setStatus(previousStatus != null ? previousStatus : MessageClassifier.AI_HANDLING);
+                String restoredStatus = conversation.isInstagram()
+                        ? (MessageClassifier.HOT_LEAD.equals(previousStatus) ? MessageClassifier.HOT_LEAD : MessageClassifier.AI_HANDLING)
+                        : (previousStatus != null ? previousStatus : MessageClassifier.AI_HANDLING);
+                conversation.setStatus(restoredStatus);
                 conversation.setPreviousStatus(null);
                 conversation.setLastActivity(Instant.now());
                 conversationRepository.save(conversation);
                 publish(conversation);
+                if (conversation.isInstagram()) {
+                    log.info("event=CONVERSATION_AI_AUTO_RESUMED channel=INSTAGRAM conversation_id={} seller_id={} reason=TAKEOVER_TIMEOUT_EXPIRED",
+                            conversation.getId(), conversation.getSellerId());
+                }
                 log.info("Auto-released conversation id={} sellerId={} restoredStatus={}",
                         conversation.getId(), conversation.getSellerId(), conversation.getStatus());
             } catch (Exception exception) {
@@ -1566,16 +1591,40 @@ public class ConversationService {
     }
 
     @Transactional
-    public void deleteCustomer(UUID sellerId, UUID id) {
-        Conversation conversation = conversationRepository.findBySellerIdAndId(sellerId, id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
+    public void deleteConversation(UUID sellerId, UUID conversationId) {
+        Conversation conversation = conversationRepository.findBySellerIdAndId(sellerId, conversationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Conversation not found."));
+
+        String avatarPublicId = conversation.getCustomerAvatarPublicId();
+
+        // 1. Detach any confirmed orders referencing conversationId so all store statistics remain 100% preserved
+        conversationRepository.detachOrdersFromConversation(conversationId);
+
+        // 2. Delete conversation entity (cascades to conversation_messages, attachments, and queued deletions)
         conversationRepository.delete(conversation);
 
+        // 3. Clear channel-specific Redis state
         if (!conversation.isInstagram()) {
-            String key = historyKey(sellerId, normalizePhone(conversation.getCustomerPhone()));
-            redisTemplate.delete(key);
+            String phone = normalizePhone(conversation.getCustomerPhone());
+            redisTemplate.delete(historyKey(sellerId, phone));
+            redisTemplate.delete("livechat:buffer:" + sellerId + ":" + phone);
+            redisTemplate.delete("livechat:timer:" + sellerId + ":" + phone);
+            redisTemplate.delete("livechat:lock:" + sellerId + ":" + phone);
         }
+        redisTemplate.delete(previousStatusKey(conversationId));
+
+        // 4. Invalidate overview cache after commit
         runAfterCommit(() -> invalidateDashboardOverviewCache(sellerId));
+
+        // 5. Asynchronously clean up Cloudinary avatar if present
+        if (org.springframework.util.StringUtils.hasText(avatarPublicId) && instagramCustomerProfileService != null) {
+            instagramCustomerProfileService.deleteAvatarAsync(avatarPublicId);
+        }
+    }
+
+    @Transactional
+    public void deleteCustomer(UUID sellerId, UUID id) {
+        deleteConversation(sellerId, id);
     }
 
     private static String truncate(String value, int maxLength) {

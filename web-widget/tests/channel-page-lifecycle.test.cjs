@@ -28,6 +28,7 @@ function setup({ delayDetail = false } = {}) {
     getConversationDetail: async id => { if (session.sellerId === 'seller-b' && id !== 'wa-b') throw new Error('Synthetic owned lookup rejected'); if (delayDetail) { const wait = deferred(); detailRequests.push({ id, ...wait }); return wait.promise; } return { summary: summary(id, channels[id]), messages: [{ id: `msg-${id}`, role: 'CUSTOMER', content: `Private synthetic ${id}`, createdAt: '2026-01-01T00:00:00Z' }], nextCursor: null }; },
     updateCustomer: (id, payload) => { const wait = deferred(); changes.push({ id, payload, ...wait }); return wait.promise; },
     deleteCustomer: id => { const wait = deferred(); deletes.push({ id, ...wait }); return wait.promise; },
+    deleteConversation: id => { const wait = deferred(); deletes.push({ id, ...wait }); return wait.promise; },
   };
   function Row(props) { return React.createElement('div', null,
     React.createElement('button', { 'data-select': props.conversation.id, 'data-status': props.conversation.status, 'data-preview': props.conversation.lastMessage, onClick: () => props.onSelect(props.conversation) }, props.conversation.customerName),

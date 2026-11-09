@@ -25,7 +25,7 @@ export const ConversationRow = memo(function ConversationRow({
 }) {
   const { t, locale, formatNumber } = useI18n();
   const isInstagram = isInstagramConversation(conversation);
-  const hasCustomerMenu = !isInstagram && Boolean(conversation.customerPhone);
+  const hasCustomerMenu = (!isInstagram && Boolean(conversation.customerPhone)) || (isInstagram && Boolean(onDeleteCustomer || conversation.instagramUsername));
   const senderLabel = conversation.lastMessageRole === 'AI'
     ? t("customers.ui.agent_ia")
     : conversation.lastMessageRole === 'CUSTOMER'
@@ -42,11 +42,20 @@ export const ConversationRow = memo(function ConversationRow({
         aria-current={isSelected ? 'true' : undefined}
         className={`commerce-conversation ${styles.rowSelect}`}
       >
-        <CustomerAvatar name={conversation.customerName} phone={isInstagram ? null : conversation.customerPhone} size="md" />
+        <CustomerAvatar
+          name={conversation.customerName}
+          phone={isInstagram ? null : conversation.customerPhone}
+          avatarUrl={conversation.customerAvatarUrl}
+          size="md"
+        />
         <div className={styles.rowContent}>
           <div className={styles.rowHeading}>
-            <span className={styles.rowName} dir="auto">
-              {conversationDisplayName(conversation, t)}
+            <span className={`${styles.rowName} text-start`}>
+              {isInstagram && !conversation.customerName?.trim() && conversation.instagramUsername ? (
+                <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
+              ) : (
+                <bdi>{conversationDisplayName(conversation, t)}</bdi>
+              )}
             </span>
             <span className={styles.rowActivity}>
               <RelativeTime value={conversation.lastActivity} />
@@ -63,7 +72,15 @@ export const ConversationRow = memo(function ConversationRow({
             )}
           </div>
           <div className={styles.rowMetadata}>
-            {isInstagram && <span className="text-xs font-medium text-muted-foreground">Instagram</span>}
+            {isInstagram && (
+              <span className="text-xs font-medium text-muted-foreground">
+                {conversation.instagramUsername ? (
+                  <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
+                ) : (
+                  'Instagram'
+                )}
+              </span>
+            )}
             <ConversationStatusBadge status={conversation.status} presentation="dot" className={styles.listStatus} />
             <span className={styles.rowIndicators}>
               {conversation.unreadCount > 0 && (
@@ -75,14 +92,19 @@ export const ConversationRow = memo(function ConversationRow({
           </div>
         </div>
       </button>
-      {hasCustomerMenu && conversation.customerPhone && <div className={styles.rowMenu}>
-        <ContextMenu
-          phone={conversation.customerPhone}
-          customerName={conversation.customerName}
-          onEditCustomer={onEditCustomer ? () => onEditCustomer(conversation) : undefined}
-          onDeleteCustomer={onDeleteCustomer ? () => onDeleteCustomer(conversation) : undefined}
-        />
-      </div>}
+      {hasCustomerMenu && (
+        <div className={styles.rowMenu}>
+          <ContextMenu
+            phone={isInstagram ? null : conversation.customerPhone}
+            customerName={conversation.customerName}
+            channel={conversation.channel || 'WHATSAPP'}
+            instagramUsername={conversation.instagramUsername}
+            onEditCustomer={!isInstagram && onEditCustomer ? () => onEditCustomer(conversation) : undefined}
+            onDeleteCustomer={onDeleteCustomer ? () => onDeleteCustomer(conversation) : undefined}
+            onDeleteConversation={onDeleteCustomer ? () => onDeleteCustomer(conversation) : undefined}
+          />
+        </div>
+      )}
     </div>
   );
 });

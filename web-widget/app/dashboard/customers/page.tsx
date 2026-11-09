@@ -36,6 +36,7 @@ import {
   createCustomer,
   updateCustomer,
   deleteCustomer,
+  deleteConversation,
   getConversationDetail,
   releaseConversation,
   resolveConversation,
@@ -65,7 +66,8 @@ import { EmptyState } from './components/EmptyState';
 import { NewCustomerDialog } from './components/NewCustomerDialog';
 import { EditCustomerDialog } from './components/EditCustomerDialog';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
-import { isInstagramConversation } from './utils/conversationIdentity';
+import { isInstagramConversation, conversationDisplayName } from './utils/conversationIdentity';
+import { toastSuccess } from '@/lib/appToast';
 import { Button, Select } from '@/components/ui/commerce';
 import { ComposerGlass } from './components/ComposerGlass';
 import { WorkspaceHeaderAction } from './components/WorkspaceHeaderAction';
@@ -719,7 +721,8 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
   const handleDeleteCustomer = async () => {
     if (!activeCustomerContext) return;
     try {
-      await deleteCustomer(activeCustomerContext.id);
+      const deleteFn = typeof deleteConversation === 'function' ? deleteConversation : deleteCustomer;
+      await deleteFn(activeCustomerContext.id);
       if (!authStorage.isCurrentSession(session)) return;
       const convKey = conversationIdKey(activeCustomerContext.id);
       deletedConversationIds.current.add(convKey);
@@ -731,6 +734,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       }
       if (activeCustomerContextRef.current?.id === activeCustomerContext.id) setIsDeleteConfirmOpen(false);
       await loadCounts();
+      toastSuccess("customers.ui.conversation_supprimee");
     } catch (e) {
       throw e;
     }
@@ -810,7 +814,6 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
   }, []);
 
   const handleDeleteCustomerPrompt = useCallback((conversation: ConversationSummary) => {
-    if (isInstagramConversation(conversation)) return;
     setActiveCustomerContext(conversation);
     setIsDeleteConfirmOpen(true);
   }, []);
@@ -889,8 +892,8 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
 
         {isDeleteConfirmOpen && activeCustomerContext && (
             <ConfirmDeleteDialog
-                customerName={activeCustomerContext.customerName}
-                customerPhone={activeCustomerContext.customerPhone ?? ''}
+                customerName={conversationDisplayName(activeCustomerContext, t)}
+                customerPhone={isInstagramConversation(activeCustomerContext) ? null : activeCustomerContext.customerPhone}
                 onClose={() => setIsDeleteConfirmOpen(false)}
                 onConfirm={handleDeleteCustomer}
             />
@@ -1003,6 +1006,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                       onResolve={handleResolve}
                       onBack={showCustomerList}
                       onShowContext={showContext}
+                      onDeleteConversation={handleDeleteSelectedCustomer}
                       isUpdating={isConversationActionPending}
                   />
 
@@ -1010,7 +1014,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                       ref={messagesContainerRef}
                       onScroll={handleMessageViewportScroll}
                       data-composer={hasComposer}
-                      className={`custom-scrollbar ${styles.messages}`}
+                      className={`custom-scrollbar pt-4 ${styles.messages}`}
                   >
                     {isLoadingDetail ? (
                         <LoadingState label={t("customers.ui.chargement_de_lhistorique")} />
