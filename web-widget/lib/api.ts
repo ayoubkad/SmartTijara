@@ -224,6 +224,8 @@ export interface ProfileResponse {
   lastConnectedAt?: string | null;
   onboardingDismissed?: boolean;
   phoneCompletionRequired: boolean;
+  whatsappAiEnabled?: boolean;
+  instagramAiEnabled?: boolean;
 }
 
 export const ONBOARDING_REASON_PARAM = 'reason';

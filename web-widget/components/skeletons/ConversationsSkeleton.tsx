@@ -62,7 +62,7 @@ export function ConversationsSkeleton() {
     <div
       role="status"
       aria-busy="true"
-      className="flex flex-col h-[calc(100dvh-var(--shell-header-height,56px))] min-h-0 overflow-hidden p-3 gap-3 bg-[#F2F6F6] text-[#0B292A] animate-fade-in"
+      className="flex flex-1 flex-col h-[calc(100dvh-var(--shell-header-height,56px))] max-h-full min-h-0 overflow-hidden p-3 gap-3 bg-[#F2F6F6] text-[#0B292A] animate-fade-in"
     >
       {/* ─── Page Header Bar ────────────────────────────────────────────────── */}
       <div className="flex shrink-0 items-center justify-between gap-3 min-h-[52px] px-4 py-1.5 bg-white border border-slate-200/80 rounded-xl shadow-xs">

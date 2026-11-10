@@ -28,6 +28,10 @@ test('compact status uses a labeled dot without changing the default semantic ic
     assert.equal(view.root.findAllByType('svg').length, 0);
     assert.equal(text(view.toJSON()), 'Lead chaud');
     assert.equal(view.root.findByProps({ 'data-status': 'HOT_LEAD' }).props['data-presentation'], 'dot');
+    act(() => view.update(React.createElement(ConversationStatusBadge, { status: 'AI_HANDLING', presentation: 'dot', isChannelAiPaused: true })));
+    assert.equal(view.root.findAllByType('svg').length, 0);
+    assert.equal(text(view.toJSON()), 'IA en pause');
+    assert.equal(view.root.findByProps({ 'data-status': 'AI_HANDLING' }).props['data-ai-paused'], 'true');
   } finally { act(() => view.unmount()); }
 });
 
@@ -59,6 +63,25 @@ test('list sender and untouched mixed-language preview share one text flow, with
     assert.equal(edited, 1); assert.equal(deleted, 1);
     assert.equal(text(view.root.findByProps({ className: 'unread' })), '3');
     assert.equal(conversation.status, 'HOT_LEAD'); assert.equal(conversation.priorityScore, 87);
+  } finally { act(() => view.unmount()); }
+});
+
+test('conversation row displays normal status badge and omits paused override even when channel AI is paused', () => {
+  const conversation = summary({ status: 'AI_HANDLING' });
+  const { ConversationRow } = load('app/dashboard/customers/components/ConversationRow.tsx', common);
+  let view;
+  act(() => {
+    view = create(React.createElement(ConversationRow, {
+      conversation,
+      isSelected: false,
+      isChannelAiPaused: true,
+      onSelect() {},
+    }));
+  });
+  try {
+    assert.equal(view.root.findAllByProps({ 'data-ai-paused': 'true' }).length, 0);
+    assert.equal(view.root.findByProps({ 'data-status': 'AI_HANDLING' }).props['data-ai-paused'], undefined);
+    assert.ok(text(view.toJSON()).includes("Géré par"));
   } finally { act(() => view.unmount()); }
 });
 

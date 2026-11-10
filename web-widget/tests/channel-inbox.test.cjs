@@ -212,6 +212,18 @@ test('platform tabs expose selection, local recognizable logos and keyboard navi
     act(() => tabs[0].props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true; } }));
     assert.equal(prevented, true);
     assert.deepEqual(changes, ['INSTAGRAM']);
+    assert.equal(renderer.root.findAllByProps({ 'data-channel-ai-paused': 'true' }).length, 0);
+
+    act(() => {
+      renderer.update(React.createElement(ChannelTabs, {
+        channel: 'WHATSAPP',
+        onChange: channel => changes.push(channel),
+        whatsappAiEnabled: false,
+        instagramAiEnabled: true,
+      }));
+    });
+    assert.equal(tabs[0].findAllByProps({ 'data-channel-ai-paused': 'true' }).length, 0);
+    assert.equal(tabs[1].findAllByProps({ 'data-channel-ai-paused': 'true' }).length, 0);
   } finally { act(() => renderer?.unmount()); }
 });
 

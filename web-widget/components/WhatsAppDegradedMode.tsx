@@ -134,7 +134,15 @@ export function WhatsAppDegradedMode() {
   </>;
 }
 
-export function WhatsAppSettingsControls() {
+export function WhatsAppSettingsControls({
+  aiEnabled = true,
+  onToggleAi,
+  isTogglingAi = false,
+}: {
+  aiEnabled?: boolean;
+  onToggleAi?: (enabled: boolean) => void;
+  isTogglingAi?: boolean;
+} = {}) {
   const { t: translate, formatNumber } = useI18n();
   const { whatsappStatus, isLoading, isError } = useWhatsAppStatus();
   const queryClient = useQueryClient();
@@ -175,5 +183,52 @@ export function WhatsAppSettingsControls() {
       {error && whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' && <Button className="min-h-11" disabled={pending || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.retryDisconnect')}</Button>}
       {whatsappStatus.whatsappConnected ? <Button className="min-h-11" disabled={pending || isLoading || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.disconnect')}</Button> : <Button className="min-h-11" disabled={pending || isLoading || isError || retrySeconds > 0} onClick={requestWhatsAppReconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : translate('integrations.whatsapp.reconnect')}</Button>}
     </div>
+    {onToggleAi && (
+      <div className={`w-full border-t pt-3 mt-1 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+        aiEnabled
+          ? 'border-border/60'
+          : 'rounded-lg bg-amber-50/30 border-amber-100/80 px-3 pb-2.5'
+      }`}>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-foreground">
+              {translate('settings.channelAi.title')}
+            </span>
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ${
+              aiEnabled
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                : 'bg-amber-50 text-amber-800 border border-amber-200/90'
+            }`}>
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${aiEnabled ? 'bg-emerald-500' : 'bg-amber-500'}`}
+              />
+              {translate(aiEnabled ? 'settings.channelAi.active' : 'settings.channelAi.paused')}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {translate('settings.channelAi.whatsappHint')}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={aiEnabled}
+          aria-label={translate('settings.channelAi.toggleAria')}
+          disabled={isTogglingAi}
+          onClick={() => onToggleAi(!aiEnabled)}
+          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#0F3D3E] focus:ring-offset-2 disabled:opacity-50 ${
+            aiEnabled ? 'bg-[#0F3D3E]' : 'bg-slate-300'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+              aiEnabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
+            }`}
+          />
+        </button>
+      </div>
+    )}
   </section>;
 }

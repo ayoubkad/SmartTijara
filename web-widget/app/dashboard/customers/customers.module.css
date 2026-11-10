@@ -19,7 +19,9 @@
   --conversation-composer-overlap: calc(54px + 12px + max(12px, env(safe-area-inset-bottom)));
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - var(--shell-header-height));
+  flex: 1 1 0%;
+  height: calc(100dvh - var(--shell-header-height, 56px));
+  max-height: 100%;
   min-height: 0;
   overflow: hidden;
   padding: 12px;
@@ -141,10 +143,12 @@
 }
 
 .channelTabs { display: flex; flex-shrink: 0; gap: 4px; margin: 10px; padding: 4px; border: 1px solid rgba(226, 232, 240, 0.8); border-radius: 12px; background: rgba(241, 245, 249, 0.9); }
-.channelTab { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; min-width: 0; flex: 1; padding: 6px 12px; border: 1px solid transparent; border-radius: 8px; font-size: 13px; font-weight: 500; color: rgb(100 116 139); transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease; }
+.channelTab { display: inline-flex; flex-wrap: nowrap; align-items: center; justify-content: center; gap: 6px; min-height: 38px; min-width: 0; flex: 1; padding: 6px 10px; border: 1px solid transparent; border-radius: 8px; font-size: 13px; font-weight: 500; color: rgb(100 116 139); transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease; }
 .channelTab:hover { background: rgba(255, 255, 255, 0.6); color: rgb(15 23 42); }
 .channelTab[aria-selected="true"] { border-color: rgba(226, 232, 240, 0.9); background: #ffffff; color: rgb(15 23 42); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03); font-weight: 600; }
 .channelTab:focus-visible { outline: 2px solid #0F3D3E; outline-offset: 2px; }
+.channelPausedBadge { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(245, 158, 11, 0.35); background: #FFFBEB; color: #92400E; font-size: 12px; line-height: 16px; font-weight: 600; white-space: nowrap; }
+.channelPausedDot { width: 6px; height: 6px; border-radius: 999px; background: #F59E0B; flex-shrink: 0; }
 .connectionNotice { display: flex; align-items: center; flex-shrink: 0; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--conversation-border); background: hsl(var(--dash-amber-soft)); font-size: 12px; }
 .connectionNotice span { flex: 1; }
 .connectionNotice a { display: inline-flex; align-items: center; min-height: 32px; font-weight: 600; text-decoration: underline; }
@@ -160,8 +164,48 @@
 :global([data-reduce-transparency="true"]) .bottomBar,
 :global([data-transparency="reduced"]) .workspace .composerField,
 :global([data-transparency="reduced"]) .bottomBar { background: var(--conversation-surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.workspace .bottomBarPaused {
+  background: #FFFBEB;
+  border-color: rgba(245, 158, 11, 0.35);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.workspace .bottomBarPaused .desktopAiHint {
+  color: #92400E;
+  font-weight: 500;
+}
+.bottomBarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.settingsShortcut {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  color: #78350F;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+.settingsShortcut:hover {
+  background: rgba(245, 158, 11, 0.14);
+}
+@media (max-width: 640px) {
+  .settingsShortcut { display: none; }
+  .workspace .bottomBarPaused { flex-wrap: wrap; }
+  .workspace .bottomBarPaused .desktopAiHint { flex-basis: 100%; }
+  .workspace .bottomBarPaused .bottomBarActions { width: 100%; justify-content: flex-end; }
+  .workspace .bottomBarPaused .mobileTakeover { max-width: 100%; }
+}
 @media (forced-colors: active) {
-  .listPane, .chatPane, .bottomBar { color: CanvasText; background: Canvas; border-color: CanvasText; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .listPane, .chatPane, .bottomBar, .workspace .bottomBarPaused, .channelPausedBadge { color: CanvasText; background: Canvas; border-color: CanvasText; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .workspace .bottomBarPaused .desktopAiHint, .settingsShortcut { color: CanvasText; }
   .channelTab[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
   .workspace .mobileTakeover { color: ButtonText; background: ButtonFace; border: 1px solid ButtonText; }
 }

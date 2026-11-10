@@ -64,6 +64,7 @@ yarn-error.log
 out/
 build/
 dist/
+*.tsbuildinfo
 .pnpm-store/
 web-widget/.env.local
 .m2/
@@ -76,3 +77,4 @@ ai-service/venv_311/
 docs/
 
 web-widget/output
+opencode.json

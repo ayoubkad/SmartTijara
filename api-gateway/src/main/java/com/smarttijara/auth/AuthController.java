@@ -10,10 +10,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -67,6 +70,20 @@ public class AuthController {
             @Valid @RequestBody AuthDTOs.UpdateProfileRequest request
     ) {
         return authService.updateProfile(requireSellerId(authenticatedSeller), request);
+    }
+
+    @PatchMapping("/channel-ai/{channel}")
+    public AuthDTOs.ProfileResponse toggleChannelAi(
+            @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
+            @PathVariable String channel,
+            @RequestParam(required = false) Boolean enabled,
+            @RequestBody(required = false) AuthDTOs.ChannelAiToggleRequest request
+    ) {
+        Boolean resolvedEnabled = enabled != null ? enabled : (request != null ? request.enabled() : null);
+        if (resolvedEnabled == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing 'enabled' parameter");
+        }
+        return authService.toggleChannelAi(requireSellerId(authenticatedSeller), channel, resolvedEnabled);
     }
 
     @PostMapping("/onboarding/dismiss")

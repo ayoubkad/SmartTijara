@@ -8,7 +8,17 @@ import { CHANNELS, channelLabel } from '../utils/channelNavigation';
 import { PlatformLogo } from './PlatformLogo';
 import styles from '../customers.module.css';
 
-export function ChannelTabs({ channel, onChange }: { channel: ConversationChannel; onChange: (channel: ConversationChannel) => void }) {
+export function ChannelTabs({
+  channel,
+  onChange,
+  whatsappAiEnabled = true,
+  instagramAiEnabled = true,
+}: {
+  channel: ConversationChannel;
+  onChange: (channel: ConversationChannel) => void;
+  whatsappAiEnabled?: boolean;
+  instagramAiEnabled?: boolean;
+}) {
   const { t, locale } = useI18n();
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
   const handleKey = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -23,11 +33,15 @@ export function ChannelTabs({ channel, onChange }: { channel: ConversationChanne
     onChange(CHANNELS[next]);
   };
   return <div role="tablist" aria-label={t("customers.ui.plateforme_des_conversations")} className={styles.channelTabs}>
-    {CHANNELS.map((item, index) => <button key={item} ref={element => { refs.current[index] = element; }}
-      type="button" role="tab" id={`channel-tab-${item.toLowerCase()}`} aria-controls="channel-conversations"
-      aria-selected={channel === item} tabIndex={channel === item ? 0 : -1} className={styles.channelTab}
-      onClick={() => onChange(item)} onKeyDown={event => handleKey(event, index)}>
-      <PlatformLogo channel={item} /><span>{channelLabel(item)}</span>
-    </button>)}
+    {CHANNELS.map((item, index) => {
+      return (
+        <button key={item} ref={element => { refs.current[index] = element; }}
+          type="button" role="tab" id={`channel-tab-${item.toLowerCase()}`} aria-controls="channel-conversations"
+          aria-selected={channel === item} tabIndex={channel === item ? 0 : -1} className={styles.channelTab}
+          onClick={() => onChange(item)} onKeyDown={event => handleKey(event, index)}>
+          <PlatformLogo channel={item} /><span>{channelLabel(item)}</span>
+        </button>
+      );
+    })}
   </div>;
 }

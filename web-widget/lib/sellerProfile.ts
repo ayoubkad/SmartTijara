@@ -107,6 +107,7 @@ export function fetchSellerProfile(
   notify = true,
   options: { force?: boolean; signal?: AbortSignal } = {},
 ): Promise<ProfileResponse | null> {
+  if (typeof authStorage?.getSessionSnapshot !== 'function') return Promise.resolve(null);
   const session = authStorage.getSessionSnapshot();
   if (!session.token || !session.sellerId) return Promise.resolve(null);
   if (options.signal?.aborted) return Promise.reject(new axios.CanceledError());
@@ -133,6 +134,7 @@ export function fetchSellerProfile(
     let profile: ProfileResponse | null;
     do {
       currentEntry.refreshPending = false;
+      if (!api?.get) return null;
       const response = await api.get<ProfileResponse>('/api/auth/profile', {
         headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
         signal: currentEntry.controller!.signal,

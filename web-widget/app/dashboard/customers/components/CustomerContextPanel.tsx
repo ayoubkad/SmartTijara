@@ -25,10 +25,12 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
   conversation,
   onEditCustomer,
   onDeleteCustomer,
+  isChannelAiPaused = false,
 }: {
   conversation: ConversationSummary;
   onEditCustomer: () => void;
   onDeleteCustomer: () => void;
+  isChannelAiPaused?: boolean;
 }) {
   const { t, locale, formatNumber } = useI18n();
   const [activeTab, setActiveTab] =
@@ -137,7 +139,7 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
                 <div className="space-y-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     {t("customers.ui.suivi_de_la_conversation")}</h3>
-                  <ConversationStatusBadge status={conversation.status} />
+                  <ConversationStatusBadge status={conversation.status} isChannelAiPaused={isChannelAiPaused} />
                   {Number.isFinite(conversation.priorityScore) && (
                     <p className="text-xs text-muted-foreground" data-customer-score>
                       {t('customers.score.value', { score: formatNumber(conversation.priorityScore) })}

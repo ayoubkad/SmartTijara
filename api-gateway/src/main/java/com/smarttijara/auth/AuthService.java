@@ -230,6 +230,23 @@ public class AuthService {
         return AuthDTOs.ProfileResponse.fromEntity(saved);
     }
 
+    @Transactional
+    public AuthDTOs.ProfileResponse toggleChannelAi(UUID sellerId, String channel, boolean enabled) {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seller not found"));
+        if ("WHATSAPP".equalsIgnoreCase(channel)) {
+            seller.setWhatsappAiEnabled(enabled);
+            log.info("event=CHANNEL_AI_TOGGLED channel=WHATSAPP seller_id={} enabled={}", sellerId, enabled);
+        } else if ("INSTAGRAM".equalsIgnoreCase(channel)) {
+            seller.setInstagramAiEnabled(enabled);
+            log.info("event=CHANNEL_AI_TOGGLED channel=INSTAGRAM seller_id={} enabled={}", sellerId, enabled);
+        } else {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported channel: " + channel);
+        }
+        Seller saved = sellerRepository.save(seller);
+        return AuthDTOs.ProfileResponse.fromEntity(saved);
+    }
+
     public AuthDTOs.WhatsAppConnectionResponse disconnectWhatsApp(UUID sellerId) {
         // This separate service transaction commits intention before provider I/O/webhooks.
         Seller seller = sellerPersistenceService.markSellerManuallyDisconnected(sellerId);

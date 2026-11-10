@@ -46,7 +46,7 @@ function mount(data, options = {}) {
     './InstagramMediaControls': { InstagramMediaControls: () => null },
   }, { window, URL });
   let view;
-  act(() => { view = create(React.createElement(InstagramSettingsControls)); });
+  act(() => { view = create(React.createElement(InstagramSettingsControls, options.props)); });
   return { view, posts, longRunningPosts, longRunningApiTimeout: longRunningApi.defaults.timeout, caches, redirects, histories, invalidations, refreshes,
     button: label => view.root.findAllByType('button').find(button => text(button) === label),
     close: () => act(() => view.unmount()) };
@@ -245,4 +245,26 @@ test('a rejected activation shows recovery copy and never displays the raw provi
     assert.ok(!rendered.includes('private-provider-error-and-token'));
     assert.deepEqual(fixture.caches, []);
   } finally { fixture.close(); }
+});
+
+test('connected Instagram header omits redundant conversations link and surfaces active/paused AI pill', () => {
+  const toggled = [];
+  const activeFixture = mount(legacy, { props: { aiEnabled: true, onToggleAi: next => toggled.push(next) } });
+  try {
+    const rendered = text(activeFixture.view.toJSON());
+    assert.ok(!rendered.includes('Voir les conversations'));
+    assert.ok(activeFixture.button('Déconnecter Instagram'));
+    assert.ok(rendered.includes('Actif'));
+    const toggle = activeFixture.view.root.findByProps({ role: 'switch' });
+    assert.equal(toggle.props['aria-checked'], true);
+    act(() => toggle.props.onClick());
+    assert.deepEqual(toggled, [false]);
+  } finally { activeFixture.close(); }
+
+  const pausedFixture = mount(legacy, { props: { aiEnabled: false, onToggleAi() {} } });
+  try {
+    const rendered = text(pausedFixture.view.toJSON());
+    assert.ok(rendered.includes('En pause'));
+    assert.equal(pausedFixture.view.root.findByProps({ role: 'switch' }).props['aria-checked'], false);
+  } finally { pausedFixture.close(); }
 });

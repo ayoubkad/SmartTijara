@@ -91,18 +91,27 @@ public interface AuthDTOs {
             WhatsAppProvisioningStatus whatsappStatus,
             boolean onboardingDismissed,
             boolean phoneCompletionRequired,
-            Instant lastConnectedAt
+            Instant lastConnectedAt,
+            boolean whatsappAiEnabled,
+            boolean instagramAiEnabled
     ) {
+        public ProfileResponse(UUID id, String name, String email, String personalPhone,
+                SellerPlan plan, WhatsAppProvisioningStatus whatsappStatus, boolean onboardingDismissed,
+                boolean phoneCompletionRequired, Instant lastConnectedAt) {
+            this(id, name, email, personalPhone, plan, whatsappStatus, onboardingDismissed,
+                    phoneCompletionRequired, lastConnectedAt, true, true);
+        }
+
         public ProfileResponse(UUID id, String name, String email, String personalPhone,
                 SellerPlan plan, WhatsAppProvisioningStatus whatsappStatus, boolean onboardingDismissed,
                 boolean phoneCompletionRequired) {
             this(id, name, email, personalPhone, plan, whatsappStatus, onboardingDismissed,
-                    phoneCompletionRequired, null);
+                    phoneCompletionRequired, null, true, true);
         }
 
         public ProfileResponse(UUID id, String name, String email, String personalPhone,
                 SellerPlan plan, WhatsAppProvisioningStatus whatsappStatus, boolean onboardingDismissed) {
-            this(id, name, email, personalPhone, plan, whatsappStatus, onboardingDismissed, false);
+            this(id, name, email, personalPhone, plan, whatsappStatus, onboardingDismissed, false, null, true, true);
         }
 
         public static ProfileResponse fromEntity(Seller seller) {
@@ -115,10 +124,14 @@ public interface AuthDTOs {
                     seller.getWhatsAppStatus(),
                     seller.getOnboardingDismissedAt() != null,
                     seller.isPhoneCompletionRequired(),
-                    seller.getWhatsAppSetupAt()
+                    seller.getWhatsAppSetupAt(),
+                    seller.isWhatsappAiEnabled(),
+                    seller.isInstagramAiEnabled()
             );
         }
     }
+
+    record ChannelAiToggleRequest(Boolean enabled) {}
 
     record UpdateProfileRequest(
             @NotBlank String name,

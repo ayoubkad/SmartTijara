@@ -5,6 +5,7 @@ import static com.smarttijara.conversation.ConversationStreamConstants.STREAM_KE
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.auth.AuthDTOs;
 import com.smarttijara.common.LogSanitizer;
@@ -369,16 +370,19 @@ public class ConversationService {
             }
             if ("HUMAN".equals(role)) {
                 conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
-            } else if ((sourceMetadata == null || sourceMetadata.semanticText())
-                    && (MessageClassifier.AI_HANDLING.equals(conversation.getStatus())
-                    || MessageClassifier.HOT_LEAD.equals(conversation.getStatus()))) {
-                String classification = MessageClassifier.classify(content);
-                if (!MessageClassifier.HOT_LEAD.equals(conversation.getStatus())
-                        || MessageClassifier.REQUIRES_ATTENTION.equals(classification)) {
-                    conversation.setStatus(classification);
+            } else if (MessageClassifier.AI_HANDLING.equals(conversation.getStatus())
+                    || MessageClassifier.HOT_LEAD.equals(conversation.getStatus())) {
+                if (!isInstagramAiEnabled(conversation.getSellerId())) {
+                    conversation.setStatus(MessageClassifier.HUMAN_TAKEN);
+                } else if (sourceMetadata == null || sourceMetadata.semanticText()) {
+                    String classification = MessageClassifier.classify(content);
+                    if (!MessageClassifier.HOT_LEAD.equals(conversation.getStatus())
+                            || MessageClassifier.REQUIRES_ATTENTION.equals(classification)) {
+                        conversation.setStatus(classification);
+                    }
+                    conversation.setPriorityScore(Math.max(safePriority(conversation.getPriorityScore()),
+                            MessageClassifier.priorityDelta(classification)));
                 }
-                conversation.setPriorityScore(Math.max(safePriority(conversation.getPriorityScore()),
-                        MessageClassifier.priorityDelta(classification)));
             }
         }
         Conversation saved = conversationRepository.save(conversation);
@@ -891,8 +895,32 @@ public class ConversationService {
         }
 
         log.info("Auto-releasing {} stuck HUMAN_TAKEN conversations (cutoff={})", stuck.size(), cutoff);
+        Set<UUID> sellerIds = new HashSet<>();
+        for (Conversation conversation : stuck) {
+            if (conversation.getSellerId() != null) {
+                sellerIds.add(conversation.getSellerId());
+            }
+        }
+        Map<UUID, Seller> sellersById = new HashMap<>();
+        if (!sellerIds.isEmpty() && sellerRepository != null) {
+            for (Seller seller : sellerRepository.findAllById(sellerIds)) {
+                sellersById.put(seller.getId(), seller);
+            }
+        }
+
         for (Conversation conversation : stuck) {
             try {
+                if (conversation.getSellerId() != null) {
+                    Seller seller = sellersById.get(conversation.getSellerId());
+                    if (seller != null) {
+                        boolean channelAiEnabled = conversation.isInstagram()
+                                ? seller.isInstagramAiEnabled()
+                                : seller.isWhatsappAiEnabled();
+                        if (!channelAiEnabled) {
+                            continue;
+                        }
+                    }
+                }
                 String previousStatus = conversation.getPreviousStatus();
                 String restoredStatus = conversation.isInstagram()
                         ? (MessageClassifier.HOT_LEAD.equals(previousStatus) ? MessageClassifier.HOT_LEAD : MessageClassifier.AI_HANDLING)
@@ -912,6 +940,17 @@ public class ConversationService {
                 log.warn("Failed to auto-release conversation id={} error={}",
                         conversation.getId(), exception.getMessage());
             }
+        }
+    }
+
+    private boolean isInstagramAiEnabled(UUID sellerId) {
+        if (sellerId == null) return false;
+        try {
+            return sellerRepository.findById(sellerId)
+                    .map(Seller::isInstagramAiEnabled)
+                    .orElse(true);
+        } catch (Exception ex) {
+            return true;
         }
     }
 

@@ -11,6 +11,7 @@ import { requestWhatsAppReconnect } from '@/lib/whatsappConnectivity';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { customerOrderQueryKey } from '@/lib/customerOrders';
 import { refreshQueriesAfterCurrentFetch } from '@/lib/refreshQueue';
+import { fetchSellerProfile, PROFILE_REFRESH_EVENT, type ProfileRefreshDetail } from '@/lib/sellerProfile';
 
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -21,6 +22,7 @@ import {
   CheckCircle2,
   Loader2,
   MessageCircle,
+  PauseCircle,
   RefreshCw,
   Search,
   Send,
@@ -306,6 +308,10 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
   const [isContextOpen, setIsContextOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
   const [isConversationActionPending, setIsConversationActionPending] = useState(false);
+  const [channelAiState, setChannelAiState] = useState<{ whatsappAiEnabled: boolean; instagramAiEnabled: boolean }>({
+    whatsappAiEnabled: true,
+    instagramAiEnabled: true,
+  });
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const followMessagesRef = useRef(true);
@@ -328,6 +334,45 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
     deletedConversationIds.current.clear();
     seenStreamMessageKeys.current.clear();
   }, [session]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchSellerProfile(false, { signal: controller.signal })
+      .then((profile) => {
+        if (controller.signal.aborted || !authStorage.isCurrentSession(session) || !profile) return;
+        setChannelAiState({
+          whatsappAiEnabled: profile.whatsappAiEnabled ?? true,
+          instagramAiEnabled: profile.instagramAiEnabled ?? true,
+        });
+      })
+      .catch(() => {});
+
+    const onProfileRefresh = (event: Event) => {
+      const refresh = (event as CustomEvent<ProfileRefreshDetail>).detail;
+      if (!refresh?.profile || !authStorage.isCurrentSession(session)
+        || refresh.generation !== session.generation || refresh.sellerId !== session.sellerId) return;
+      setChannelAiState({
+        whatsappAiEnabled: refresh.profile.whatsappAiEnabled ?? true,
+        instagramAiEnabled: refresh.profile.instagramAiEnabled ?? true,
+      });
+    };
+
+    window.addEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
+    };
+  }, [session]);
+
+  const isConversationChannelAiPaused = useCallback(
+    (conversation: ConversationSummary | null | undefined) => {
+      if (!conversation) return false;
+      return isInstagramConversation(conversation)
+        ? !channelAiState.instagramAiEnabled
+        : !channelAiState.whatsappAiEnabled;
+    },
+    [channelAiState.instagramAiEnabled, channelAiState.whatsappAiEnabled],
+  );
 
   const selectedConversation = useMemo(() => {
     if (!selectedId) return null;
@@ -901,7 +946,12 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
 
         <div className={`${styles.columns} min-h-0 flex-1`}>
           <aside className={styles.listPane}>
-            <ChannelTabs channel={activeChannel} onChange={changeChannel} />
+            <ChannelTabs
+              channel={activeChannel}
+              onChange={changeChannel}
+              whatsappAiEnabled={channelAiState.whatsappAiEnabled}
+              instagramAiEnabled={channelAiState.instagramAiEnabled}
+            />
             <div id="channel-conversations" role="tabpanel" aria-labelledby={`channel-tab-${activeChannel.toLowerCase()}`} className={styles.listPanel}>
             <div className={styles.listToolbar}>
               <div className={styles.searchControls}>
@@ -971,6 +1021,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                           <ConversationRow
                               conversation={conversation}
                               isSelected={conversationIdKey(conversation.id) === conversationIdKey(selectedId)}
+                              isChannelAiPaused={isConversationChannelAiPaused(conversation)}
                               onSelect={handleSelectCustomer}
                               onEditCustomer={handleEditCustomer}
                               onDeleteCustomer={handleDeleteCustomerPrompt}
@@ -1008,6 +1059,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                       onShowContext={showContext}
                       onDeleteConversation={handleDeleteSelectedCustomer}
                       isUpdating={isConversationActionPending}
+                      isChannelAiPaused={isConversationChannelAiPaused(selectedConversation)}
                   />
 
                   <div
@@ -1096,6 +1148,22 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                           {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
                           {t("customers.ui.rouvrir_la_conversation")}</Button>
                       </div>
+                  ) : isConversationChannelAiPaused(selectedConversation) && !(isInstagram && selectedConversation.status !== 'AI_HANDLING') ? (
+                      <div className={`${styles.bottomBar} ${styles.bottomBarPaused}`} role="status">
+                        <div className={styles.desktopAiHint}>
+                          <PauseCircle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                          <span>{t("customers.ui.ai_paused_banner")}</span>
+                        </div>
+                        <div className={styles.bottomBarActions}>
+                          <Link href="/dashboard/settings#channel-connections" className={styles.settingsShortcut}>
+                            {t("navigation.settings")}
+                          </Link>
+                          <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
+                              className={styles.mobileTakeover}>
+                            {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
+                            {t("customers.ui.prendre_en_charge")}</Button>
+                        </div>
+                      </div>
                   ) : (
                       <div className={styles.bottomBar}>
                         <div className={styles.desktopAiHint}>
@@ -1113,6 +1181,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
           {isContextOpen && selectedConversation && <CustomerContextDialog
             key={selectedConversation.id}
             conversation={selectedConversation}
+            isChannelAiPaused={isConversationChannelAiPaused(selectedConversation)}
             onClose={hideContext}
             onEditCustomer={() => { hideContext(); handleEditSelectedCustomer(); }}
             onDeleteCustomer={() => { hideContext(); handleDeleteSelectedCustomer(); }}

@@ -445,7 +445,7 @@ class OrderLifecyclePostgresIntegrationTest {
     private OrderDTOs.OrderResponse createOrder(int quantity) {
         OrderDTOs.CreateOrderRequest req = new OrderDTOs.CreateOrderRequest(
                 sellerId,
-                conversationId,
+                null,
                 "lifecycle-" + UUID.randomUUID(),
                 "Lifecycle Customer",
                 "0600000002",
@@ -457,7 +457,7 @@ class OrderLifecyclePostgresIntegrationTest {
                 null,
                 null,
                 List.of(new OrderDTOs.OrderItemRequest(productId, "Lifecycle Product", quantity, new BigDecimal("100.00"))),
-                "AI"
+                "MANUAL"
         );
         return orderService.createOrder(req);
     }

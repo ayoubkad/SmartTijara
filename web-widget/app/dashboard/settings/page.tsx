@@ -6,7 +6,7 @@ import { PageHeader, Button, Input, Badge } from '@/components/ui/commerce';
 import { SettingsSkeleton } from '@/components/skeletons/SettingsSkeleton';
 import React, { useEffect, useState, useTransition } from 'react';
 import api, { authStorage, ProfileResponse, UpdateProfileRequest } from '@/lib/api';
-import { fetchSellerProfile } from '@/lib/sellerProfile';
+import { fetchSellerProfile, invalidateSellerProfileCache } from '@/lib/sellerProfile';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { WhatsAppSettingsControls } from '@/components/WhatsAppDegradedMode';
 import { InstagramSettingsControls } from '@/components/InstagramSettingsControls';
@@ -36,10 +36,28 @@ export default function SettingsPage() {
     currentPassword: '',
   });
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [error, setError] = useState<'settings.loadFailed' | 'settings.saveFailed' | null>(null);
+  const [success, setSuccess] = useState<'settings.saved' | null>(null);
   const [isPending, startTransition] = useTransition();
   const [activeSection, setActiveSection] = useState<'channel-connections' | 'profile-details' | 'subscription-plan'>('channel-connections');
+  const [togglingChannel, setTogglingChannel] = useState<'WHATSAPP' | 'INSTAGRAM' | null>(null);
+
+  const handleChannelAiToggle = async (channel: 'WHATSAPP' | 'INSTAGRAM', enabled: boolean) => {
+    setTogglingChannel(channel);
+    setError(null);
+    try {
+      const response = await api.patch<ProfileResponse>(`/api/auth/channel-ai/${channel}?enabled=${enabled}`);
+      if (!authStorage.isCurrentSession(session)) return;
+      setProfile(response.data);
+      invalidateSellerProfileCache();
+      void fetchSellerProfile(true, { force: true }).catch(() => {});
+    } catch {
+      if (!authStorage.isCurrentSession(session)) return;
+      setError('settings.saveFailed');
+    } finally {
+      if (authStorage.isCurrentSession(session)) setTogglingChannel(null);
+    }
+  };
 
   // Helper to format Moroccan/Intl numbers for display (e.g., 212658957078 -> 0658 95 70 78)
   const formatPhoneForDisplay = (val: string) => {
@@ -197,8 +215,16 @@ export default function SettingsPage() {
               <h2 id="connections-title">{translate('settings.connections')}</h2>
               <p>{translate('settings.connectionsHint')}</p>
             </div>
-            <WhatsAppSettingsControls />
-            <InstagramSettingsControls />
+            <WhatsAppSettingsControls
+              aiEnabled={profile?.whatsappAiEnabled ?? true}
+              onToggleAi={(enabled) => void handleChannelAiToggle('WHATSAPP', enabled)}
+              isTogglingAi={togglingChannel === 'WHATSAPP'}
+            />
+            <InstagramSettingsControls
+              aiEnabled={profile?.instagramAiEnabled ?? true}
+              onToggleAi={(enabled) => void handleChannelAiToggle('INSTAGRAM', enabled)}
+              isTogglingAi={togglingChannel === 'INSTAGRAM'}
+            />
           </section>
           {/* Profile Form Card */}
           <section id="profile-details" className="ui-card scroll-mt-6 p-5 sm:p-6">

@@ -13,12 +13,14 @@ import styles from './conversation-components.module.css';
 export const ConversationRow = memo(function ConversationRow({
   conversation,
   isSelected,
+  isChannelAiPaused = false,
   onSelect,
   onEditCustomer,
   onDeleteCustomer,
 }: {
   conversation: ConversationSummary;
   isSelected: boolean;
+  isChannelAiPaused?: boolean;
   onSelect: (conversation: ConversationSummary) => void;
   onEditCustomer?: (conversation: ConversationSummary) => void;
   onDeleteCustomer?: (conversation: ConversationSummary) => void;
@@ -50,7 +52,7 @@ export const ConversationRow = memo(function ConversationRow({
         />
         <div className={styles.rowContent}>
           <div className={styles.rowHeading}>
-            <span className={`${styles.rowName} text-start`}>
+            <span className={`${styles.rowName} text-start rtl:text-right ltr:text-left`}>
               {isInstagram && !conversation.customerName?.trim() && conversation.instagramUsername ? (
                 <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
               ) : (

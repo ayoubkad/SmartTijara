@@ -12,11 +12,12 @@ import { maskPhone } from '@/lib/phone';
 import { getContactPhone } from '@/lib/customerContact';
 import styles from '../customers.module.css';
 
-export function CustomerContextDialog({ conversation, onClose, onEditCustomer, onDeleteCustomer }: {
+export function CustomerContextDialog({ conversation, onClose, onEditCustomer, onDeleteCustomer, isChannelAiPaused = false }: {
   conversation: ConversationSummary;
   onClose: () => void;
   onEditCustomer: () => void;
   onDeleteCustomer: () => void;
+  isChannelAiPaused?: boolean;
 }) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -61,8 +62,8 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
               size="md"
             />
             <div className="min-w-0">
-              <h2 id={titleId} className="text-base font-semibold text-foreground text-start">{t("customers.ui.contexte_client")}</h2>
-              <p className="break-words text-sm text-muted-foreground text-start">
+              <h2 id={titleId} className="text-base font-semibold text-foreground text-start rtl:text-right ltr:text-left">{t("customers.ui.contexte_client")}</h2>
+              <p className="break-words text-sm text-muted-foreground text-start rtl:text-right ltr:text-left">
                 {conversation.customerName ? (
                   <>
                     <bdi>{conversation.customerName}</bdi>
@@ -92,7 +93,7 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
             <X className="h-5 w-5" />
           </button>
         </div>
-        <CustomerContextPanel conversation={conversation} onEditCustomer={onEditCustomer} onDeleteCustomer={onDeleteCustomer} />
+        <CustomerContextPanel conversation={conversation} isChannelAiPaused={isChannelAiPaused} onEditCustomer={onEditCustomer} onDeleteCustomer={onDeleteCustomer} />
       </GlassSurface>
     </dialog>
   );

@@ -22,6 +22,9 @@
 }
 
 .identityText { min-width: 0; flex: 1; text-align: start; }
+:global(html[dir="rtl"]) .identityText { text-align: right; }
+:global(html[dir="ltr"]) .identityText { text-align: left; }
+
 .customerName {
   overflow: hidden;
   margin: 0;
@@ -33,6 +36,9 @@
   white-space: nowrap;
   text-align: start;
 }
+:global(html[dir="rtl"]) .customerName { text-align: right; }
+:global(html[dir="ltr"]) .customerName { text-align: left; }
+
 .activity {
   overflow: hidden;
   margin-top: 2px;
@@ -43,6 +49,8 @@
   white-space: nowrap;
   text-align: start;
 }
+:global(html[dir="rtl"]) .activity { text-align: right; }
+:global(html[dir="ltr"]) .activity { text-align: left; }
 
 .iconButton, .secondaryAction, .primaryAction {
   display: inline-flex;
@@ -142,6 +150,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+:global(html[dir="rtl"]) .rowName { text-align: right; }
+:global(html[dir="ltr"]) .rowName { text-align: left; }
 .rowActivity { flex-shrink: 0; color: var(--conversation-muted, #526E6E); font-size: 12px; line-height: 20px; }
 .preview { min-width: 0; margin-top: 4px; }
 .previewSource {
@@ -175,6 +185,21 @@
   font-weight: 500;
 }
 .rowMetadata .listStatus[data-status="REQUIRES_ATTENTION"] { color: var(--danger, #B42318); }
+.rowMetadata .listStatus[data-ai-paused="true"],
+.header .headerStatus[data-ai-paused="true"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 999px;
+  background: #FFFBEB;
+  color: #92400E;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
 .rowIndicators { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; }
 .priority {
   display: inline-flex;
@@ -248,6 +273,7 @@
   .header { color: CanvasText; background: Canvas; border-color: CanvasText; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .header .iconButton, .header .secondaryAction, .header .primaryAction { color: ButtonText; background: ButtonFace; border: 1px solid ButtonText; }
   .rowMetadata .listStatus, .header .headerStatus { color: CanvasText; }
+  .rowMetadata .listStatus[data-ai-paused="true"], .header .headerStatus[data-ai-paused="true"] { color: CanvasText; background: Canvas; border: 1px solid CanvasText; }
   .rowSelect[aria-current="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 

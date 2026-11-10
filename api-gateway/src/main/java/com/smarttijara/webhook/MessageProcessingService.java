@@ -360,7 +360,10 @@ public class MessageProcessingService {
                                     logSafe(effectiveMessageId), messageText.length());
                         }
 
-                        String conversationStatus = MessageClassifier.classify(messageTextForClassification);
+                        boolean whatsappAiEnabled = isWhatsAppAiEnabled(sellerId);
+                        String conversationStatus = whatsappAiEnabled
+                                ? MessageClassifier.classify(messageTextForClassification)
+                                : MessageClassifier.HUMAN_TAKEN;
                         streamData.put("conversationStatus", conversationStatus);
                         streamData.put("priorityDelta", String.valueOf(MessageClassifier.priorityDelta(conversationStatus)));
 
@@ -380,7 +383,12 @@ public class MessageProcessingService {
                                         conversationStatus, effectiveMessageId, sourceOccurredAt);
                         streamData.put("conversationId", inboundRouting.conversationId().toString());
                         streamData.put("aiEpoch", Long.toString(inboundRouting.aiEpoch()));
-                        redisTemplate.opsForStream().add("chat:events", streamData);
+                        if (whatsappAiEnabled) {
+                            redisTemplate.opsForStream().add("chat:events", streamData);
+                        } else {
+                            log.info("event=WHATSAPP_AI_DISABLED_SKIPPED channel=WHATSAPP sellerId={} conversationId={}",
+                                    sellerId, inboundRouting.conversationId());
+                        }
                         invalidateDashboardOverviewCache(sellerId);
 
                         try {
@@ -836,6 +844,18 @@ public class MessageProcessingService {
                     sellerId,
                     logSafe(exception.getMessage()));
             return null;
+        }
+    }
+
+    private boolean isWhatsAppAiEnabled(UUID sellerId) {
+        if (sellerId == null) return false;
+        try {
+            return sellerRepository.findById(sellerId)
+                    .map(Seller::isWhatsappAiEnabled)
+                    .orElse(true);
+        } catch (Exception ex) {
+            log.warn("Failed to check whatsapp_ai_enabled for sellerId={}, defaulting to true", sellerId, ex);
+            return true;
         }
     }
 

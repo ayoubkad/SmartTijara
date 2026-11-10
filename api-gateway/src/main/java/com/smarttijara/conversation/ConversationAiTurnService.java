@@ -95,8 +95,11 @@ public class ConversationAiTurnService {
         transaction.executeWithoutResult(tx -> {
             Conversation conversation = owned(sellerId, conversationId);
             Source existing = source(sellerId, conversationId, sourceMessageId);
-            autoResumeIfTakeoverExpired(conversation);
-            boolean eligible = properties.isEnabled() && eligible(conversation)
+            boolean channelAiEnabled = isInstagramAiEnabled(sellerId);
+            if (channelAiEnabled) {
+                autoResumeIfTakeoverExpired(conversation);
+            }
+            boolean eligible = properties.isEnabled() && channelAiEnabled && eligible(conversation)
                     && existing != null && existing.metadata().aiSource();
             UUID requestId = UUID.randomUUID();
             int changed = jdbc.update("""
@@ -104,8 +107,9 @@ public class ConversationAiTurnService {
                     WHERE seller_id=? AND conversation_id=? AND provider_message_id=? AND role='CUSTOMER'
                         AND ai_processing_status IS NULL
                     """, eligible ? "QUEUED" : "SKIPPED", requestId, sellerId, conversationId, sourceMessageId);
+            String ineligibleReason = !channelAiEnabled ? "CHANNEL_AI_DISABLED" : "CONVERSATION_NOT_AI_MANAGED";
             if (changed == 1) stage("INSTAGRAM_AI_ELIGIBILITY", requestId,
-                    eligible ? "ELIGIBLE" : "NOT_ELIGIBLE", eligible ? "AI_MANAGED" : "CONVERSATION_NOT_AI_MANAGED");
+                    eligible ? "ELIGIBLE" : "NOT_ELIGIBLE", eligible ? "AI_MANAGED" : ineligibleReason);
         });
     }
 
@@ -225,10 +229,14 @@ public class ConversationAiTurnService {
                     .comparing((BoundSource item) -> item.source().occurredAt())
                     .thenComparingLong(item -> item.source().id())).toList();
             Source earliestTurn = chronologicalSources.get(0).source();
-            autoResumeIfTakeoverExpired(conversation);
-            if (!properties.isEnabled() || !eligible(conversation) || !connected(conversation)) {
+            boolean channelAiEnabled = isInstagramAiEnabled(conversation.getSellerId());
+            if (channelAiEnabled) {
+                autoResumeIfTakeoverExpired(conversation);
+            }
+            if (!properties.isEnabled() || !channelAiEnabled || !eligible(conversation) || !connected(conversation)) {
                 fresh.forEach(item -> markSource(item.source().id(), "SKIPPED"));
-                return skippedBatch(conversation, first.requestId(), "CONVERSATION_NOT_AI_MANAGED");
+                String reason = !channelAiEnabled ? "CHANNEL_AI_DISABLED" : "CONVERSATION_NOT_AI_MANAGED";
+                return skippedBatch(conversation, first.requestId(), reason);
             }
             if (!(MessageClassifier.AI_HANDLING.equals(request.classification()) || MessageClassifier.HOT_LEAD.equals(request.classification())
                     || MessageClassifier.REQUIRES_ATTENTION.equals(request.classification())))
@@ -712,6 +720,9 @@ public class ConversationAiTurnService {
         if (!conversation.isInstagram() || !MessageClassifier.HUMAN_TAKEN.equals(conversation.getStatus())) {
             return false;
         }
+        if (!isInstagramAiEnabled(conversation.getSellerId())) {
+            return false;
+        }
         Instant lastActivity = conversation.getLastActivity();
         if (lastActivity == null) {
             return false;
@@ -736,6 +747,20 @@ public class ConversationAiTurnService {
     private static boolean eligible(Conversation conversation) {
         return conversation.isInstagram() && (MessageClassifier.AI_HANDLING.equals(conversation.getStatus())
                 || MessageClassifier.HOT_LEAD.equals(conversation.getStatus()));
+    }
+
+    private boolean isInstagramAiEnabled(UUID sellerId) {
+        if (sellerId == null) return true;
+        try {
+            List<Boolean> list = jdbc.query(
+                    "SELECT instagram_ai_enabled FROM sellers WHERE id = ?",
+                    (rs, rowNum) -> rs.getBoolean(1),
+                    sellerId
+            );
+            return list == null || list.isEmpty() || Boolean.TRUE.equals(list.get(0));
+        } catch (Exception ex) {
+            return true;
+        }
     }
 
     private boolean connected(Conversation conversation) {

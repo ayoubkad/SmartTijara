@@ -29,6 +29,7 @@ export const CustomerHeader = memo(function CustomerHeader({
   onShowContext,
   onDeleteConversation,
   isUpdating = false,
+  isChannelAiPaused = false,
 }: {
   conversation: ConversationSummary;
   onTakeover: () => void;
@@ -38,6 +39,7 @@ export const CustomerHeader = memo(function CustomerHeader({
   onShowContext: () => void;
   onDeleteConversation?: () => void;
   isUpdating?: boolean;
+  isChannelAiPaused?: boolean;
 }) {
   const { t } = useI18n();
   const primaryInMobileFooter = conversation.status !== 'HUMAN_TAKEN';
@@ -67,7 +69,7 @@ export const CustomerHeader = memo(function CustomerHeader({
         />
         <div className={styles.identityText}>
           <h2
-            className={`${styles.customerName} text-start`}
+            className={`${styles.customerName} text-start rtl:text-right ltr:text-left`}
             title={conversationDisplayName(conversation, t)}
           >
             {isInstagram && !conversation.customerName?.trim() && conversation.instagramUsername ? (
@@ -76,7 +78,7 @@ export const CustomerHeader = memo(function CustomerHeader({
               <bdi>{conversationDisplayName(conversation, t)}</bdi>
             )}
           </h2>
-          <p className={`${styles.activity} text-start`}>
+          <p className={`${styles.activity} text-start rtl:text-right ltr:text-left`}>
             <span className={styles.platformIdentity}>
               <PlatformLogo channel={conversationChannel(conversation)} size={14} />
               {channelLabel(conversationChannel(conversation))}
@@ -94,7 +96,7 @@ export const CustomerHeader = memo(function CustomerHeader({
         </div>
       </div>
       <div className={`${styles.headerActions} ${conversation.status === 'RESOLVED' ? styles.resolvedActions : ''}`}>
-        <ConversationStatusBadge status={conversation.status} presentation="dot" className={styles.headerStatus} />
+        <ConversationStatusBadge status={conversation.status} presentation="dot" isChannelAiPaused={isChannelAiPaused} className={styles.headerStatus} />
         {isInstagram && (
           <a
             href={conversation.instagramUsername ? `https://ig.me/m/${encodeURIComponent(conversation.instagramUsername)}` : 'https://www.instagram.com/'}
