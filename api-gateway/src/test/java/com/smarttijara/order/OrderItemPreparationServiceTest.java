@@ -101,4 +101,47 @@ class OrderItemPreparationServiceTest {
         assertThatThrownBy(() -> prepare(1,new BigDecimal(value),OrderItemPreparationService.CatalogRequirement.REQUIRE_PRODUCT_ID))
                 .isInstanceOf(OrderItemPreparationService.InvalidItemException.class);
     }
+
+    @Test void sellerConfiguredTwentyPercentMaxDiscountIsAcceptedAndExceedingTwentyPercentIsRejected() {
+        var sellers = mock(com.smarttijara.auth.SellerRepository.class);
+        var sellerEntity = new com.smarttijara.auth.Seller();
+        sellerEntity.setId(seller);
+        sellerEntity.setMaxDiscountPercent(20);
+        when(sellers.findById(seller)).thenReturn(Optional.of(sellerEntity));
+
+        var customPreparation = new OrderItemPreparationService(products, sellers);
+        var prepared20 = customPreparation.prepare(
+                seller,
+                List.of(new OrderDTOs.OrderItemRequest(productId, "Item", 1, new BigDecimal("80.00"))),
+                OrderItemPreparationService.CatalogRequirement.REQUIRE_PRODUCT_ID
+        );
+        assertThat(prepared20.subtotal()).isEqualByComparingTo("100.00");
+        assertThat(prepared20.discount()).isEqualByComparingTo("20.00");
+        assertThat(prepared20.total()).isEqualByComparingTo("80.00");
+
+        assertThatThrownBy(() -> customPreparation.prepare(
+                seller,
+                List.of(new OrderDTOs.OrderItemRequest(productId, "Item", 1, new BigDecimal("79.99"))),
+                OrderItemPreparationService.CatalogRequirement.REQUIRE_PRODUCT_ID
+        ))
+                .isInstanceOf(DiscountNotAllowedException.class)
+                .hasMessageContaining("20%");
+    }
+
+    @Test void sellerConfiguredZeroPercentMaxDiscountRejectsAnyDiscount() {
+        var sellers = mock(com.smarttijara.auth.SellerRepository.class);
+        var sellerEntity = new com.smarttijara.auth.Seller();
+        sellerEntity.setId(seller);
+        sellerEntity.setMaxDiscountPercent(0);
+        when(sellers.findById(seller)).thenReturn(Optional.of(sellerEntity));
+
+        var customPreparation = new OrderItemPreparationService(products, sellers);
+        assertThatThrownBy(() -> customPreparation.prepare(
+                seller,
+                List.of(new OrderDTOs.OrderItemRequest(productId, "Item", 1, new BigDecimal("99.00"))),
+                OrderItemPreparationService.CatalogRequirement.REQUIRE_PRODUCT_ID
+        ))
+                .isInstanceOf(DiscountNotAllowedException.class)
+                .hasMessageContaining("0%");
+    }
 }

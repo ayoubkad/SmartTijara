@@ -83,6 +83,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final RateLimitProperties rateLimitProperties;
     private final EvolutionApiProperties evolutionApiProperties;
     private final JwtUtils jwtUtils;
+    @org.springframework.lang.Nullable
+    private final PublicRouteMatcher publicRouteMatcher;
     private final Clock clock;
     private final Map<Policy, Counter> rateLimitExceededCounters = new EnumMap<>(Policy.class);
     private final Map<Policy, Counter> rateLimitBackendUnavailableCounters = new EnumMap<>(Policy.class);
@@ -96,11 +98,25 @@ public class RateLimitFilter extends OncePerRequestFilter {
                            JwtUtils jwtUtils,
                            Clock clock,
                            MeterRegistry meterRegistry) {
+        this(redisTemplate, apiProblemResponseWriter, rateLimitProperties, evolutionApiProperties,
+                jwtUtils, null, clock, meterRegistry);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RateLimitFilter(StringRedisTemplate redisTemplate,
+                           ApiProblemResponseWriter apiProblemResponseWriter,
+                           RateLimitProperties rateLimitProperties,
+                           EvolutionApiProperties evolutionApiProperties,
+                           JwtUtils jwtUtils,
+                           @org.springframework.lang.Nullable PublicRouteMatcher publicRouteMatcher,
+                           Clock clock,
+                           MeterRegistry meterRegistry) {
         this.redisTemplate = redisTemplate;
         this.apiProblemResponseWriter = apiProblemResponseWriter;
         this.rateLimitProperties = rateLimitProperties;
         this.evolutionApiProperties = evolutionApiProperties;
         this.jwtUtils = jwtUtils;
+        this.publicRouteMatcher = publicRouteMatcher;
         this.clock = clock;
         this.provisionedSellerCache = Caffeine.newBuilder()
                 .maximumSize(10000)
@@ -223,22 +239,21 @@ public class RateLimitFilter extends OncePerRequestFilter {
  
         // 2. Non-Webhook Paths
         AuthenticatedSeller seller = null;
+        boolean isPublicRoute = publicRouteMatcher != null && publicRouteMatcher.matches(request);
         org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof AuthenticatedSeller principalSeller) {
+        if (!isPublicRoute && auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof AuthenticatedSeller principalSeller) {
             seller = principalSeller;
-        } else {
+        } else if (!isPublicRoute) {
             String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-            if (StringUtils.hasText(authHeader) && authHeader.startsWith("Bearer ")) {
+            if (StringUtils.hasText(authHeader) && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
                 String token = authHeader.substring(7).trim();
                 try {
                     seller = jwtUtils.decode(token);
                 } catch (Exception e) {
-                    // CRITICAL SRE Safeguard: If verification fails, do NOT increment anonymous bucket
-                    // Bypass rate limiter completely and let JwtAuthFilter handle rejection
-                    log.warn("JWT verification failed for request path={}, skipping rate limiter errorType={}",
+                    // Protected routes run JwtAuthFilter before RateLimitFilter; never bypass
+                    // rate limiting on unauthenticated/public routes when a malformed Bearer is sent.
+                    log.debug("JWT verification failed in rate limiter path={} errorType={}, enforcing anonymous bucket",
                             LogSanitizer.sanitize(path), e.getClass().getSimpleName());
-                    filterChain.doFilter(request, response);
-                    return;
                 }
             }
         }
@@ -396,19 +411,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
  
     private static String resolveClientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank() && forwarded.length() <= 64) {
-            String candidate = forwarded.split(",", 2)[0].trim();
-            if (candidate.matches("[0-9a-fA-F:.]{1,45}")) {
-                return candidate;
-            }
+        // Rely exclusively on request.getRemoteAddr() (updated by ForwardedHeaderFilter only when
+        // behind a trusted reverse proxy). Directly trusting X-Forwarded-For[0] or X-Real-IP
+        // lets anonymous callers spoof headers to evade per-IP limits and create unbounded Redis keys.
+        String remoteAddr = request.getRemoteAddr();
+        if (remoteAddr != null && !remoteAddr.isBlank() && remoteAddr.length() <= 45
+                && remoteAddr.matches("[0-9a-fA-F:.]{1,45}")) {
+            return remoteAddr.trim();
         }
-        String realIp = request.getHeader("X-Real-IP");
-        if (realIp != null && !realIp.isBlank() && realIp.length() <= 45
-                && realIp.matches("[0-9a-fA-F:.]{1,45}")) {
-            return realIp.trim();
-        }
-        return Optional.ofNullable(request.getRemoteAddr()).orElse(ANONYMOUS_KEY);
+        return ANONYMOUS_KEY;
     }
 
     private static boolean secretsMatch(String suppliedSecret, String expectedSecret) {

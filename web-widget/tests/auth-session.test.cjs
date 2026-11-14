@@ -52,22 +52,23 @@ test('Google start clears stale browser identity and performs full backend navig
   assert.equal(state.requests.length, 0);
 });
 
-test('cookie session restoration suppresses previous bearer and stores current SmartTijara identity', async () => {
+test('cookie session restoration suppresses previous bearer, purges localStorage token and stores current SmartTijara identity', async () => {
   const state = setup();
   const session = await state.api.restoreAuthenticatedSession();
   assert.equal(state.requests[0].url, '/api/auth/session');
   assert.equal(state.requests[0].headers.get('Authorization'), false);
-  assert.equal(state.storage.get('token'), 'current-jwt');
+  assert.equal(state.storage.has('token'), false);
+  assert.equal(state.api.authStorage.getToken(), null);
   assert.equal(state.storage.get('sellerId'), 'current-seller');
   assert.equal(state.storage.get('seller_name'), 'Merchant');
   assert.equal(session.redirectTo, '/auth/phone');
 });
 
-test('business request keeps existing bearer authentication when no explicit header is supplied', async () => {
+test('business request relies on HttpOnly cookie credentials without exposing a localStorage bearer header', async () => {
   const state = setup();
   const headers = new AxiosHeaders();
   await state.instances[0].requestInterceptor({ method: 'get', headers });
-  assert.equal(headers.get('Authorization'), 'Bearer previous-jwt');
+  assert.equal(headers.get('Authorization'), undefined);
 });
 
 test('phone completion API gate sends browser to phone step instead of WhatsApp', async () => {

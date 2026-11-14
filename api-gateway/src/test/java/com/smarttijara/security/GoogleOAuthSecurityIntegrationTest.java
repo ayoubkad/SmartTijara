@@ -352,7 +352,7 @@ class GoogleOAuthSecurityIntegrationTest {
             return new GatewaySecurityProperties(List.of("POST:/api/auth/login", "POST:/api/auth/register",
                     "GET:/oauth2/authorization/google", "GET:/login/oauth2/code/google"),
                     "X-Tenant-Id", "X-Seller-Id", "X-Request-Id",
-                    new GatewaySecurityProperties.InternalApiProperties("X-Internal-Secret", "test-secret"),
+                    new GatewaySecurityProperties.InternalApiProperties("X-Internal-Secret", "test-internal-service-secret-at-least-32-bytes"),
                     new GatewaySecurityProperties.JwtProperties("test-signing-secret", "smarttijara", "sellerId", "roles"),
                     new GatewaySecurityProperties.CorsProperties(10, Duration.ofMinutes(1), true,
                             List.of("GET", "POST"), List.of("Content-Type", "X-XSRF-TOKEN"), List.of("X-Request-Id"),

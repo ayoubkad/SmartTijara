@@ -84,7 +84,7 @@ def parse_args():
 
 async def get_redis_client() -> aioredis.Redis:
     redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-    redis_password = os.getenv("REDIS_PASSWORD", "SecretRedis_2026")
+    redis_password = os.getenv("REDIS_PASSWORD", "")
     if redis_password and "@" not in redis_url and "://" in redis_url:
         proto, rest = redis_url.split("://", 1)
         redis_url = f"{proto}://:{redis_password}@{rest}"
@@ -97,7 +97,7 @@ async def get_db_pool() -> Optional[asyncpg.Pool]:
             host=os.getenv("POSTGRES_HOST", "localhost"),
             port=int(os.getenv("POSTGRES_PORT", "5432")),
             user=os.getenv("POSTGRES_USER", "smarttijara_user"),
-            password=os.getenv("POSTGRES_PASSWORD", "TonMotDePasseSuperSecret123!"),
+            password=os.getenv("POSTGRES_PASSWORD", ""),
             database=os.getenv("POSTGRES_DB", "smarttijara_db"),
             min_size=1,
             max_size=3,

@@ -7,8 +7,9 @@ import axios, {
 import { installReadRateLimitRetry } from './rateLimitRetry';
 
 // ─── Auth Storage ────────────────────────────────────────────────────────────
-
-const TOKEN_KEY = 'token';
+// Raw JWTs are never persisted in localStorage; authentication uses the HttpOnly `jwt` cookie.
+const LEGACY_TOKEN_KEY = 'token';
+const SESSION_MARKER_KEY = 'smarttijara_session';
 const SELLER_ID_KEY = 'sellerId';
 const SELLER_NAME_KEY = 'seller_name';
 const configuredApiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
@@ -84,34 +85,62 @@ export interface SessionSnapshot {
   token: string | null;
 }
 
+function computeOpaqueSessionMarker(sellerId: string, credentialHint?: string | null): string {
+  // Non-reversible 64-bit FNV-1a fingerprint used solely for cross-tab session-generation tracking.
+  const input = `${sellerId}:${credentialHint ?? ''}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `s1_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+function purgeLegacyTokenStorage(): void {
+  if (!isBrowserEnv) return;
+  try {
+    localStorage.removeItem?.(LEGACY_TOKEN_KEY);
+  } catch {}
+}
+
+purgeLegacyTokenStorage();
+
 let sessionGeneration = 0;
-let observedToken = isBrowserEnv ? localStorage.getItem(TOKEN_KEY) : null;
 let observedSellerId = isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null;
+let observedMarker = isBrowserEnv
+    ? (localStorage.getItem(SESSION_MARKER_KEY) ?? (observedSellerId ? computeOpaqueSessionMarker(observedSellerId) : null))
+    : null;
 
 function syncSessionIdentity(): SessionSnapshot {
-  const token = isBrowserEnv ? localStorage.getItem(TOKEN_KEY) : null;
   const sellerId = isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null;
-  if (token !== observedToken || sellerId !== observedSellerId) {
-    observedToken = token;
+  const rawMarker = isBrowserEnv ? localStorage.getItem(SESSION_MARKER_KEY) : null;
+  const marker = sellerId ? (rawMarker ?? computeOpaqueSessionMarker(sellerId)) : null;
+  if (marker !== observedMarker || sellerId !== observedSellerId) {
+    observedMarker = marker;
     observedSellerId = sellerId;
     sessionGeneration += 1;
     // Metadata refreshes deliberately leave the identity generation unchanged.
     window.dispatchEvent?.(new Event(AUTH_SESSION_CHANGE_EVENT));
   }
-  return { generation: sessionGeneration, sellerId, token };
+  return { generation: sessionGeneration, sellerId, token: null };
 }
 
 if (isBrowserEnv) {
   window.addEventListener?.('storage', (event: StorageEvent) => {
-    if (event.key === null || event.key === TOKEN_KEY || event.key === SELLER_ID_KEY) {
+    if (event.key === null || event.key === SESSION_MARKER_KEY || event.key === SELLER_ID_KEY || event.key === LEGACY_TOKEN_KEY) {
+      if (event.key === LEGACY_TOKEN_KEY) purgeLegacyTokenStorage();
       syncSessionIdentity();
     }
   });
 }
 
 export const authStorage = {
-  getToken: (): string | null =>
-      syncSessionIdentity().token,
+  getToken: (): string | null => {
+    syncSessionIdentity();
+    return null;
+  },
 
   getSellerId: (): string | null =>
       syncSessionIdentity().sellerId,
@@ -123,12 +152,16 @@ export const authStorage = {
   isCurrentSession: (snapshot: SessionSnapshot): boolean => {
     const current = syncSessionIdentity();
     return snapshot.generation === current.generation
-        && snapshot.token === current.token && snapshot.sellerId === current.sellerId;
+        && snapshot.sellerId === current.sellerId;
   },
 
-  setSession: (token: string, sellerId: string, name?: string): void => {
+  setSession: (token: string | null | undefined, sellerId: string, name?: string): void => {
     if (isBrowserEnv) {
-      localStorage.setItem(TOKEN_KEY, token);
+      purgeLegacyTokenStorage();
+      const marker = token
+          ? computeOpaqueSessionMarker(sellerId, token)
+          : (localStorage.getItem(SESSION_MARKER_KEY) ?? computeOpaqueSessionMarker(sellerId));
+      localStorage.setItem(SESSION_MARKER_KEY, marker);
       localStorage.setItem(SELLER_ID_KEY, sellerId);
       if (name) {
         localStorage.setItem(SELLER_NAME_KEY, name);
@@ -139,7 +172,8 @@ export const authStorage = {
 
   clearSession: (): void => {
     if (isBrowserEnv) {
-      localStorage.removeItem(TOKEN_KEY);
+      purgeLegacyTokenStorage();
+      localStorage.removeItem?.(SESSION_MARKER_KEY);
       localStorage.removeItem(SELLER_ID_KEY);
       localStorage.removeItem(SELLER_NAME_KEY);
       syncSessionIdentity();
@@ -439,9 +473,6 @@ type SessionRequestConfig = InternalAxiosRequestConfig & { authSession?: Session
     // Capture credentials before CSRF warmup. A retry must retain its original identity.
     config.authSession ??= authStorage.getSessionSnapshot();
     if (!authStorage.isCurrentSession(config.authSession)) throw new axios.CanceledError('Session changed');
-    if (!config.headers.has('Authorization') && config.authSession.token) {
-      config.headers.Authorization = `Bearer ${config.authSession.token}`;
-    }
     if (isUnsafeMethod(config.method)) {
       await ensureCsrfCookie();
       const csrfToken = readCookie(XSRF_COOKIE_NAME);
@@ -498,7 +529,7 @@ export function setupAxiosInterceptors() {
             const requestUrl = error.config?.url;
             const authorization = error.config?.headers?.get?.('Authorization');
             const usesCurrentCredentials = authorization === undefined || authorization === null
-                || authorization === false || authorization === `Bearer ${requestSession?.token}`;
+                || authorization === false;
             if (requestSession && currentRequest && usesCurrentCredentials && !isCredentialAuthRequest(requestUrl)) {
               authStorage.clearSession();
               if (typeof window !== 'undefined') {
@@ -591,10 +622,6 @@ export async function sendConversationMessage(
 
 export function conversationStreamUrl(): string {
   const url = new URL('/api/conversations/stream', API_BASE_URL);
-  const token = authStorage.getToken();
-  if (token) {
-    url.searchParams.set('access_token', token);
-  }
   return url.toString();
 }
 

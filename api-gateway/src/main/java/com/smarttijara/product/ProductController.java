@@ -39,7 +39,7 @@ public class ProductController {
         UUID sellerId = requireSellerId(authenticatedSeller);
         String imageUrl = null;
         if (image != null && !image.isEmpty()) {
-            imageUrl = imageStorageService.uploadImage(image);
+            imageUrl = imageStorageService.uploadImage(sellerId, image);
         }
         ProductDTOs.ProductResponse response = productService.createProduct(sellerId, request, imageUrl);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
@@ -64,7 +64,7 @@ public class ProductController {
         UUID sellerId = requireSellerId(authenticatedSeller);
         String imageUrl = null;
         if (image != null && !image.isEmpty()) {
-            imageUrl = imageStorageService.uploadImage(image);
+            imageUrl = imageStorageService.uploadImage(sellerId, image);
         }
         ProductDTOs.ProductResponse response = productService.updateProduct(sellerId, productId, request, imageUrl);
         return ResponseEntity.ok(response);

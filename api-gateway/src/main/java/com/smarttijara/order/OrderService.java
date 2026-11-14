@@ -112,7 +112,7 @@ public class OrderService {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.productRepository = productRepository;
-        this.itemPreparation = new OrderItemPreparationService(productRepository);
+        this.itemPreparation = new OrderItemPreparationService(productRepository, sellerRepository);
         this.sellerRepository = sellerRepository;
         this.conversationRepository = conversationRepository;
         this.redisTemplate = redisTemplate;

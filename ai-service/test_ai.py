@@ -131,6 +131,22 @@ def test_system_prompt_rules_image_and_category_mismatch():
     assert dummy_catalog in prompt_in_context
     assert "Ground all prices, models, specs, and image URLs strictly on this catalog" in prompt_in_context
 
+    # Test 20% max discount guardrail injection (both via custom_instructions and explicit parameter)
+    prompt_discount_20 = get_system_prompt(
+        "متجر إلكتروني",
+        custom_instructions="Livraison 24h\n[MAX_DISCOUNT_PERCENT: 20%]",
+    )
+    assert "<discount_and_negotiation_policy>" in prompt_discount_20
+    assert "Maximum authorized discount: 20%" in prompt_discount_20
+    assert "agreed_unit_price" in prompt_discount_20
+
+    prompt_discount_zero = get_system_prompt(
+        "متجر إلكتروني",
+        max_discount_percent=0,
+    )
+    assert "<discount_and_negotiation_policy>" in prompt_discount_zero
+    assert "Maximum authorized discount: 0%" in prompt_discount_zero
+
 
 def test_validate_media_url_against_products_guardrail(monkeypatch):
     from app.main import validate_media_url_against_products

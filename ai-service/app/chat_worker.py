@@ -161,22 +161,15 @@ def priority_delta(status: str) -> int:
 
 def get_gateway_internal_headers() -> Dict[str, str]:
     header_name = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
-    secret = os.getenv(
-        "SMARTTIJARA_INTERNAL_API_SECRET",
-        os.getenv("INTERNAL_SERVICE_SECRET", "smarttijara-internal-service-secret-at-least-32-chars-2026!"),
-    )
+    secret = os.getenv("SMARTTIJARA_INTERNAL_API_SECRET") or os.getenv("INTERNAL_SERVICE_SECRET") or ""
     if secret:
         return {header_name: secret}
     return {}
 
 
 def _inject_internal_auth_headers(url: str, kwargs: dict) -> dict:
-    gateway_base = ChatWorker._gateway_base_url()
-    is_gateway_call = (
-        url.startswith(gateway_base)
-        or "/api/internal/" in url
-        or "/api/webhook/notify-seller" in url
-    )
+    gateway_base = ChatWorker._gateway_base_url().rstrip("/")
+    is_gateway_call = url == gateway_base or url.startswith(gateway_base + "/")
     if is_gateway_call:
         internal_headers = get_gateway_internal_headers()
         if internal_headers:
@@ -1710,7 +1703,14 @@ class ChatWorker:
             return ""
 
         custom_prompt = data.get("customPrompt", "")
-        return custom_prompt if isinstance(custom_prompt, str) else ""
+        prompt_str = custom_prompt if isinstance(custom_prompt, str) else ""
+        max_discount = data.get("maxDiscountPercent")
+        if isinstance(max_discount, int) and not isinstance(max_discount, bool):
+            clamped = max(0, min(20, max_discount))
+            if "[MAX_DISCOUNT_PERCENT:" not in prompt_str:
+                suffix = f"[MAX_DISCOUNT_PERCENT: {clamped}%]"
+                prompt_str = f"{prompt_str.rstrip()}\n{suffix}".strip()
+        return prompt_str
 
     @staticmethod
     def _gateway_base_url() -> str:

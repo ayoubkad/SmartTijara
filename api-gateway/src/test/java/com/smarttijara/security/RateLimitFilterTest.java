@@ -108,6 +108,22 @@ class RateLimitFilterTest {
     }
 
     @Test
+    void malformedBearerAndSpoofedIpHeadersCannotBypassAnonymousRateLimit() throws Exception {
+        when(jwt.decode("malformed-token")).thenThrow(new org.springframework.security.oauth2.jwt.JwtException("bad"));
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auth/login");
+        request.setRemoteAddr("198.51.100.7");
+        request.addHeader("Authorization", "Bearer malformed-token");
+        request.addHeader("X-Forwarded-For", "203.0.113.99, 198.51.100.7");
+        request.addHeader("X-Real-IP", "203.0.113.88");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (req, res) -> ((jakarta.servlet.http.HttpServletResponse) res).setStatus(200));
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(keys).containsExactly(RateLimitTestSupport.PREFIX + ":anonymous:198.51.100.7");
+        assertThat(arguments.getFirst().subList(0, 2)).containsExactly("10", "5");
+    }
+
+    @Test
     void webhookSecretIsCheckedBeforeRedisOrRateLimitConsumption() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/chat/webhook/" + sellerId);
         request.addHeader("X-Smarttijara-Webhook-Secret", "invalid-test-secret");

@@ -1,6 +1,0 @@
-- generic [active] [ref=e1]:
-  - alert [ref=e2]: SmartTijara — الدخول إلى الحساب
-  - status [ref=e4]:
-    - generic [ref=e5]:
-      - img [ref=e6]
-      - text: جارٍ تحميل مساحتك…

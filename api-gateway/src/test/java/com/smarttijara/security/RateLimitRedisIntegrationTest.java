@@ -129,10 +129,10 @@ class RateLimitRedisIntegrationTest {
     }
 
     @Test
-    void cookieAndSseQueryAuthenticationUseTheSameVerifiedIdentityBuckets() throws Exception {
+    void cookieAndBearerAuthenticationUseTheSameVerifiedIdentityBucketsWhileQueryTokenIsRejected() throws Exception {
         PublicRouteMatcher publicRoutes = mock(PublicRouteMatcher.class);
         GatewaySecurityProperties security = new GatewaySecurityProperties(List.of(), "X-Tenant-Id", "X-Seller-Id", "X-Request-Id",
-                new GatewaySecurityProperties.InternalApiProperties("X-Internal-Secret", "synthetic-secret"),
+                new GatewaySecurityProperties.InternalApiProperties("X-Internal-Secret", "synthetic-secret-at-least-32-bytes-long"),
                 new GatewaySecurityProperties.JwtProperties("synthetic-jwt-secret", "smarttijara", "sellerId", "roles"), null);
         JwtAuthFilter authentication = new JwtAuthFilter(jwt, publicRoutes,
                 new ApiProblemResponseWriter(new ObjectMapper().findAndRegisterModules(), new ApiProblemFactory(clock)), security, meters);
@@ -140,12 +140,18 @@ class RateLimitRedisIntegrationTest {
         for (boolean cookie : List.of(true, false)) {
             MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/conversations/stream");
             if (cookie) request.setCookies(new jakarta.servlet.http.Cookie("jwt", "synthetic-token"));
-            else request.setParameter("access_token", "synthetic-token");
+            else request.addHeader("Authorization", "Bearer synthetic-token");
             MockHttpServletResponse response = new MockHttpServletResponse();
             authentication.doFilter(request, response, (req, res) -> filter.doFilter(req, res, (ignoredReq, ignoredRes) -> {}));
             assertThat(response.getStatus()).isEqualTo(200);
             SecurityContextHolder.clearContext();
         }
+        MockHttpServletRequest queryTokenReq = new MockHttpServletRequest("GET", "/api/conversations/stream");
+        queryTokenReq.setParameter("access_token", "synthetic-token");
+        MockHttpServletResponse queryTokenRes = new MockHttpServletResponse();
+        authentication.doFilter(queryTokenReq, queryTokenRes, (req, res) -> filter.doFilter(req, res, (ignoredReq, ignoredRes) -> {}));
+        assertThat(queryTokenRes.getStatus()).isEqualTo(401);
+
         assertThat(redis.opsForValue().get(RateLimitTestSupport.PREFIX + ":sse:" + sellerId)).isEqualTo("8");
         assertThat(redis.hasKey(RateLimitTestSupport.PREFIX + ":anonymous:127.0.0.1")).isFalse();
     }

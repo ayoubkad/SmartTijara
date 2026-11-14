@@ -31,18 +31,16 @@ TAKEOVER_PHRASE = "غادي يتواصل معاك أحد ممثلي الخدمة
 
 # Internal Authentication
 def get_gateway_internal_base_url() -> str:
-    return os.getenv("GATEWAY_INTERNAL_BASE_URL", "http://api-gateway:8080").rstrip("/")
+    return os.getenv("GATEWAY_INTERNAL_URL", os.getenv("GATEWAY_INTERNAL_BASE_URL", "http://api-gateway:8080")).rstrip("/")
 
 
 def get_gateway_internal_headers() -> Dict[str, str]:
-    secret = os.getenv("INTERNAL_API_SECRET")
+    header_name = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
+    secret = (os.getenv("SMARTTIJARA_INTERNAL_API_SECRET") or os.getenv("INTERNAL_SERVICE_SECRET") or "").strip()
     if not secret:
-        env = os.getenv("ENVIRONMENT", "production").lower()
-        if env not in ("local", "test", "development"):
-            raise RuntimeError("INTERNAL_API_SECRET must be configured in non-local environments")
-        secret = "dev-internal-secret-change-in-prod"
+        raise RuntimeError("SMARTTIJARA_INTERNAL_API_SECRET must be configured")
     return {
-        "X-Internal-Secret": secret,
+        header_name: secret,
         "Content-Type": "application/json",
         "Accept": "application/json",
     }

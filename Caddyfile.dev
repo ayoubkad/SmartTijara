@@ -24,11 +24,19 @@
         respond 404
     }
 
+    # Never route operator/internal/metrics endpoints through public ingress.
+    @private path /actuator/prometheus* /api/internal* /api/webhook/notify-seller
+    handle @private {
+        respond 404
+    }
+
     # Backend Spring Boot
     @backend path /health /api/* /actuator/* /oauth2/* /login/oauth2/*
 
     handle @backend {
-        reverse_proxy 127.0.0.1:8080
+        reverse_proxy 127.0.0.1:8080 {
+            header_up -X-Real-IP
+        }
     }
 
     # Tout le reste → Next.js

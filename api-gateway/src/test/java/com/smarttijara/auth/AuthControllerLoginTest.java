@@ -19,7 +19,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(controllers = AuthController.class, properties = {
-        "smarttijara.security.jwt.secret=test-secret-test-secret-test-secret-test-secret"
+        "smarttijara.security.jwt.secret=test-secret-test-secret-test-secret-test-secret",
+        "smarttijara.security.internal-api.secret=test-internal-secret-test-internal-secret"
 })
 @AutoConfigureMockMvc(addFilters = false)
 class AuthControllerLoginTest {

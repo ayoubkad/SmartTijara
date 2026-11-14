@@ -100,4 +100,27 @@ class InternalServiceAuthenticationFilterTest {
         when(request.getRequestURI()).thenReturn("/api/internal/chat/get-media");
         org.assertj.core.api.Assertions.assertThat(filter.shouldNotFilter(request)).isFalse();
     }
+
+    @Test
+    void rejectsShortOrPlaceholderInternalSecretsAtStartup() {
+        for (String badSecret : List.of("", "too-short-secret",
+                "smarttijara-internal-service-secret-at-least-32-chars-2026!",
+                "please-change-me-internal-secret-32-bytes!!")) {
+            GatewaySecurityProperties badProps = new GatewaySecurityProperties(
+                    List.of("/api/auth/**"),
+                    "X-Tenant-Id",
+                    "X-Seller-Id",
+                    "X-Request-Id",
+                    new GatewaySecurityProperties.InternalApiProperties(HEADER, badSecret),
+                    new GatewaySecurityProperties.JwtProperties("jwt-signing-secret", "smarttijara", "sellerId", "roles"),
+                    new GatewaySecurityProperties.CorsProperties(
+                            10, Duration.ofMinutes(1), false,
+                            List.of("GET"), List.of("Content-Type"), List.of("X-Request-Id"),
+                            Duration.ofMinutes(1), List.of())
+            );
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> new InternalServiceAuthenticationFilter(badProps, problemWriter)
+            ).isInstanceOf(RuntimeException.class);
+        }
+    }
 }

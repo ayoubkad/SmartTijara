@@ -98,6 +98,22 @@ class JwtAuthFilterTest {
     }
 
     @Test
+    void sseStreamRejectsQueryStringAccessTokenWithoutCookieOrBearerHeader() throws Exception {
+        MockHttpServletRequest sseRequest = new MockHttpServletRequest("GET", "/api/conversations/stream");
+        sseRequest.setParameter("access_token", "query-leaked-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        filter.doFilterInternal(sseRequest, response, chain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        verify(jwtUtils, never()).decode(any());
+        verify(chain, never()).doFilter(sseRequest, response);
+        verify(problemWriter).write(eq(sseRequest), eq(response), eq(HttpStatus.UNAUTHORIZED),
+                eq(ApiErrorCode.AUTH_REQUIRED), any());
+    }
+
+    @Test
     void explicitInvalidBearerDoesNotFallBackToValidCookie() throws Exception {
         MockHttpServletRequest cookieRequest = new MockHttpServletRequest("GET", "/api/products");
         cookieRequest.addHeader("Authorization", "Bearer invalid-token");

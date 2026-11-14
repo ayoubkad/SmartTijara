@@ -16,7 +16,7 @@ test('dashboard AI reads and SSE ignore stale host configuration and preserve th
     localStorage: { getItem: key => storage.get(key) ?? null },
     URL, URLSearchParams,
     EventSource: class {
-      constructor(url) { this.url = url; streams.push(this); }
+      constructor(url, options) { this.url = url; this.withCredentials = options?.withCredentials ?? false; streams.push(this); }
       addEventListener() {}
       close() { this.closed = true; }
     },
@@ -80,12 +80,13 @@ test('dashboard AI reads and SSE ignore stale host configuration and preserve th
       const url = new URL(axios.getUri(request), origin);
       assert.equal(url.origin, origin);
       assert.equal(url.searchParams.get('merchant_id'), merchantId);
-      assert.equal(request.headers.get('Authorization'), 'Bearer synthetic-dashboard-session');
+      assert.equal(request.headers.get('Authorization'), undefined);
       assert.equal(request.withCredentials, true);
       assert.equal(request.signal, signal);
     }
     const whatsappStream = streams.find(stream => stream.url.includes('whatsapp-events'));
     assert.ok(whatsappStream);
+    assert.equal(whatsappStream.withCredentials, true);
     const streamUrl = new URL(whatsappStream.url, origin);
     assert.equal(streamUrl.origin, origin);
     assert.equal(streamUrl.pathname, '/ai-api/api/v1/settings/whatsapp-events');
@@ -132,7 +133,7 @@ test('rotated dev tunnel routes Spring lists, counts, selected history and share
   for (const request of requests) {
     const url = new URL(axios.getUri(request), current);
     assert.equal(url.origin, current);
-    assert.equal(request.headers.get('Authorization'), 'Bearer synthetic-spring-session');
+    assert.equal(request.headers.get('Authorization'), undefined);
     assert.equal(request.withCredentials, true);
     assert.equal(request.signal, controller.signal);
   }
@@ -146,7 +147,7 @@ test('rotated dev tunnel routes Spring lists, counts, selected history and share
   const stream = new URL(api.conversationStreamUrl());
   assert.equal(stream.origin, current);
   assert.equal(stream.pathname, '/api/conversations/stream');
-  assert.equal(stream.searchParams.get('access_token'), 'synthetic-spring-session');
+  assert.equal(stream.searchParams.has('access_token'), false);
 });
 
 test('ordinary production, local development and SSR retain the explicitly configured Spring origin', async () => {

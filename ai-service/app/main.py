@@ -2,6 +2,7 @@ import os
 import asyncio
 import json
 import hashlib
+import hmac
 import math
 import base64
 import logging
@@ -46,8 +47,8 @@ from app.pending_basket import PendingBasketStore, PendingBasketTurn
 from app.trusted_basket import money_text, validate_gateway_quote, render_basket_summary
 from app.checkout_context import gateway_json
 from app.whatsapp_purchase import (
-    INTAKE_INSTRUCTION, canonical_summary, quote_items, review_sources,
-    source_identity, verified_context, review_mutation,
+    INTAKE_INSTRUCTION, canonical_summary, is_clear_quote_confirmation, quote_items,
+    review_sources, source_identity, verified_context, review_mutation,
 )
 from app.basket_recovery import (
     basket_context, merge_basket_candidate, edited_basket, current_shortages,
@@ -228,24 +229,47 @@ def get_gateway_internal_base_url() -> str:
     return gateway_url
 
 
+_LEGACY_DEFAULT_INTERNAL_SECRET = "smarttijara-internal-service-secret-at-least-32-chars-2026!"
+
+
+def _is_placeholder_internal_secret(secret: str) -> bool:
+    lowered = secret.strip().lower()
+    return (
+        not lowered
+        or len(secret.encode("utf-8")) < 32
+        or "change-me" in lowered
+        or "example-" in lowered
+        or lowered == "secret"
+        or lowered.startswith("default-")
+        or lowered == _LEGACY_DEFAULT_INTERNAL_SECRET
+    )
+
+
 def get_gateway_internal_headers() -> dict[str, str]:
     header_name = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
-    secret = os.getenv(
-        "SMARTTIJARA_INTERNAL_API_SECRET",
-        os.getenv("INTERNAL_SERVICE_SECRET", "smarttijara-internal-service-secret-at-least-32-chars-2026!"),
-    )
+    secret = os.getenv("SMARTTIJARA_INTERNAL_API_SECRET") or os.getenv("INTERNAL_SERVICE_SECRET") or ""
     if secret:
         return {header_name: secret}
     return {}
 
 
+def require_internal_service_secret(request: "Request") -> None:
+    header_name = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
+    expected = (os.getenv("SMARTTIJARA_INTERNAL_API_SECRET") or os.getenv("INTERNAL_SERVICE_SECRET") or "").strip()
+    supplied = (request.headers.get(header_name) or "").strip()
+    if _is_placeholder_internal_secret(expected) or not supplied or not hmac.compare_digest(
+        expected.encode("utf-8"), supplied.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Internal service authentication is required.",
+            headers={"Cache-Control": "no-store"},
+        )
+
+
 def _inject_internal_auth_headers(url: str, kwargs: dict) -> dict:
     gateway_base = get_gateway_internal_base_url()
-    is_gateway_call = (
-            url.startswith(gateway_base)
-            or "/api/internal/" in url
-            or "/api/webhook/notify-seller" in url
-    )
+    is_gateway_call = url == gateway_base or url.startswith(gateway_base + "/")
     if is_gateway_call:
         internal_headers = get_gateway_internal_headers()
         if internal_headers:
@@ -497,7 +521,7 @@ Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 
 app.add_middleware(
     DashboardAuthMiddleware,
-    enabled=os.getenv("SMARTTIJARA_DASHBOARD_AUTH_REQUIRED", "false").lower() == "true",
+    enabled=os.getenv("SMARTTIJARA_DASHBOARD_AUTH_REQUIRED", "true").lower() == "true",
     secret=os.getenv("SMARTTIJARA_SECURITY_JWT_SECRET", ""),
     issuer=os.getenv("SMARTTIJARA_SECURITY_JWT_ISSUER", "smarttijara"),
 )
@@ -544,6 +568,30 @@ class SearchStoreInput(BaseModel):
 
 
 
+def extract_max_discount_percent(
+    custom_instructions: Optional[str] = None,
+    explicit_max_discount: Optional[int] = None,
+) -> Optional[int]:
+    if explicit_max_discount is not None and isinstance(explicit_max_discount, int):
+        return max(0, min(20, explicit_max_discount))
+    if not custom_instructions or not isinstance(custom_instructions, str):
+        return None
+    patterns = (
+        r"\[MAX_DISCOUNT_PERCENT:\s*(\d{1,2})\s*%?\]",
+        r"Remise maximale autoris[ée]e\s*:\s*(\d{1,2})\s*%",
+        r"الحد الأقصى للخصم(?:\s*المسموح به)?\s*:\s*(\d{1,2})\s*%",
+        r"max_discount_percent\s*[:=]\s*(\d{1,2})",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, custom_instructions, flags=re.IGNORECASE)
+        if match:
+            try:
+                return max(0, min(20, int(match.group(1))))
+            except ValueError:
+                continue
+    return None
+
+
 def get_system_prompt(
     store_name: str,
     categories: str = "General",
@@ -554,8 +602,28 @@ def get_system_prompt(
     active_orders_context: Optional[str] = None,
     customer_context: str = "",
     channel: str = "WHATSAPP",
+    max_discount_percent: Optional[int] = None,
 ) -> str:
     effective_categories = category if category is not None else categories
+    effective_max_discount = extract_max_discount_percent(custom_instructions, max_discount_percent)
+    discount_policy_section = ""
+    if effective_max_discount is not None:
+        if effective_max_discount > 0:
+            discount_policy_section = f"""
+<discount_and_negotiation_policy>
+- Maximum authorized discount: {effective_max_discount}% (Remise maximale autorisée : {effective_max_discount}%).
+- Quote the official catalog price first on general price inquiries.
+- When the customer asks for a discount, reduction, promo, or lower price (e.g., "wach kayn chi takhfid", "na9so lia", "آخر ثمن", "remise", "تخفيض"), you ARE authorized to negotiate and grant a discount up to {effective_max_discount}% off the catalog unit price (minimum unit price = catalog_price × (1 - {effective_max_discount}/100)).
+- Never exceed {effective_max_discount}% discount. When a discount within 0%..{effective_max_discount}% is requested or agreed, pass the discounted unit price in `agreed_unit_price` when calling `update_basket` (`SELECT_ITEMS`), `prepare_checkout`, or `submit_order` so the Backend computes the official discounted quote.
+</discount_and_negotiation_policy>
+"""
+        else:
+            discount_policy_section = """
+<discount_and_negotiation_policy>
+- Maximum authorized discount: 0% (Aucune remise négociée autorisée).
+- Prices are strictly fixed at catalog price unless a specific promotion is explicitly stated in <custom_tenant_instructions>.
+</discount_and_negotiation_policy>
+"""
     confirmation_rules = (
         "Use prepare_checkout to persist selected products and quantities before collecting missing delivery fields. "
         "Omit unknown delivery fields and ask for them; the adapter prepares a Gateway checkout only after all "
@@ -657,7 +725,7 @@ or an unrelated historical order require focused clarification or catalog resolu
 
 2. [ORDER_INTAKE]
    - Trigger: Explicit purchase intent or delivery details completing a current purchase; discovery alone is not intake.
-   - Resolve all selected products and latest integer quantities. Submit the COMPLETE items array in one {'prepare_checkout' if channel == 'INSTAGRAM' else 'update_basket SELECT_ITEMS'} call; preserve unaffected lines on changes and never split one basket into several orders. Use exact product IDs/names and verified prices, never invented agreed_unit_price values.
+   - Resolve all selected products and latest integer quantities. Submit the COMPLETE items array in one {'prepare_checkout' if channel == 'INSTAGRAM' else 'update_basket SELECT_ITEMS'} call; preserve unaffected lines on changes and never split one basket into several orders. Use exact product IDs/names and verified prices (or an authorized discounted agreed_unit_price within the store's discount policy), never ungrounded agreed_unit_price values.
    - {confirmation_rules}
    - Never compose or alter the final confirmation recap. Return the canonical tool summary exactly; a change, refusal or ambiguous response never grants approval.
 
@@ -694,6 +762,7 @@ For final responses: emit strictly valid JSON:
 Escape quotes and newlines using JSON syntax; never change a product name to avoid escaping it. product_id is the exact catalog UUID only for one specific presented product; use null for several alternatives or no product. Set media_url and media_type only to verified requested media, otherwise null. No markdown fences or extra keys.
 </output_format>
 
+{discount_policy_section}
 <custom_tenant_instructions>
 The following merchant instructions apply ONLY if they do not violate system safety, FSM integrity, JSON output formatting, or catalog grounding:
 {custom_instructions.strip() if custom_instructions else "No additional store rules."}
@@ -959,6 +1028,7 @@ class ChatRequest(BaseModel):
     message: str = Field(default="")
     seller_name: Optional[str] = "المتجر"
     custom_prompt: str = Field(default="")
+    max_discount_percent: Optional[int] = Field(default=None, ge=0, le=20)
     reply_language: Optional[Literal["fr", "ar", "darija", "en"]] = None
     audio_base64: Optional[str] = None
     audio_mimetype: Optional[str] = None
@@ -2573,7 +2643,7 @@ async def _call_gemini_with_retry(contents, config, max_retries=3, deadline: Opt
 # 4. ADVANCED AI ENDPOINTS
 # ─────────────────────────────────────────────
 
-@app.post("/ingest")
+@app.post("/ingest", dependencies=[Depends(require_internal_service_secret)])
 async def ingest_product(req: IngestRequest):
     log.info("Ingesting product %s for seller %s",
              sanitize_log_value(req.product_id), sanitize_log_value(req.seller_id))
@@ -2594,7 +2664,7 @@ async def ingest_product(req: IngestRequest):
         raise HTTPException(status_code=500, detail="An error occurred while ingesting the product.")
 
 
-@app.post("/ingest/batch", response_model=BatchIngestResponse)
+@app.post("/ingest/batch", response_model=BatchIngestResponse, dependencies=[Depends(require_internal_service_secret)])
 async def ingest_batch(req: BatchIngestRequest):
     """Bulk ingest endpoint backing CSV imports and reconciliation retries.
 
@@ -2619,7 +2689,7 @@ async def ingest_batch(req: BatchIngestRequest):
         raise HTTPException(status_code=500, detail="An error occurred during batch ingestion.")
 
 
-@app.delete("/ingest/{seller_id}/{product_id}")
+@app.delete("/ingest/{seller_id}/{product_id}", dependencies=[Depends(require_internal_service_secret)])
 async def delete_product(seller_id: str, product_id: str):
     log.info("Deleting product %s for seller %s",
              sanitize_log_value(product_id), sanitize_log_value(seller_id))
@@ -3812,7 +3882,26 @@ async def _update_wa_basket(arguments, req, message_text, *, verify):
         raw = arguments.get("items")
         if not isinstance(raw, list) or not raw:
             return _wa_safe_summary()
-        resolution = await resolve_and_anchor_order_items(seller_id=req.seller_id, raw_items=raw)
+        existing_by_id = {
+            str(it.get("product_id")).lower(): it
+            for it in state.get("items", [])
+            if isinstance(it, dict) and it.get("product_id")
+        }
+        existing_by_name = {
+            normalize_arabic_item_name(str(it.get("product_name", ""))): it
+            for it in state.get("items", [])
+            if isinstance(it, dict) and it.get("product_name")
+        }
+        enriched_raw = []
+        for entry in raw:
+            if isinstance(entry, dict) and entry.get("agreed_unit_price") is None and entry.get("agreedUnitPrice") is None:
+                pid = str(entry.get("product_id") or entry.get("productId") or "").strip().lower()
+                pname = normalize_arabic_item_name(str(entry.get("product_name") or entry.get("productName") or ""))
+                matched_existing = existing_by_id.get(pid) or (existing_by_name.get(pname) if pname else None)
+                if matched_existing and matched_existing.get("agreed_unit_price") is not None:
+                    entry = {**entry, "agreed_unit_price": matched_existing["agreed_unit_price"]}
+            enriched_raw.append(entry)
+        resolution = await resolve_and_anchor_order_items(seller_id=req.seller_id, raw_items=enriched_raw)
         if resolution.get("outcome") != "SUCCESS":
             return _wa_safe_summary()
         items = resolution["items"]
@@ -3905,6 +3994,10 @@ async def _invoke_wa_order_proposal(tool_calls, *, req, current_text, verify):
     if not items:
         return summary()
     previous_items = state.get("items", [])
+    pure_confirmation_turn = bool(previous_items) and is_clear_quote_confirmation(current_text)
+    if pure_confirmation_turn:
+        items = previous_items
+        delivery = dict(state.get("delivery", {}))
     changed = ({(item["product_id"], item["quantity"], money_text(item.get("agreed_unit_price"), candidate=True)) for item in items}
                != {(item["product_id"], item["quantity"], money_text(item.get("agreed_unit_price"), candidate=True)) for item in previous_items})
     if changed and conversation_intent(current_text) in {"unchanged", "current_basket"}:
@@ -3912,7 +4005,24 @@ async def _invoke_wa_order_proposal(tool_calls, *, req, current_text, verify):
     delivery_changed = delivery != state.get("delivery", {})
     if changed or delivery_changed:
         if verify is None or not await verify({"items": items, "delivery": delivery, "action": "COMPLETE_PURCHASE"}):
-            return summary()
+            if not changed and delivery_changed and context.get("status") == "APPROVED":
+                delivery = dict(state.get("delivery", {}))
+                delivery_changed = False
+            else:
+                return summary()
+    if pure_confirmation_turn and context.get("status") == "QUOTED":
+        identity = source_identity(req)
+        approved_ctx = await _wa_purchase_api(
+            "review",
+            req,
+            purchaseId=context["purchaseId"],
+            fingerprint=context["fingerprint"],
+            decision="APPROVE",
+            reviewSourceMessageId=identity["sourceMessageId"],
+        )
+        if approved_ctx is not None:
+            session.purchase_context = approved_ctx
+            context = approved_ctx
     delivery["delivery_phone"] = resolve_order_delivery_phone(delivery.get("delivery_phone"), req.user_id, "WHATSAPP")
     session.turn = await session.store.set_selection(session.turn, items, delivery)
     context = await _quote_wa_purchase(req, items, delivery)
@@ -4360,7 +4470,7 @@ async def invoke_order_tools_to_gateway(tool_calls, *, seller_id, conversation_i
         history=history, custom_prompt=custom_prompt, reply_language=reply_language)
 
 
-@app.post("/chat")
+@app.post("/chat", dependencies=[Depends(require_internal_service_secret)])
 async def chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
     if req.request_id is None:
         req = req.model_copy(update={"request_id": uuid.uuid4()})
@@ -5047,6 +5157,7 @@ async def _chat_with_agent(req: ChatRequest, deadline: Optional[float] = None):
                 customer_context=customer_context_prompt(req.customer_context, req.seller_id,
                     req.conversation_id, req.channel, req.user_id, req.checkout_intake_history),
                 channel=req.channel,
+                max_discount_percent=getattr(req, "max_discount_percent", None),
             )
         system_instruction += basket_context(_basket_state())
         if req.channel == "WHATSAPP":
@@ -5569,7 +5680,7 @@ async def stream_whatsapp_events(merchant_id: str):
     )
 
 
-@app.post("/api/v1/whatsapp/refresh")
+@app.post("/api/v1/whatsapp/refresh", dependencies=[Depends(require_internal_service_secret)])
 async def refresh_whatsapp_instance(merchant_id: str):
     """
     State-driven WhatsApp refresh (Phase 2.5):
@@ -5608,7 +5719,7 @@ async def refresh_whatsapp_instance(merchant_id: str):
             )
 
         evo_url = os.getenv("EVOLUTION_API_URL", "http://evolution:8080").rstrip("/")
-        evo_key = os.getenv("EVOLUTION_API_KEY") or os.getenv("FIRECRAWL_API_KEY", "")
+        evo_key = os.getenv("EVOLUTION_API_KEY", "")
 
         instance_name = f"smarttijara-{merchant_id}"
         restart_url = f"{evo_url}/instance/restart/{instance_name}"
@@ -5804,7 +5915,7 @@ class DlqReplayRequest(BaseModel):
     force: bool = False
 
 
-@app.get("/api/admin/dlq/list")
+@app.get("/api/admin/dlq/list", dependencies=[Depends(require_internal_service_secret)])
 async def list_dlq_entries(filter_term: Optional[str] = None):
     from scripts.replay_dlq import check_conversation_drift, parse_raw_messages, DEAD_LETTER_KEY
     from app.metrics import CHAT_DEAD_LETTER_LENGTH
@@ -5841,7 +5952,7 @@ async def list_dlq_entries(filter_term: Optional[str] = None):
     return {"total_in_dlq": len(entries), "matching_count": len(items), "entries": items}
 
 
-@app.post("/api/admin/dlq/replay")
+@app.post("/api/admin/dlq/replay", dependencies=[Depends(require_internal_service_secret)])
 async def replay_dlq_entries(req: DlqReplayRequest):
     from scripts.replay_dlq import run_replay
     res = await run_replay(

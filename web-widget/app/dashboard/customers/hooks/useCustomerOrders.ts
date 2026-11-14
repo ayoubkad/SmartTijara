@@ -15,7 +15,7 @@ export function useCustomerOrders(conversationId: string) {
       if (signal.aborted || !authStorage.isCurrentSession(session)) throw new Error('Order history request superseded');
       return orders;
     },
-    enabled: !!conversationId && !!session.sellerId && !!session.token,
+    enabled: !!conversationId && !!session.sellerId,
     staleTime: 5_000,
     refetchInterval: 10_000,
   });

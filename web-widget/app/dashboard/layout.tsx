@@ -225,7 +225,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   useEffect(() => {
     if (!mounted) return;
     let active = true;
-    if (!session.token) {
+    if (!session.sellerId) {
       setOnboardingChecked(false);
       router.replace('/auth/login');
       return;

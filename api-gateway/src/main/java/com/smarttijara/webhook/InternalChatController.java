@@ -335,7 +335,7 @@ public class InternalChatController {
 
     @GetMapping("/api/internal/seller/{sellerId}/prompt")
     public PromptResponse getSellerPrompt(@PathVariable UUID sellerId) {
-        return new PromptResponse(sellerService.getCustomPrompt(sellerId));
+        return sellerService.getInternalPromptConfig(sellerId);
     }
 
     private static void validateLogMessageRequest(LogMessageRequest request) {

@@ -34,6 +34,8 @@ mock_st_module.SentenceTransformer = MockSentenceTransformer
 sys.modules['sentence_transformers'] = mock_st_module
 
 os.environ["GEMINI_API_KEY"] = "dummy-key"
+os.environ.setdefault("SMARTTIJARA_DASHBOARD_AUTH_REQUIRED", "false")
+os.environ.setdefault("SMARTTIJARA_INTERNAL_API_SECRET", "pytest-internal-secret-at-least-32-chars-ok")
 
 from app.main import app
 from app.db import postgres_db
@@ -137,7 +139,11 @@ async def client(
     except Exception:
         pass
 
+    internal_header = os.getenv("SMARTTIJARA_INTERNAL_API_HEADER", "X-SmartTijara-Internal-Secret")
+    internal_secret = os.environ["SMARTTIJARA_INTERNAL_API_SECRET"]
     async with httpx.AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={internal_header: internal_secret},
     ) as ac:
         yield ac

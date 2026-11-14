@@ -1,16 +1,19 @@
 package com.smarttijara.ai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.config.GatewaySecurityProperties;
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.lang.Nullable;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Recover;
 import org.springframework.retry.annotation.Retryable;
@@ -41,6 +44,15 @@ public class AiServiceClient {
                            RestClient.Builder restClientBuilder,
                            ObjectMapper objectMapper,
                            AiServiceRecoveryHandler recoveryHandler) {
+        this(properties, restClientBuilder, objectMapper, recoveryHandler, null);
+    }
+
+    @Autowired
+    public AiServiceClient(AiServiceProperties properties,
+                           RestClient.Builder restClientBuilder,
+                           ObjectMapper objectMapper,
+                           AiServiceRecoveryHandler recoveryHandler,
+                           @Nullable GatewaySecurityProperties securityProperties) {
         this.objectMapper = objectMapper;
         this.recoveryHandler = recoveryHandler;
 
@@ -50,24 +62,32 @@ public class AiServiceClient {
                 // lose its POST body there and return a misleading validation 422.
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();
+        GatewaySecurityProperties.InternalApiProperties internalApi =
+                securityProperties != null ? securityProperties.internalApi() : null;
         this.restClient = buildClient(restClientBuilder.clone(), httpClient, properties,
-                properties.readTimeout());
+                properties.readTimeout(), internalApi);
         this.ingestRestClient = buildClient(restClientBuilder.clone(), httpClient, properties,
                 properties.ingestReadTimeout() != null
                         ? properties.ingestReadTimeout()
-                        : properties.readTimeout());
+                        : properties.readTimeout(), internalApi);
     }
 
     private static RestClient buildClient(RestClient.Builder builder,
                                           HttpClient httpClient,
                                           AiServiceProperties properties,
-                                          java.time.Duration readTimeout) {
+                                          java.time.Duration readTimeout,
+                                          @Nullable GatewaySecurityProperties.InternalApiProperties internalApi) {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(readTimeout);
-        return builder
+        RestClient.Builder configured = builder
                 .baseUrl(properties.baseUrl())
-                .requestFactory(factory)
-                .build();
+                .requestFactory(factory);
+        if (internalApi != null
+                && StringUtils.hasText(internalApi.headerName())
+                && StringUtils.hasText(internalApi.secret())) {
+            configured.defaultHeader(internalApi.headerName(), internalApi.secret());
+        }
+        return configured.build();
     }
 
     @io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker(

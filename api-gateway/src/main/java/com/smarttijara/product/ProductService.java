@@ -90,6 +90,7 @@ public class ProductService {
         product.setStockQuantity(request.stockQuantity());
         resetIngestion(product);
 
+        String previousCoverImageUrl = product.getCoverImageUrl();
         if (imageUrl != null && !imageUrl.isBlank()) {
             product.setCoverImageUrl(imageUrl);
         }
@@ -104,6 +105,10 @@ public class ProductService {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
+                if (imageUrl != null && !imageUrl.isBlank()
+                        && previousCoverImageUrl != null && !previousCoverImageUrl.equals(imageUrl)) {
+                    imageStorageService.deleteImageByUrl(sellerId, previousCoverImageUrl);
+                }
                 redisStreamProducer.publishProductEvent(
                         snapshot.sellerId(),
                         snapshot.productId(),
@@ -120,14 +125,23 @@ public class ProductService {
 
     @Transactional
     public void deleteProduct(UUID sellerId, UUID productId) {
-        Product product = productRepository.findById(productId)
-                .orElseThrow(() -> new RuntimeException("Product not found"));
+        Product product = productRepository.findBySellerIdAndId(sellerId, productId)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
 
-        if (!product.getSellerId().equals(sellerId)) {
-            throw new RuntimeException("Unauthorized: Product does not belong to this seller");
-        }
-
+        String coverImageUrl = product.getCoverImageUrl();
         productRepository.delete(product);
+        if (coverImageUrl != null && !coverImageUrl.isBlank()) {
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        imageStorageService.deleteImageByUrl(sellerId, coverImageUrl);
+                    }
+                });
+            } else {
+                imageStorageService.deleteImageByUrl(sellerId, coverImageUrl);
+            }
+        }
         eventPublisher.publishEvent(ProductDeletedEvent.fromEntity(product));
     }
 

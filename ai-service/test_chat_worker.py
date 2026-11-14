@@ -1049,3 +1049,18 @@ def test_arabic_unicode_escape_mojibake_immunity():
     assert "حاسوب" in text
     assert "بوصة" in text
     assert pid == "p1"
+
+
+@pytest.mark.asyncio
+async def test_fetch_custom_prompt_preserves_max_discount_percent_from_gateway():
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.return_value = {
+        "customPrompt": "Livraison gratuite sur Casablanca.",
+        "maxDiscountPercent": 20,
+    }
+    with patch.object(chat_worker, "_get", AsyncMock(return_value=mock_resp)):
+        prompt = await chat_worker._fetch_custom_prompt("a75fb482-5acc-4c21-9086-e093666814d1")
+    assert "Livraison gratuite sur Casablanca." in prompt
+    assert "[MAX_DISCOUNT_PERCENT: 20%]" in prompt
+

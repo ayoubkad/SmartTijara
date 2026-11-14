@@ -64,7 +64,7 @@ export function cacheProfileSnapshot(profile: ProfileResponse | null): void {
 export function getCachedSellerProfile(): ProfileResponse | null {
   if (!isBrowser() || typeof authStorage?.getSessionSnapshot !== 'function') return null;
   const session = authStorage.getSessionSnapshot();
-  if (!session.token || !session.sellerId) return null;
+  if (!session.sellerId) return null;
   const inMemory = entries.get(sessionKey(session))?.profile;
   if (inMemory && inMemory.id === session.sellerId) return inMemory;
   if (typeof sessionStorage === 'undefined') return null;
@@ -141,7 +141,7 @@ export function fetchSellerProfile(
 ): Promise<ProfileResponse | null> {
   if (typeof authStorage?.getSessionSnapshot !== 'function') return Promise.resolve(null);
   const session = authStorage.getSessionSnapshot();
-  if (!session.token || !session.sellerId) return Promise.resolve(null);
+  if (!session.sellerId) return Promise.resolve(null);
   if (options.signal?.aborted) return Promise.reject(new axios.CanceledError());
 
   const key = sessionKey(session);
@@ -175,7 +175,7 @@ export function fetchSellerProfile(
       if (!authStorage.isCurrentSession(session) || profile?.id !== session.sellerId) return null;
     } while (currentEntry.refreshPending);
 
-    if (profile?.name) authStorage.setSession(session.token!, session.sellerId!, profile.name);
+    if (profile?.name) authStorage.setSession(null, session.sellerId!, profile.name);
     if (profile?.whatsappStatus) cacheWhatsAppStatus(profile.whatsappStatus);
     if (profile) cacheProfileSnapshot(profile);
     currentEntry.profile = profile;

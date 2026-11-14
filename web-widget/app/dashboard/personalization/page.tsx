@@ -28,6 +28,8 @@ import { formatRelativeTime } from '@/lib/formatRelativeTime';
 
 interface PromptResponse {
   customPrompt: string;
+  maxDiscountPercent?: number | null;
+  studioConfig?: Partial<StudioConfig> | null;
   updatedAt?: string | null;
 }
 
@@ -214,11 +216,7 @@ export default function PersonalizationPage() {
     return () => window.clearInterval(interval);
   }, [lastSavedAt]);
 
-  useEffect(() => {
-    void fetchPrompt();
-  }, []);
-
-  async function fetchPrompt() {
+  const fetchPrompt = useCallback(async () => {
     try {
       if (!hasLoadedPromptRef.current) setIsInitialLoading(true);
       setError(null);
@@ -226,6 +224,31 @@ export default function PersonalizationPage() {
       const loaded = response.data.customPrompt ?? '';
       setCustomPrompt(loaded);
       setSavedPrompt(loaded);
+      if (
+        response.data.studioConfig ||
+        typeof response.data.maxDiscountPercent === 'number'
+      ) {
+        setStudioConfig((prev) => {
+          const merged: StudioConfig = {
+            ...DEFAULT_STUDIO_CONFIG,
+            ...prev,
+            ...(response.data.studioConfig ?? {}),
+            maxDiscount:
+              typeof response.data.maxDiscountPercent === 'number'
+                ? response.data.maxDiscountPercent
+                : typeof response.data.studioConfig?.maxDiscount === 'number'
+                  ? response.data.studioConfig.maxDiscount
+                  : prev.maxDiscount,
+          };
+          setSavedStudioConfig(merged);
+          try {
+            if (studioConfigKey) {
+              localStorage.setItem(studioConfigKey, JSON.stringify(merged));
+            }
+          } catch {}
+          return merged;
+        });
+      }
       hasLoadedPromptRef.current = true;
       if (response.data.updatedAt) {
         setLastSavedAt(response.data.updatedAt);
@@ -235,7 +258,11 @@ export default function PersonalizationPage() {
     } finally {
       setIsInitialLoading(false);
     }
-  }
+  }, [studioConfigKey]);
+
+  useEffect(() => {
+    void fetchPrompt();
+  }, [fetchPrompt]);
 
   const nowTimeLabel = useCallback(
     () => formatDate(new Date(), { hour: '2-digit', minute: '2-digit' }),
@@ -329,7 +356,11 @@ export default function PersonalizationPage() {
     setError(null);
     setIsSaving(true);
     try {
-      await api.put('/api/auth/prompt', { customPrompt: promptToSave });
+      await api.put('/api/auth/prompt', {
+        customPrompt: promptToSave,
+        maxDiscountPercent: configToSave.maxDiscount,
+        studioConfig: configToSave,
+      });
       const savedIso = new Date().toISOString();
       setSavedPrompt(promptToSave);
       setSavedStudioConfig(configToSave);

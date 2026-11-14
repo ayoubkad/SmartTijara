@@ -151,6 +151,13 @@ public class AuthService {
         return AuthDTOs.AuthResponse.afterLogin(token, seller, DASHBOARD_REDIRECT);
     }
 
+    /** Revokes an active JWT on logout so captured tokens cannot be replayed for their remaining TTL. */
+    public void revokeSessionToken(String currentToken) {
+        if (StringUtils.hasText(currentToken)) {
+            jwtUtils.revokeToken(currentToken);
+        }
+    }
+
     /** Reads authenticated state without extending the validated JWT's original lifetime. */
     public AuthDTOs.AuthResponse getSession(UUID sellerId, String currentToken) {
         if (!StringUtils.hasText(currentToken)) {
@@ -207,15 +214,23 @@ public class AuthService {
         // without supplying the current password.
         boolean isPhoneModified = !Objects.equals(newNormalizedPhone, currentPhone);
 
+        boolean hasPassword = StringUtils.hasText(seller.getPassword());
         if (isPhoneModified) {
-            if (!StringUtils.hasText(request.currentPassword())
-                    || !StringUtils.hasText(seller.getPassword())
-                    || !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+            if (hasPassword) {
+                if (!StringUtils.hasText(request.currentPassword())
+                        || !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+                    throw new InvalidLoginPasswordException();
+                }
+            } else if (seller.getGoogleSubject() != null) {
+                // Google-only accounts have no local password, but must never clear a completed phone.
+                if (!PhoneNumberUtils.isValid(newNormalizedPhone)) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_PERSONAL_PHONE");
+                }
+            } else {
                 throw new InvalidLoginPasswordException();
             }
         } else if (StringUtils.hasText(request.currentPassword())
-                && (!StringUtils.hasText(seller.getPassword())
-                    || !passwordEncoder.matches(request.currentPassword(), seller.getPassword()))) {
+                && (!hasPassword || !passwordEncoder.matches(request.currentPassword(), seller.getPassword()))) {
             throw new InvalidLoginPasswordException();
         }
 

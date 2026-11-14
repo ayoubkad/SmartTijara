@@ -25,7 +25,9 @@ http://127.0.0.1:8088 {
 			request_body {
 				max_size 1MB
 			}
-			reverse_proxy api-gateway:8080
+			reverse_proxy api-gateway:8080 {
+				header_up -X-Real-IP
+			}
 		}
 
 		handle /healthz {
@@ -48,6 +50,7 @@ http://127.0.0.1:8088 {
 			reverse_proxy fastapi:8001 {
 				# FastAPI authenticates the JWT and merchant ownership.
 				header_up -Accept-Encoding
+				header_up -X-Real-IP
 				header_down Cache-Control "no-store, no-transform"
 			}
 		}
@@ -59,6 +62,7 @@ http://127.0.0.1:8088 {
 				# Caddy flushes text/event-stream immediately by MIME type.
 				# Avoid flush_interval -1: it disables upstream disconnect cancellation.
 				header_up -Accept-Encoding
+				header_up -X-Real-IP
 				header_down Cache-Control "no-store, no-transform"
 				header_down X-Accel-Buffering no
 			}
@@ -66,12 +70,16 @@ http://127.0.0.1:8088 {
 
 		@backend path /api/* /oauth2/* /login/oauth2/*
 		handle @backend {
-			reverse_proxy api-gateway:8080
+			reverse_proxy api-gateway:8080 {
+				header_up -X-Real-IP
+			}
 		}
 
 		handle {
 			encode zstd gzip
-			reverse_proxy web-widget:3000
+			reverse_proxy web-widget:3000 {
+				header_up -X-Real-IP
+			}
 		}
 	}
 }

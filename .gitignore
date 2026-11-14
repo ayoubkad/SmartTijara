@@ -78,3 +78,12 @@ docs/
 
 web-widget/output
 opencode.json
+
+# =========================
+# 6. Scratch & Local Diagnostic Artifacts
+# =========================
+cookies.txt
+diff.patch
+patch_*.py
+.playwright-cli/
+.hippo/

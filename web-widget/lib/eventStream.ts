@@ -120,7 +120,7 @@ function connect(entry: SharedStreamEntry) {
     const reconnectUrl = entry.lastEventId
       ? `${entry.url}${entry.url.includes('?') ? '&' : '?'}lastEventId=${encodeURIComponent(entry.lastEventId)}`
       : entry.url;
-    const current = new EventSource(reconnectUrl);
+    const current = new EventSource(reconnectUrl, { withCredentials: true });
     entry.source = current;
 
     current.onopen = () => {

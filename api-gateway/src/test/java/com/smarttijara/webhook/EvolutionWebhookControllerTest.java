@@ -23,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(controllers = EvolutionWebhookController.class, properties = {
         "smarttijara.security.jwt.secret=test-secret-test-secret-test-secret-test-secret",
+        "smarttijara.security.internal-api.secret=test-internal-secret-test-internal-secret",
         "smarttijara.evolution.api-key=fc-local-change-me",
         "smarttijara.evolution.webhook-secret=MySecretWebhookKey123"
 })

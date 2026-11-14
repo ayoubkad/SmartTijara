@@ -10,7 +10,10 @@ import pytest
 import httpx
 
 from app import main
-from app.whatsapp_purchase import canonical_summary, parse_decisions, review_mutation, source_identity, verified_context
+from app.whatsapp_purchase import (
+    canonical_summary, is_clear_quote_confirmation, parse_decisions, review_mutation,
+    source_identity, verified_context,
+)
 from app.pending_basket import PendingBasketStore
 from test_bounded_tool_continuation import (
     APPROVAL, CONVERSATION, ORDER, PHONE, PRODUCTS, SELLER, dependencies, model_response,
@@ -587,3 +590,93 @@ async def test_show_approved_basket_keeps_names_amount_and_no_second_confirmatio
     assert "المجموع: 235 درهم" in result["agent_reply"]
     assert "واش كتأكد" not in result["agent_reply"] and "مزيان، تأكدات ليا السلة ديالك." in result["agent_reply"]
     assert purchase.state.context["status"] == "APPROVED" and not purchase.state.order_posts
+
+
+@pytest.mark.parametrize("phrase", [
+    "ahe sf", "ahe", "ah", "ah sf", "ah safi", "ahe safi", "safi", "sf",
+    "wakha", "waha", "ok", "okay", "oui", "d'accord", "c bon", "c'est bon",
+    "kammel", "sifet", "akid", "mzyan", "tamam",
+    "اه", "آه", "اه صافي", "صافي", "واخا", "نعم", "أكيد", "تمام", "موافق", "أكد",
+])
+def test_is_clear_quote_confirmation_recognizes_moroccan_arabizi_and_arabic(phrase):
+    assert is_clear_quote_confirmation(phrase) is True
+
+
+@pytest.mark.parametrize("non_confirm", [
+    "", "   ", "لا بدلة رأي تاعي بغيت غير 2", "ahe walakin bghit 2",
+    "ahe?", "واخا؟", "la", "non", "bghit 3", "cancel",
+])
+def test_is_clear_quote_confirmation_rejects_changes_questions_and_negations(non_confirm):
+    assert is_clear_quote_confirmation(non_confirm) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm_text", ["ahe sf", "ahe", "اه صافي"])
+async def test_discounted_quantity_change_then_arabizi_confirmation_advances_to_delivery_without_recap_loop(
+    purchase, confirm_text
+):
+    # Turn 1: Select 3 units with a 15% negotiated discount (80.75 MAD instead of 95.00 MAD)
+    discounted_item_3 = [{
+        "product_id": PRODUCTS[0]["id"],
+        "product_name": PRODUCTS[0]["name"],
+        "quantity": 3,
+        "agreed_unit_price": 80.75,
+    }]
+    turn1 = await purchase.invoke(
+        sequence=1,
+        text="بغيت 3 بالثمن ديال التخفيض",
+        responses=[
+            model_response([("update_basket", {"action": "SELECT_ITEMS", "ambiguous": False, "items": discounted_item_3})]),
+            decision("CONTINUE"),
+        ],
+    )
+    assert purchase.state.context["status"] == "QUOTED"
+    assert purchase.state.context["items"][0]["quantity"] == 3
+    assert purchase.state.context["items"][0]["unitPrice"] == "80.75"
+    assert "واش كتأكد هاد الطلبية؟" in turn1["agent_reply"]
+
+    # Turn 2: Modify quantity from 3 -> 2 ("لا بدلة رأي تاعي بغيت غير 2") even if SELECT_ITEMS omits agreed_unit_price
+    turn2 = await purchase.invoke(
+        sequence=2,
+        text="لا بدلة رأي تاعي بغيت غير 2",
+        responses=[
+            decision("INVALIDATE"),
+            model_response([("update_basket", {
+                "action": "SELECT_ITEMS",
+                "ambiguous": False,
+                "items": [{"product_id": PRODUCTS[0]["id"], "product_name": PRODUCTS[0]["name"], "quantity": 2}],
+            })]),
+            decision("CONTINUE"),
+        ],
+    )
+    assert purchase.state.context["status"] == "QUOTED"
+    assert purchase.state.context["items"][0]["quantity"] == 2
+    assert purchase.state.context["items"][0]["unitPrice"] == "80.75"
+    assert purchase.state.context["total"] == "161.50"
+    assert "واش كتأكد هاد الطلبية؟" in turn2["agent_reply"]
+
+    # Turn 3: Customer replies "ahe sf" / "ahe". Even if the reviewer model returns UNCLEAR and the main model
+    # prematurely calls submit_order with unverified historical delivery fields or catalog price,
+    # WA_PURCHASE_REVIEW upgrades UNCLEAR -> APPROVE and asks for missing delivery info instead of looping on the recap.
+    turn3 = await purchase.invoke(
+        sequence=3,
+        text=confirm_text,
+        responses=[
+            decision("UNCLEAR"),
+            model_response([("submit_order", {
+                "delivery_name": "Stale Historical Name",
+                "delivery_phone": PHONE,
+                "city": "Stale City",
+                "address": "Stale Address",
+                "items": [{"product_id": PRODUCTS[0]["id"], "product_name": PRODUCTS[0]["name"], "quantity": 2, "agreed_unit_price": 95.0}],
+                "confirmation": APPROVAL,
+            })]),
+        ],
+    )
+    assert purchase.state.reviews[-1]["decision"] == "APPROVE"
+    assert purchase.state.context["status"] == "APPROVED"
+    assert not purchase.state.order_posts
+    assert "مزيان، تأكدات ليا السلة ديالك." in turn3["agent_reply"]
+    assert "باقي ليا غير هاد المعلومات باش نكمل الطلبية:" in turn3["agent_reply"]
+    assert "واش كتأكد هاد الطلبية؟" not in turn3["agent_reply"]
+

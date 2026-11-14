@@ -25,7 +25,7 @@ export function useConversationStream(handlers: StreamHandlers): StreamState {
 
   useEffect(() => {
     setState('connecting');
-    if (!session.sellerId || !session.token) {
+    if (!session.sellerId) {
       setState('offline');
       return;
     }

@@ -137,7 +137,7 @@ export default function OrdersPage() {
       prevQuery?.queryKey[3] === session.generation
         ? prev
         : undefined,
-    enabled: Boolean(session.sellerId && session.token),
+    enabled: Boolean(session.sellerId),
     staleTime: 15_000,
   });
 
@@ -421,7 +421,7 @@ export default function OrdersPage() {
   };
 
   if (
-    (!session.sellerId || !session.token || ordersQuery.isLoading || (!hasLoadedOrdersOnce && !ordersQuery.isError)) &&
+    (!session.sellerId || ordersQuery.isLoading || (!hasLoadedOrdersOnce && !ordersQuery.isError)) &&
     orders.length === 0 &&
     !ordersQuery.isError
   ) {

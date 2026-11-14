@@ -24,21 +24,24 @@ function setup(adapter = async config => ({ data: {}, status: 200, config, heade
     axios: { __esModule: true, default: { ...axios, create: config => axios.create({ ...config, adapter }) } },
     './rateLimitRetry': { installReadRateLimitRetry() {} },
   }, globals);
+  api.authStorage.setSession('token-A', 'seller-A');
   api.setupAxiosInterceptors();
   return { api, globals, storage, statusStorage, window };
 }
 
-test('identity changes and logout advance generation; name updates preserve it', () => {
+test('identity changes and logout advance generation without persisting raw JWT; name updates preserve it', () => {
   const { api, window, storage } = setup();
+  assert.equal(storage.has('token'), false);
   const initial = api.authStorage.getSessionSnapshot();
   api.authStorage.setSession('token-A', 'seller-A', 'New name');
   assert.equal(api.authStorage.getGeneration(), initial.generation);
   assert.equal(api.authStorage.isCurrentSession(initial), true);
   api.authStorage.setSession('token-B', 'seller-B');
+  assert.equal(storage.has('token'), false);
   assert.equal(api.authStorage.getGeneration(), initial.generation + 1);
   assert.equal(api.authStorage.isCurrentSession(initial), false);
-  storage.set('token', 'token-C');
-  window.dispatchEvent(Object.assign(new Event('storage'), { key: 'token' }));
+  storage.set('smarttijara_session', 's1_rotated_other_tab');
+  window.dispatchEvent(Object.assign(new Event('storage'), { key: 'smarttijara_session' }));
   assert.equal(api.authStorage.getGeneration(), initial.generation + 2);
   api.authStorage.clearSession();
   assert.equal(api.authStorage.getGeneration(), initial.generation + 3);
@@ -58,7 +61,7 @@ test('late 401 and onboarding 403 cannot redirect or clear a newer login', async
     env.api.authStorage.setSession('token-B', 'seller-B');
     response.resolve();
     await assert.rejects(request);
-    assert.equal(env.api.authStorage.getToken(), 'token-B');
+    assert.equal(env.api.authStorage.getSellerId(), 'seller-B');
     assert.equal(env.window.location.href, '');
   }
 });
@@ -66,9 +69,9 @@ test('late 401 and onboarding 403 cannot redirect or clear a newer login', async
 test('current session 401 expires that session; invalid login credentials do not', async () => {
   const env = setup(async config => { throw new axios.AxiosError('Denied', 'ERR_BAD_RESPONSE', config, {}, { status: 401, config, headers: {}, data: {} }); });
   await assert.rejects(env.api.default.post('/api/auth/login', {}));
-  assert.equal(env.api.authStorage.getToken(), 'token-A');
+  assert.equal(env.api.authStorage.getSellerId(), 'seller-A');
   await assert.rejects(env.api.default.get('/api/auth/profile'));
-  assert.equal(env.api.authStorage.getToken(), null);
+  assert.equal(env.api.authStorage.getSellerId(), null);
   assert.equal(env.window.location.href, '/auth/login');
 });
 
@@ -80,7 +83,7 @@ test('a delayed cookie bootstrap cannot replace a newly authenticated identity',
   env.api.authStorage.setSession('token-B', 'seller-B');
   pending.resolve();
   await assert.rejects(request, axios.isCancel);
-  assert.equal(env.api.authStorage.getToken(), 'token-B');
+  assert.equal(env.api.authStorage.getSellerId(), 'seller-B');
 });
 
 function profileSetup() {
@@ -140,7 +143,7 @@ test('late profile results cannot write into the new session, even if transport 
   assert.equal(env.requests[0].config.signal.aborted, true);
   env.requests[0].resolve({ data: sellerProfile('READY', 'Old merchant') });
   assert.equal(await old, null);
-  assert.equal(env.api.authStorage.getToken(), 'token-B');
+  assert.equal(env.api.authStorage.getSellerId(), 'seller-B');
   assert.equal(env.storage.get('seller_name'), 'Merchant B');
   assert.equal(env.profile.getCachedWhatsAppStatus(), null);
   assert.equal(env.events.length, 0);

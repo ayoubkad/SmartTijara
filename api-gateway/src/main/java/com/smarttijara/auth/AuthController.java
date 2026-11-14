@@ -51,6 +51,26 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(HttpServletRequest request) {
+        String tokenToRevoke = null;
+        Object attrToken = request.getAttribute(com.smarttijara.security.JwtAuthFilter.AUTHENTICATED_TOKEN_ATTRIBUTE);
+        if (attrToken instanceof String currentToken && !currentToken.isBlank()) {
+            tokenToRevoke = currentToken;
+        } else {
+            String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+            if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                tokenToRevoke = authHeader.substring(7).trim();
+            } else if (request.getCookies() != null) {
+                for (jakarta.servlet.http.Cookie cookie : request.getCookies()) {
+                    if (AuthCookies.JWT_COOKIE.equals(cookie.getName()) && cookie.getValue() != null && !cookie.getValue().isBlank()) {
+                        tokenToRevoke = cookie.getValue();
+                        break;
+                    }
+                }
+            }
+        }
+        if (tokenToRevoke != null && !tokenToRevoke.isBlank()) {
+            authService.revokeSessionToken(tokenToRevoke);
+        }
         com.smarttijara.security.TemporaryOAuth2AuthorizationRequestRepository.clear(request);
         org.springframework.security.core.context.SecurityContextHolder.clearContext();
         return ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL, "no-store")
@@ -98,7 +118,7 @@ public class AuthController {
     public PromptResponse getPrompt(
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller
     ) {
-        return new PromptResponse(sellerService.getCustomPrompt(requireSellerId(authenticatedSeller)));
+        return sellerService.getPromptConfig(requireSellerId(authenticatedSeller));
     }
 
     @PutMapping("/prompt")
@@ -106,7 +126,7 @@ public class AuthController {
             @AuthenticationPrincipal AuthenticatedSeller authenticatedSeller,
             @Valid @RequestBody UpdatePromptRequest request
     ) {
-        sellerService.updateCustomPrompt(requireSellerId(authenticatedSeller), request.customPrompt());
+        sellerService.updatePromptConfig(requireSellerId(authenticatedSeller), request);
         return ResponseEntity.ok().build();
     }
 

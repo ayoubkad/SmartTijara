@@ -1,5 +1,7 @@
 package com.smarttijara.order;
 
+import com.smarttijara.auth.Seller;
+import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.product.Product;
 import com.smarttijara.product.ProductRepository;
 import java.math.BigDecimal;
@@ -10,16 +12,29 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 /** Canonical item/pricing preparation. Only OrderService may commit inventory and orders. */
 @Service
-@RequiredArgsConstructor
 public class OrderItemPreparationService {
-    private static final BigDecimal MAX_DISCOUNT_PERCENTAGE = new BigDecimal("0.15");
+    private static final BigDecimal DEFAULT_MAX_DISCOUNT_PERCENTAGE = new BigDecimal("0.15");
+    private static final int MAX_PERMITTED_DISCOUNT_PERCENT = 20;
     private final ProductRepository products;
+    @Nullable
+    private final SellerRepository sellers;
+
+    public OrderItemPreparationService(ProductRepository products) {
+        this(products, null);
+    }
+
+    @Autowired
+    public OrderItemPreparationService(ProductRepository products, @Nullable SellerRepository sellers) {
+        this.products = products;
+        this.sellers = sellers;
+    }
 
     public enum CatalogRequirement { ALLOW_CUSTOM, REQUIRE_CATALOG, REQUIRE_PRODUCT_ID }
 
@@ -45,6 +60,7 @@ public class OrderItemPreparationService {
         Map<UUID, Product> matched = new LinkedHashMap<>();
         Map<UUID, Integer> quantities = new LinkedHashMap<>();
         BigDecimal subtotal = BigDecimal.ZERO, discount = BigDecimal.ZERO, total = BigDecimal.ZERO;
+        BigDecimal resolvedMaxDiscountPercentage = null;
         for (OrderDTOs.OrderItemRequest request : requests) {
             if (request == null) throw invalid("INVALID_PRODUCT", "Order item is required");
             int quantity = request.quantity() == null ? 1 : request.quantity();
@@ -74,10 +90,16 @@ public class OrderItemPreparationService {
             if (product != null && agreed.compareTo(catalogPrice) > 0)
                 throw invalid("INVALID_PRODUCT", "Agreed unit price cannot exceed catalog price (" + catalogPrice + " MAD) for product: " + name);
             BigDecimal unitDiscount = catalogPrice.subtract(agreed);
-            if (product != null && unitDiscount.compareTo(catalogPrice.multiply(MAX_DISCOUNT_PERCENTAGE)) > 0) {
-                BigDecimal percentage = unitDiscount.divide(catalogPrice, 4, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(100));
-                throw new DiscountNotAllowedException("Discount percentage (" + percentage.stripTrailingZeros().toPlainString()
-                        + "%) exceeds maximum permitted threshold (15%)");
+            if (product != null && unitDiscount.signum() > 0) {
+                if (resolvedMaxDiscountPercentage == null) {
+                    resolvedMaxDiscountPercentage = resolveMaxDiscountPercentage(sellerId);
+                }
+                if (unitDiscount.compareTo(catalogPrice.multiply(resolvedMaxDiscountPercentage)) > 0) {
+                    BigDecimal percentage = unitDiscount.divide(catalogPrice, 4, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(100));
+                    BigDecimal thresholdDisplay = resolvedMaxDiscountPercentage.multiply(BigDecimal.valueOf(100)).stripTrailingZeros();
+                    throw new DiscountNotAllowedException("Discount percentage (" + percentage.stripTrailingZeros().toPlainString()
+                            + "%) exceeds maximum permitted threshold (" + thresholdDisplay.toPlainString() + "%)");
+                }
             }
             BigDecimal lineSubtotal = catalogPrice.multiply(BigDecimal.valueOf(quantity));
             BigDecimal lineDiscount = unitDiscount.multiply(BigDecimal.valueOf(quantity));
@@ -95,6 +117,20 @@ public class OrderItemPreparationService {
         List<StockDemand> stock = ids.stream().map(id -> new StockDemand(id, matched.get(id).getName(), quantities.get(id))).toList();
         List<CatalogPriceSnapshot> prices = ids.stream().map(id -> new CatalogPriceSnapshot(id, matched.get(id).getPrice())).toList();
         return new PreparedOrder(List.copyOf(items), subtotal, discount, total, stock, prices);
+    }
+
+    private BigDecimal resolveMaxDiscountPercentage(UUID sellerId) {
+        if (sellers == null || sellerId == null) {
+            return DEFAULT_MAX_DISCOUNT_PERCENTAGE;
+        }
+        Integer configured = sellers.findById(sellerId)
+                .map(Seller::getMaxDiscountPercent)
+                .orElse(null);
+        if (configured == null) {
+            return DEFAULT_MAX_DISCOUNT_PERCENTAGE;
+        }
+        int clamped = Math.max(0, Math.min(MAX_PERMITTED_DISCOUNT_PERCENT, configured));
+        return BigDecimal.valueOf(clamped).movePointLeft(2);
     }
 
     /** Quote availability is advisory; the authoritative atomic decrement remains inside OrderService. */
