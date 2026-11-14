@@ -8,7 +8,7 @@ import api, {
   RegisterRequest,
   RegisterResponse,
 } from '@/lib/api';
-import { normalizePhone } from '@/lib/phone';
+import { isValidPersonalPhone, normalizePhone } from '@/lib/phone';
 import { AlertCircle, CheckCircle2, Loader2, Mail, Phone, RotateCcw, User } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import AuthShell from '../_components/auth-shell';
@@ -19,6 +19,24 @@ import { useWhatsAppOnboarding } from '@/hooks/useWhatsAppOnboarding';
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const QR_EXPIRED_MESSAGE = 'integrations.qr.expired';
 const WHATSAPP_SETUP_FAILED_MESSAGE = 'integrations.whatsapp.setupFailed';
+const EMPTY_REGISTER_ERRORS = {
+  name: '',
+  email: '',
+  personalPhone: '',
+  password: '',
+};
+
+function computePasswordStrength(password: string): 'none' | 'weak' | 'medium' | 'strong' {
+  if (!password) return 'none';
+  if (password.length < 8) return 'weak';
+  let score = 0;
+  if (password.length >= 10) score += 1;
+  if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score += 1;
+  if (/\d/.test(password)) score += 1;
+  if (/[^A-Za-z0-9]/.test(password)) score += 1;
+  if (score >= 2) return 'strong';
+  return 'medium';
+}
 
 function toQrImageSrc(qrCodeBase64: string): string {
   return qrCodeBase64.startsWith('data:image/')
@@ -33,6 +51,7 @@ export default function RegisterPage() {
   const [formData, setFormData] = useState<RegisterRequest>({
     name: '', email: '', password: '', personalPhone: '',
   });
+  const [fieldErrors, setFieldErrors] = useState(EMPTY_REGISTER_ERRORS);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasRegistered, setHasRegistered] = useState(false);
@@ -48,23 +67,65 @@ export default function RegisterPage() {
     personalPhone: normalizePhone(formData.personalPhone.trim()),
   }), [formData]);
 
-  const isFormValid = useMemo(() => (
-    normalizedFormData.name.length >= 2
-    && EMAIL_REGEX.test(normalizedFormData.email)
-    && normalizedFormData.password.length >= 8
-    && normalizedFormData.personalPhone.length >= 5
-  ), [normalizedFormData]);
+  const passwordStrength = useMemo(
+    () => computePasswordStrength(formData.password),
+    [formData.password],
+  );
+
+  const validateField = useCallback((name: keyof typeof EMPTY_REGISTER_ERRORS, rawValue: string): string => {
+    const trimmed = rawValue.trim();
+    if (name === 'name') {
+      if (!trimmed) return 'auth.required';
+      return trimmed.length >= 2 ? '' : 'auth.minLength';
+    }
+    if (name === 'email') {
+      if (!trimmed) return 'auth.required';
+      return EMAIL_REGEX.test(trimmed.toLowerCase()) ? '' : 'auth.invalidEmail';
+    }
+    if (name === 'personalPhone') {
+      if (!trimmed) return 'auth.required';
+      return isValidPersonalPhone(trimmed) || normalizePhone(trimmed).length >= 8 ? '' : 'auth.phone.invalid';
+    }
+    if (name === 'password') {
+      if (!rawValue) return 'auth.enterPassword';
+      return rawValue.length >= 8 ? '' : 'auth.minLength';
+    }
+    return '';
+  }, []);
 
   const handleChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = event.target;
     setError(null);
+    setFieldErrors((prev) => ({ ...prev, [name]: '' }));
     setFormData((previous) => ({ ...previous, [name]: value }));
   }, []);
 
-  const handleSubmit = useCallback(async (event: React.FormEvent) => {
+  const handleBlur = useCallback((event: React.FocusEvent<HTMLInputElement>) => {
+    const fieldName = event.target.name as keyof typeof EMPTY_REGISTER_ERRORS;
+    const value = event.target.value;
+    if (!value.trim() && fieldName !== 'password') return;
+    if (!value && fieldName === 'password') return;
+    const err = validateField(fieldName, value);
+    if (err) {
+      setFieldErrors((prev) => ({ ...prev, [fieldName]: err }));
+    }
+  }, [validateField]);
+
+  const handleSubmit = useCallback(async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!isFormValid) {
-      setError('auth.register.invalid');
+    const nextErrors = {
+      name: validateField('name', formData.name),
+      email: validateField('email', formData.email),
+      personalPhone: validateField('personalPhone', formData.personalPhone),
+      password: validateField('password', formData.password),
+    };
+    setFieldErrors(nextErrors);
+    if (nextErrors.name || nextErrors.email || nextErrors.personalPhone || nextErrors.password) {
+      const firstInvalidName = (['name', 'email', 'personalPhone', 'password'] as const).find((k) => Boolean(nextErrors[k]));
+      if (firstInvalidName) {
+        const el = event.currentTarget.elements?.namedItem?.(firstInvalidName);
+        if (el instanceof HTMLInputElement) el.focus();
+      }
       return;
     }
 
@@ -80,13 +141,12 @@ export default function RegisterPage() {
         errorMessage: null,
       });
       setHasRegistered(true);
-    } catch (requestError) {
-
+    } catch {
       setError('auth.register.failed');
     } finally {
       setIsLoading(false);
     }
-  }, [isFormValid, normalizedFormData, router, setOnboarding]);
+  }, [formData, normalizedFormData, router, setOnboarding, validateField]);
 
   if (hasRegistered) {
     const connected = onboarding.status === 'CONNECTED';
@@ -151,7 +211,7 @@ export default function RegisterPage() {
   return (
     <AuthShell mode="register" title={translate('auth.register.title')} subtitle={translate('auth.register.subtitle')}>
       {error && <div className="auth-alert" role="alert"><AlertCircle size={18} aria-hidden="true" /><p>{translate(error)}</p></div>}
-      <form className="auth-form" onSubmit={handleSubmit} aria-busy={isLoading}>
+      <form className="auth-form" onSubmit={handleSubmit} noValidate aria-busy={isLoading}>
         <AuthField
           id="name"
           name="name"
@@ -162,6 +222,9 @@ export default function RegisterPage() {
           autoComplete="name"
           value={formData.name}
           onChange={handleChange}
+          onBlur={handleBlur}
+          error={fieldErrors.name}
+          aria-invalid={Boolean(fieldErrors.name)}
           placeholder={translate('auth.namePlaceholder')}
         />
         <AuthField
@@ -177,6 +240,9 @@ export default function RegisterPage() {
           inputMode="email"
           value={formData.email}
           onChange={handleChange}
+          onBlur={handleBlur}
+          error={fieldErrors.email}
+          aria-invalid={Boolean(fieldErrors.email)}
           placeholder={translate('auth.emailPlaceholder')}
         />
         <AuthField
@@ -191,22 +257,53 @@ export default function RegisterPage() {
           inputMode="tel"
           value={formData.personalPhone}
           onChange={handleChange}
+          onBlur={handleBlur}
+          error={fieldErrors.personalPhone}
+          aria-invalid={Boolean(fieldErrors.personalPhone)}
           placeholder="+212 6 00 00 00 00"
         />
-        <AuthField
-          id="password"
-          name="password"
-          label={translate('auth.password')}
-          type="password"
-          required
-          minLength={8}
-          autoComplete="new-password"
-          value={formData.password}
-          onChange={handleChange}
-          placeholder={translate('auth.passwordMinPlaceholder')}
-          hint={translate('auth.passwordMinHint')}
-          hintId="register-password-hint"
-        />
+        <div>
+          <AuthField
+            id="password"
+            name="password"
+            label={translate('auth.password')}
+            type="password"
+            required
+            minLength={8}
+            autoComplete="new-password"
+            value={formData.password}
+            onChange={handleChange}
+            onBlur={handleBlur}
+            error={fieldErrors.password}
+            aria-invalid={Boolean(fieldErrors.password)}
+            placeholder={translate('auth.passwordMinPlaceholder')}
+            hint={passwordStrength === 'none' ? translate('auth.passwordMinHint') : undefined}
+            hintId="register-password-hint"
+          />
+          {passwordStrength !== 'none' && (
+            <div className="auth-password-strength" role="status" aria-live="polite">
+              <div className="auth-password-strength-bars" aria-hidden="true">
+                <span className={`auth-password-strength-bar is-${passwordStrength}`} />
+                <span
+                  className={`auth-password-strength-bar ${
+                    passwordStrength === 'medium' || passwordStrength === 'strong' ? `is-${passwordStrength}` : ''
+                  }`}
+                />
+                <span
+                  className={`auth-password-strength-bar ${
+                    passwordStrength === 'strong' ? 'is-strong' : ''
+                  }`}
+                />
+              </div>
+              <div className="auth-password-strength-meta">
+                <span>{translate('auth.password.strength.label')}</span>
+                <span className={`auth-password-strength-value is-${passwordStrength}`}>
+                  {translate(`auth.password.strength.${passwordStrength}`)}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
         <AuthButton loading={isLoading} loadingLabel={translate('auth.register.loading')}>{translate('auth.register.submit')}</AuthButton>
       </form>
       <GoogleAuthButton disabled={isLoading} />

@@ -10,7 +10,9 @@ import ProductPreview from '@/components/landing/ProductPreview';
 import HeroAtmosphere from '@/components/landing/HeroAtmosphere';
 import InteractiveAiDemo from '@/components/landing/InteractiveAiDemo';
 import SmartRoiCalculator from '@/components/landing/SmartRoiCalculator';
+import TestimonialsSection from '@/components/landing/TestimonialsSection';
 import DashboardInteractivePreview from '@/components/landing/DashboardInteractivePreview';
+import PricingSection from '@/components/landing/PricingSection';
 import FaqAccordion from '@/components/landing/FaqAccordion';
 import { HeroEntrance, ScrollReveal, StaggerContainer, StaggerItem } from '@/components/landing/ScrollReveal';
 
@@ -117,7 +119,10 @@ const questions = [
 
               <HeroEntrance delay={0.42} variant="note">
                 <div className="landing-hero-note">
-                  <span className="landing-note-line" /> {t('landing.hero.note')}</div>
+                  <span className="landing-note-line" aria-hidden="true" />
+                  <span>{t('landing.hero.note')}</span>
+                  <span className="landing-note-line" aria-hidden="true" />
+                </div>
               </HeroEntrance>
             </div>
 
@@ -373,16 +378,16 @@ const questions = [
                   {t('landing.channels.whatsapp.description')}</p>
               </StaggerItem>
 
-              <StaggerItem className="landing-channel-card landing-channel-card--muted">
+              <StaggerItem className="landing-channel-card">
                 <div className="landing-channel-card-head">
                   <div className="landing-channel-identity">
-                    <span className="landing-channel-glyph landing-channel-glyph--muted" aria-hidden="true">I</span>
+                    <span className="landing-channel-glyph" aria-hidden="true">I</span>
                     <div>
                       <bdi dir="ltr" className="landing-channel-name">Instagram</bdi>
                       <span className="landing-channel-sub">{t('landing.channels.instagram.subtitle')}</span>
                     </div>
                   </div>
-                  <span className="landing-channel-status">{t('landing.channels.soon')}</span>
+                  <span className="landing-channel-status landing-channel-status--live">{t('landing.channels.available')}</span>
                 </div>
                 <p className="landing-channel-desc">
                   {t('landing.channels.instagram.description')}</p>
@@ -393,6 +398,9 @@ const questions = [
 
         {/* SMART ROI & TIME SAVINGS CALCULATOR */}
         <SmartRoiCalculator />
+
+        {/* SOCIAL PROOF & TRUST INDICATORS */}
+        <TestimonialsSection />
 
         {/* DASHBOARD SHOWCASE */}
         <section className="landing-dashboard landing-section" aria-labelledby="dashboard-title">
@@ -448,14 +456,24 @@ const questions = [
               <div>
                 <SectionLabel>{t('landing.start.eyebrow')}</SectionLabel>
                 <h3 id="start-title">{t('landing.start.title')}</h3>
-                <p>{t('landing.start.prefix')}{' '}<bdi dir="ltr">WhatsApp</bdi>{' '}{t('landing.start.suffix')}</p>
+                <p>
+                  {t('landing.start.prefix')}{' '}
+                  <bdi dir="ltr">WhatsApp</bdi>{' '}
+                  {t('landing.start.suffix')}{' '}
+                  <a href="#pricing" className="landing-inline-link">
+                    {t('landing.start.pricingLink')}
+                  </a>
+                </p>
               </div>
               <Link className="landing-button landing-button--primary" href="/auth/register">
-                {t('landing.actions.create')}<ArrowLeft size={18} aria-hidden="true" />
+                {t('landing.actions.create')}<ArrowLeft className="ltr:rotate-180" size={18} aria-hidden="true" />
               </Link>
             </ScrollReveal>
           </div>
         </section>
+
+        {/* PRICING SECTION */}
+        <PricingSection />
 
         {/* FAQ */}
         <section className="landing-faq landing-section" id="faq" aria-labelledby="faq-title">
@@ -501,6 +519,7 @@ const questions = [
               <a href="#product">{t('landing.labels.product')}</a>
               <a href="#features">{t('landing.labels.features')}</a>
               <a href="#how-it-works">{t('landing.how.eyebrow')}</a>
+              <a href="#pricing">{t('landing.labels.pricing')}</a>
               <a href="#faq">{t('landing.labels.questions')}</a>
               <Link href="/auth/login">{t('landing.actions.login')}</Link>
             </nav>

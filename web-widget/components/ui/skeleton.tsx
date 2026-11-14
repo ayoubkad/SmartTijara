@@ -22,7 +22,7 @@ export function Skeleton({
   return (
     <div
       aria-hidden="true"
-      className={`skeleton ${variantClass} ${className}`.trim()}
+      className={`skeleton bg-slate-200/70 dark:bg-white/[0.07] ${variantClass} ${className}`.trim()}
       {...props}
     />
   );

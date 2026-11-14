@@ -56,14 +56,14 @@ export const CustomerInfoTab = memo(function CustomerInfoTab({
           href={`https://wa.me/${whatsapp.canonical.slice(1)}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-white px-2 py-2 text-sm font-semibold text-primaire hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
+          className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/80 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] px-2 py-2 text-sm font-semibold text-primary hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
         >
           <ExternalLink className="h-4 w-4" />
           {t("customers.ui.ouvrir_whatsapp")}</a>}
         <button
           type="button"
           onClick={onEditCustomer}
-          className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-white px-2 py-2 text-sm font-semibold text-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
+          className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/80 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] px-2 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100 hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
         >
           <Pencil className="h-4 w-4" />
           {isInstagram ? t("customers.ui.modifier_le_nom") : t("customers.ui.modifier_le_client")}

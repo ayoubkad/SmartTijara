@@ -9,7 +9,7 @@ import type { Product } from './types';
 import { productCategoryLabel } from './utils';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useAuthSession } from '@/hooks/useAuthSession';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AxiosError, CanceledError } from 'axios';
 import api, { authStorage, type SessionSnapshot } from '@/lib/api';
 import { buildProductsExportCsv, downloadCsvBlob } from '@/lib/productImport';
@@ -25,13 +25,14 @@ import {
   UploadCloud,
   Trash2,
   Download,
-  Filter,
-  ArrowUpDown,
-  Banknote
+  Banknote,
+  Check,
+  ChevronDown,
 } from 'lucide-react';
 import Image from 'next/image';
 import { EmptyState } from '@/components/EmptyState';
 import { ProductsSkeleton } from '@/components/skeletons/ProductsSkeleton';
+import { toastSuccess, toastError } from '@/lib/appToast';
 
 interface PageResponse<T> {
   content: T[];
@@ -45,7 +46,7 @@ interface PageResponse<T> {
 const PRODUCT_QUERY_KEY = ['products'] as const;
 const PRODUCTS_PAGE_SIZE = 20;
 const PRODUCT_STALE_TIME_MS = 10 * 60 * 1000;
-type StockFilter = 'ALL' | 'IN_STOCK' | 'OUT_OF_STOCK';
+type StockFilter = 'ALL' | 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK';
 type ProductSort = 'NAME' | 'PRICE_ASC' | 'PRICE_DESC' | 'STOCK_DESC';
 
 function getAxiosErrorMessage(_error: unknown, fallback: string): string {
@@ -64,7 +65,7 @@ async function fetchProductsPage(page: number, signal?: AbortSignal, identity?: 
 }
 
 export default function ProductsPage() {
-  const { t, formatNumber, formatCurrency } = useI18n();
+  const { t, locale, formatNumber, formatCurrency } = useI18n();
   const session = useAuthSession();
   const queryClient = useQueryClient();
   const [productPage, setProductPage] = useState(0);
@@ -86,6 +87,9 @@ export default function ProductsPage() {
   const [stockFilter, setStockFilter] = useState<StockFilter>('ALL');
   const [sortBy, setSortBy] = useState<ProductSort>('NAME');
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [inlineStockId, setInlineStockId] = useState<string | null>(null);
+  const [inlineStockValue, setInlineStockValue] = useState<string>('');
+  const [isSavingInlineStock, setIsSavingInlineStock] = useState<boolean>(false);
 
   useDialogFocus('product-modal-title', isModalOpen);
 
@@ -102,7 +106,11 @@ export default function ProductsPage() {
   const currentPage = productsQuery.data?.number ?? productPage;
   const totalPages = productsQuery.data?.totalPages ?? 0;
   const totalElements = productsQuery.data?.totalElements ?? products.length;
-  const isInitialLoading = productsQuery.isLoading && products.length === 0;
+  const hasLoadedOnceRef = useRef(Boolean(productsQuery.data));
+  if (productsQuery.data !== undefined || productsQuery.isError) {
+    hasLoadedOnceRef.current = true;
+  }
+  const isInitialLoading = !hasLoadedOnceRef.current && productsQuery.isLoading && !productsQuery.data;
   const pageError = error || (productsQuery.isError
     ? getAxiosErrorMessage(productsQuery.error, 'products.errors.load')
     : null);
@@ -112,6 +120,7 @@ export default function ProductsPage() {
   }, [queryClient, session.sellerId, session.generation]);
 
   useEffect(() => {
+    hasLoadedOnceRef.current = false;
     setProductPage(0);
     setSearchQuery('');
     setStockFilter('ALL');
@@ -130,9 +139,10 @@ export default function ProductsPage() {
   const stats = useMemo(() => {
     const total = totalElements;
     const inStock = products.filter(p => p.stockQuantity > 0).length;
+    const lowStock = products.filter(p => p.stockQuantity > 0 && p.stockQuantity <= 5).length;
     const outOfStock = products.length - inStock;
     const totalValue = products.reduce((acc, p) => acc + (p.price * p.stockQuantity), 0);
-    return { total, inStock, outOfStock, totalValue };
+    return { total, inStock, lowStock, outOfStock, totalValue };
   }, [products, totalElements]);
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -144,8 +154,13 @@ export default function ProductsPage() {
         || product.name.toLocaleLowerCase().includes(normalizedSearch)
         || product.id.toLocaleLowerCase().includes(normalizedSearch)
         || (product.category ?? '').toLocaleLowerCase().includes(normalizedSearch);
+      const qty = product.stockQuantity ?? 0;
       const matchesStock = stockFilter === 'ALL'
-        || (stockFilter === 'IN_STOCK' ? product.stockQuantity > 0 : product.stockQuantity === 0);
+        || (stockFilter === 'IN_STOCK'
+          ? qty > 5
+          : stockFilter === 'LOW_STOCK'
+            ? qty > 0 && qty <= 5
+            : qty === 0);
 
       return matchesSearch && matchesStock;
     });
@@ -200,7 +215,8 @@ export default function ProductsPage() {
 
   const handleSubmit = async () => {
     if (!authStorage.isCurrentSession(session)) return;
-    const price = Number(formData.price);
+    const normalizedPriceString = String(formData.price).trim().replace(/\s+/g, '').replace(',', '.');
+    const price = normalizedPriceString.length > 0 ? Number(normalizedPriceString) : NaN;
     const stockQuantity = Number(formData.stockQuantity);
 
     if (!formData.name.trim() || !Number.isFinite(price) || price < 0 || !Number.isInteger(stockQuantity) || stockQuantity < 0) {
@@ -249,9 +265,16 @@ export default function ProductsPage() {
   }, []);
 
   useEffect(() => {
-    const action = new URLSearchParams(window.location.search).get('action');
-    if (action === 'new') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('action') === 'new') {
       openAddModal();
+      params.delete('action');
+      const nextSearch = params.toString();
+      window.history?.replaceState?.(
+        window.history.state ?? null,
+        '',
+        `${window.location.pathname || '/dashboard/products'}${nextSearch ? `?${nextSearch}` : ''}`,
+      );
     }
   }, [openAddModal]);
 
@@ -273,7 +296,7 @@ export default function ProductsPage() {
     setFormData({
       name: product.name,
       description: product.description || '',
-      price: product.price.toString(),
+      price: product.price != null ? product.price.toFixed(2).replace('.', ',') : '',
       category: product.category || 'General',
       stockQuantity: product.stockQuantity == null ? '' : product.stockQuantity.toString(),
     });
@@ -288,6 +311,41 @@ export default function ProductsPage() {
     setEditingProductId(null);
     setImagePreview(null);
   }, []);
+
+  const commitInlineStock = async (product: Product) => {
+    if (!authStorage.isCurrentSession(session) || isSavingInlineStock) return;
+    const nextQty = Number(inlineStockValue);
+    if (!Number.isInteger(nextQty) || nextQty < 0) {
+      setInlineStockId(null);
+      return;
+    }
+    if (nextQty === (product.stockQuantity ?? 0)) {
+      setInlineStockId(null);
+      return;
+    }
+    setIsSavingInlineStock(true);
+    try {
+      const payload = new FormData();
+      payload.append('product', new Blob([JSON.stringify({
+        name: product.name,
+        description: product.description || '',
+        price: product.price,
+        category: product.category || 'General',
+        stockQuantity: nextQty,
+      })], { type: 'application/json' }));
+      await api.put(`/api/products/${product.id}`, payload, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      if (!authStorage.isCurrentSession(session)) return;
+      setInlineStockId(null);
+      toastSuccess('products.inlineStock.saved');
+      await invalidateProducts();
+    } catch {
+      if (authStorage.isCurrentSession(session)) toastError('products.errors.save');
+    } finally {
+      if (authStorage.isCurrentSession(session)) setIsSavingInlineStock(false);
+    }
+  };
 
   if (isInitialLoading) {
     return <ProductsSkeleton />;
@@ -347,7 +405,7 @@ export default function ProductsPage() {
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-muted-foreground">{t('products.title')}</p>
+              <p className="text-sm font-medium text-muted-foreground">{t('products.stats.totalTitle')}</p>
               <p className="commerce-catalog-summary__value">{formatNumber(stats.total)}</p>
             </div>
             <span className="commerce-icon-tile" data-tone="neutral">
@@ -361,19 +419,23 @@ export default function ProductsPage() {
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-muted-foreground">{t('products.stock.available')}</p>
+              <p className="text-sm font-medium text-muted-foreground">{t('products.stats.inStockPageTitle')}</p>
               <p className="commerce-catalog-summary__value">{formatNumber(stats.inStock)}</p>
             </div>
             <span className="commerce-icon-tile" data-tone="neutral">
               <DashboardGlyph name="stock" />
             </span>
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">{t('products.stats.thisPage')}</p>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {stats.lowStock > 0
+              ? t('products.stats.inStockWithLow', { low: formatNumber(stats.lowStock) })
+              : t('products.stats.thisPage')}
+          </p>
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-muted-foreground">{t('products.stock.out')}</p>
+              <p className="text-sm font-medium text-muted-foreground">{t('products.stats.outOfStockPageTitle')}</p>
               <p className="commerce-catalog-summary__value">{formatNumber(stats.outOfStock)}</p>
             </div>
             <span className="commerce-icon-tile" data-tone="danger">
@@ -384,9 +446,29 @@ export default function ProductsPage() {
         </div>
         <div className="stat-card">
           <div className="flex items-start justify-between">
-            <div>
-              <p className="text-sm font-medium text-muted-foreground">{t('products.stats.value')}</p>
-              <p className="commerce-catalog-summary__value">{formatCurrency(stats.totalValue || 0)}</p>
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-muted-foreground">{t('products.stats.valuePageTitle')}</p>
+              <p className="mt-2 whitespace-nowrap tabular-nums leading-tight">
+                <bdi>
+                  {new Intl.NumberFormat(locale === 'ar' ? 'ar-MA' : 'fr-MA', {
+                    style: 'currency',
+                    currency: 'MAD',
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  }).formatToParts(stats.totalValue || 0).map((part, idx) => (
+                    <span
+                      key={idx}
+                      className={
+                        part.type === 'integer' || part.type === 'group'
+                          ? 'text-2xl sm:text-3xl font-bold tracking-tight text-foreground'
+                          : 'text-base font-semibold text-slate-500 dark:text-slate-300'
+                      }
+                    >
+                      {part.value}
+                    </span>
+                  ))}
+                </bdi>
+              </p>
             </div>
             <span className="commerce-icon-tile" data-tone="neutral">
               <DashboardGlyph name="revenue" />
@@ -397,48 +479,79 @@ export default function ProductsPage() {
       </div>
 
       {/* Main Content: Table */}
-      <div className="card-solid commerce-product-collection overflow-hidden rounded-lg">
-        <div className="commerce-product-toolbar flex flex-col items-center justify-between gap-4 border-b border-border p-4 sm:flex-row sm:p-5">
-          <div className="relative w-full sm:w-96">
-            <Search className="absolute start-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="text"
-              aria-label={t('products.search.label')}
-              placeholder={t('products.search.placeholder')}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="ui-input ps-12"
-            />
+      <div className="card-solid commerce-product-collection overflow-hidden rounded-xl">
+        <div className="commerce-product-toolbar flex flex-col gap-3 border-b border-border p-4 sm:p-5">
+          <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
+            <div className="relative w-full sm:w-80">
+              <Search className="pointer-events-none absolute start-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                aria-label={t('products.search.label')}
+                placeholder={t('products.search.placeholder')}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="ui-input ps-10 h-9"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label={t('common.close')}
+                  className="absolute end-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
+              {productsQuery.isFetching && (
+                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label={t('products.refreshing')} />
+              )}
+              <Select
+                id="product-sort-by"
+                value={sortBy}
+                onValueChange={(val) => setSortBy(val as ProductSort)}
+                ariaLabel={t('products.sort.label')}
+                className="w-full sm:w-48"
+                options={[
+                  { value: 'NAME', label: t('products.sort.name') },
+                  { value: 'PRICE_ASC', label: t('products.sort.priceAsc') },
+                  { value: 'PRICE_DESC', label: t('products.sort.priceDesc') },
+                  { value: 'STOCK_DESC', label: t('products.sort.stockDesc') },
+                ]}
+              />
+            </div>
           </div>
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
-            {productsQuery.isFetching && (
-              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label={t('products.refreshing')} />
-            )}
-            <Select
-              id="product-stock-filter"
-              value={stockFilter}
-              onValueChange={(val) => setStockFilter(val as StockFilter)}
-              ariaLabel={t('products.filters.stock')}
-              className="w-full sm:w-44"
-              options={[
-                { value: 'ALL', label: t('products.filters.all') },
-                { value: 'IN_STOCK', label: t('products.stock.available') },
-                { value: 'OUT_OF_STOCK', label: t('products.stock.shortOut') },
-              ]}
-            />
-            <Select
-              id="product-sort-by"
-              value={sortBy}
-              onValueChange={(val) => setSortBy(val as ProductSort)}
-              ariaLabel={t('products.sort.label')}
-              className="w-full sm:w-44"
-              options={[
-                { value: 'NAME', label: t('products.sort.name') },
-                { value: 'PRICE_ASC', label: t('products.sort.priceAsc') },
-                { value: 'PRICE_DESC', label: t('products.sort.priceDesc') },
-                { value: 'STOCK_DESC', label: t('products.sort.stockDesc') },
-              ]}
-            />
+
+          {/* Stock Filter Chips */}
+          <p className="text-xs text-muted-foreground">{t('products.stats.thisPage')}</p>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('products.filters.stock')}>
+            {(
+              [
+                { value: 'ALL', label: t('products.filters.all'), count: products.length },
+                { value: 'IN_STOCK', label: t('products.stock.availableHealthy'), count: Math.max(0, stats.inStock - stats.lowStock) },
+                { value: 'LOW_STOCK', label: t('products.stock.low'), count: stats.lowStock },
+                { value: 'OUT_OF_STOCK', label: t('products.stock.shortOut'), count: stats.outOfStock },
+              ] as const
+            ).map((chip) => {
+              const active = stockFilter === chip.value;
+              return (
+                <button
+                  key={chip.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setStockFilter(chip.value)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-primary/30 bg-accent text-accent-foreground font-semibold'
+                      : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+                  }`}
+                >
+                  <span>{chip.label}</span>
+                  <span className="tabular-nums opacity-75">{formatNumber(chip.count)}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
         {productsQuery.isError && products.length === 0 ? (
@@ -446,72 +559,156 @@ export default function ProductsPage() {
             {t('products.errors.unavailable')}
           </div>
         ) : filteredProducts.length === 0 ? (
-          <EmptyState
-            icon={Package}
-            title={t('products.empty.title')}
-            description={t('products.empty.description')}
-            action={{
-              label: t('products.actions.add'),
-              onClick: openAddModal,
-              icon: Plus,
-            }}
-            className="my-8 border-0 shadow-none py-12"
-          />
+          products.length > 0 && (searchQuery.trim() || stockFilter !== 'ALL') ? (
+            <EmptyState
+              icon={Search}
+              title={t('products.empty.searchTitle')}
+              description={t('products.empty.searchDescription')}
+              action={{
+                label: t('products.filters.reset'),
+                onClick: () => {
+                  setSearchQuery('');
+                  setStockFilter('ALL');
+                },
+              }}
+              className="my-6 border-0 shadow-none py-10"
+            />
+          ) : (
+            <EmptyState
+              icon={Package}
+              title={t('products.empty.title')}
+              description={t('products.empty.description')}
+              action={{
+                label: t('products.actions.add'),
+                onClick: openAddModal,
+                icon: Plus,
+              }}
+              className="my-8 border-0 shadow-none py-12"
+            />
+          )
         ) : (
           <>
           <ProductMobileCards products={filteredProducts} onEdit={openEditModal} onDelete={handleDelete} />
-          <div className="commerce-product-table overflow-x-auto">
+          <div className="commerce-product-table max-h-[620px] overflow-auto">
             <Table className="min-w-[660px]">
-              <thead>
-                <tr className="bg-muted text-xs font-bold uppercase text-muted-foreground">
-                  <th scope="col" className="px-8 py-5">{t('products.table.product')}</th>
-                  <th scope="col" className="px-6 py-5">{t('products.table.availability')}</th>
-                  <th scope="col" className="px-6 py-5 text-end">{t('products.field.stock')}</th>
-                  <th scope="col" className="px-6 py-5 text-end">{t('products.field.priceMad')}</th>
-                  <th scope="col" className="px-8 py-5 text-end">{t('products.table.actions')}</th>
+              <thead className="sticky top-0 z-10">
+                <tr className="bg-muted/95 border-y border-border text-xs font-semibold uppercase tracking-wider text-muted-foreground backdrop-blur-xs">
+                  <th scope="col" className="px-5 py-3 text-start !bg-transparent !text-xs !font-semibold !uppercase !tracking-wider !text-muted-foreground">{t('products.table.product')}</th>
+                  <th scope="col" className="px-5 py-3 text-start !bg-transparent !text-xs !font-semibold !uppercase !tracking-wider !text-muted-foreground">{t('products.table.availability')}</th>
+                  <th scope="col" className="px-5 py-3 text-end !bg-transparent !text-xs !font-semibold !uppercase !tracking-wider !text-muted-foreground">{t('products.field.stock')}</th>
+                  <th scope="col" className="px-5 py-3 text-end !bg-transparent !text-xs !font-semibold !uppercase !tracking-wider !text-muted-foreground">{t('products.field.priceMad')}</th>
+                  <th scope="col" className="px-5 py-3 text-end !bg-transparent !text-xs !font-semibold !uppercase !tracking-wider !text-muted-foreground">{t('products.table.actions')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredProducts.map((product) => (
-                  <tr key={product.id} className="group transition-colors hover:bg-muted">
-                    <td className="px-8 py-5">
-                      <div className="flex items-center gap-4">
-                        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-muted ring-1 ring-slate-100 flex items-center justify-center">
+              <tbody className="divide-y divide-border/60">
+                {filteredProducts.map((product) => {
+                  const stockQty = product.stockQuantity ?? 0;
+                  const stockColorClass = stockQty === 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : stockQty <= 5
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-foreground';
+                  const isEditingThisStock = inlineStockId === product.id;
+                  return (
+                  <tr key={product.id} className="group hover:bg-slate-50/70 dark:hover:bg-white/[0.04] transition-colors">
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-slate-100 ring-1 ring-border flex items-center justify-center text-slate-600 dark:bg-white/[0.06] dark:text-slate-300">
                           {product.coverImageUrl ? (
                             <Image
                               src={product.coverImageUrl}
                               alt={product.name}
                               fill
-                              sizes="48px"
+                              sizes="40px"
                               className="object-cover"
                             />
                           ) : (
-                            <Package className="h-6 w-6 text-muted-foreground" />
+                            <Package className="h-4.5 w-4.5" />
                           )}
                         </div>
                         <div className="min-w-0 max-w-[260px]">
-                          <p dir="auto" className="break-words text-sm font-semibold text-foreground">{product.name}</p>
-                          <p className="mt-1 text-xs font-medium text-muted-foreground">{productCategoryLabel(product.category, t)}</p>
+                          <p dir="auto" className="break-words text-sm font-semibold text-foreground leading-snug">{product.name}</p>
+                          <span dir="auto" className="mt-0.5 inline-flex items-center rounded-md border border-border bg-muted/70 px-2 py-0.2 text-[13.5px] font-medium text-[var(--text-secondary)]">
+                            {productCategoryLabel(product.category, t)}
+                          </span>
                         </div>
                       </div>
                     </td>
-                    <td className="px-6 py-5">
-                      <Badge tone={product.stockQuantity > 0 ? 'success' : 'danger'}>
-                        <DashboardGlyph name={product.stockQuantity > 0 ? 'stock-status' : 'alert'} className="h-4 w-4 shrink-0" />
-                        {product.stockQuantity > 0 ? t('products.stock.available') : t('products.stock.shortOut')}
+                    <td className="px-5 py-3.5">
+                      <Badge tone={stockQty > 0 ? (stockQty <= 5 ? 'warning' : 'success') : 'danger'}>
+                        <DashboardGlyph name={stockQty > 5 ? 'stock-status' : 'alert'} className="h-3.5 w-3.5 shrink-0" />
+                        {stockQty === 0
+                          ? t('products.stock.shortOut')
+                          : stockQty <= 5
+                            ? t('products.stock.low')
+                            : t('products.stock.available')}
                       </Badge>
                     </td>
-                    <td className="px-6 py-5 text-end tabular-nums">
-                      <span className="text-sm font-medium text-foreground">{t('products.quantity', { count: formatNumber(product.stockQuantity) })}</span>
+                    <td className="px-5 py-3.5 text-end tabular-nums">
+                      {isEditingThisStock ? (
+                        <div className="inline-flex items-center justify-end gap-1" dir="ltr">
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            autoFocus
+                            value={inlineStockValue}
+                            onChange={(e) => setInlineStockValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void commitInlineStock(product);
+                              } else if (e.key === 'Escape') {
+                                setInlineStockId(null);
+                              }
+                            }}
+                            aria-label={t('products.inlineStock.edit', { name: product.name })}
+                            className="h-8 w-16 rounded-md border border-ring bg-card px-2 text-end text-xs font-semibold tabular-nums text-foreground focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={isSavingInlineStock}
+                            onClick={() => void commitInlineStock(product)}
+                            aria-label={t('products.actions.save')}
+                            className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-primary-foreground"
+                          >
+                            {isSavingInlineStock ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInlineStockId(null)}
+                            aria-label={t('products.actions.cancel')}
+                            className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInlineStockId(product.id);
+                            setInlineStockValue(String(stockQty));
+                          }}
+                          aria-label={t('products.inlineStock.edit', { name: product.name })}
+                          title={t('products.inlineStock.edit', { name: product.name })}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm tabular-nums font-semibold hover:bg-muted transition-colors ${stockColorClass}`}
+                        >
+                          <span>{formatNumber(stockQty)}</span>
+                          <Pencil className="h-3 w-3 opacity-0 group-hover:opacity-60 transition-opacity" aria-hidden="true" />
+                        </button>
+                      )}
                     </td>
-                    <td className="px-6 py-5 text-end tabular-nums">
-                      <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-foreground">{formatCurrency(product.price || 0)}</span>
+                    <td className="px-5 py-3.5 text-end tabular-nums">
+                      <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-foreground">
+                        <bdi>{formatCurrency(product.price || 0)}</bdi>
+                      </span>
                     </td>
-                    <td className="px-8 py-5 text-end">
-                      <div className="flex justify-end items-center gap-2">
+                    <td className="px-5 py-3.5 text-end">
+                      <div className="flex justify-end items-center gap-1">
                         <button
                           onClick={() => openEditModal(product)}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,border-color,color,box-shadow,opacity] hover:bg-muted hover:text-foreground"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                           aria-label={t('products.actions.editNamed', { name: product.name })}
                           title={t('products.actions.editNamed', { name: product.name })}
                         >
@@ -519,16 +716,17 @@ export default function ProductsPage() {
                         </button>
                         <button
                           onClick={() => handleDelete(product.id)}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,border-color,color,box-shadow,opacity] hover:bg-destructive/10 hover:text-destructive"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                           aria-label={t('products.actions.deleteNamed', { name: product.name })}
                           title={t('products.actions.deleteNamed', { name: product.name })}
                         >
-                          <Trash2 className="h-5 w-5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </Table>
           </div>
@@ -563,15 +761,15 @@ export default function ProductsPage() {
 
       {/* Product Modal */}
       {isModalOpen && (
-        <div className="product-edit-dialog fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
+        <div className="product-edit-dialog fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
           <button type="button" className="ui-dialog-backdrop absolute inset-0" onClick={closeModal} aria-label={t('products.modal.close')} />
-          <GlassSurface variant="dialog" className="animate-scale-in relative w-full max-w-2xl overflow-hidden">
-            <div className="flex items-center justify-between border-b border-border p-5">
+          <GlassSurface variant="dialog" className="animate-scale-in relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden">
+            <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-4">
               <h2 id="product-modal-title" className="text-xl font-semibold tracking-tight text-foreground">{editingProductId ? t('products.actions.editProduct') : t('products.actions.add')}</h2>
               <button type="button" onClick={closeModal} className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={t('products.actions.close')}><X className="h-6 w-6" /></button>
             </div>
 
-            <div className="custom-scrollbar max-h-[70vh] space-y-6 overflow-y-auto p-6 sm:p-8">
+            <div className="custom-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5 sm:p-7">
               {/* Modal Error Message */}
               {modalError && (
                 <div role="alert" className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-[hsl(var(--dash-red-soft))] px-4 py-3">
@@ -592,19 +790,19 @@ export default function ProductsPage() {
                   <span className="mb-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">{t('products.field.visual')}</span>
                   <label htmlFor="product-image" className="group relative block flex-1 cursor-pointer">
                     <input id="product-image" type="file" className="sr-only" accept="image/*" onChange={handleImageChange} aria-label={t('products.image.add')} />
-                    <div className="relative flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border-2 border-dashed border-input bg-muted p-3 text-center transition-[background-color,border-color,color,box-shadow,opacity] group-hover:border-primaire group-hover:bg-primaire/[0.04]">
+                    <div className="relative flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-dashed border-border bg-muted/40 dark:bg-[var(--surface-2)] p-3 text-center transition-[background-color,border-color,color,box-shadow,opacity] group-hover:border-primary">
                       {imagePreview ? (
                         <>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={imagePreview} className="absolute inset-0 h-full w-full object-cover" alt={t('products.image.preview')} />
-                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/45 p-2 opacity-0 transition-opacity group-hover:opacity-100">
-                            <UploadCloud className="h-6 w-6 text-white" />
-                            <span className="rounded-full bg-white/95 px-2.5 py-1 text-xs font-bold text-foreground shadow-sm">{t('products.image.change')}</span>
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 p-2 opacity-0 transition-opacity group-hover:opacity-100">
+                            <UploadCloud className="h-6 w-6 text-primary" />
+                            <span className="rounded-full bg-card px-2.5 py-1 text-xs font-bold text-foreground shadow-sm">{t('products.image.change')}</span>
                           </div>
                         </>
                       ) : (
                         <>
-                          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-muted-foreground shadow-sm group-hover:text-primaire">
+                          <div className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card/60 text-muted-foreground opacity-60 transition-[color,opacity,border-color] group-hover:border-primary/40 group-hover:text-primary group-hover:opacity-100">
                             <UploadCloud className="h-5 w-5" />
                           </div>
                           <p className="text-xs font-semibold text-foreground">{t('products.image.add')}</p>
@@ -632,35 +830,37 @@ export default function ProductsPage() {
                   </div>
                   <div className="space-y-1.5">
                     <label htmlFor="product-category" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{t('products.field.category')}</label>
-                    <select
-                      id="product-category"
-                      name="category"
-                      value={formData.category}
-                      onChange={handleInputChange}
-                      className="input-premium appearance-none"
-                    >
-                      <option value="General">{t('products.category.general')}</option>
-                      <option value="Fashion">{t('products.category.fashion')}</option>
-                      <option value="Electronics">{t('products.category.electronics')}</option>
-                      <option value="Home">{t('products.category.home')}</option>
-                    </select>
+                    <div className="relative">
+                      <select
+                        id="product-category"
+                        name="category"
+                        value={formData.category}
+                        onChange={handleInputChange}
+                        className="input-premium appearance-none pe-10 cursor-pointer"
+                      >
+                        <option value="General">{t('products.category.general')}</option>
+                        <option value="Fashion">{t('products.category.fashion')}</option>
+                        <option value="Electronics">{t('products.category.electronics')}</option>
+                        <option value="Home">{t('products.category.home')}</option>
+                      </select>
+                      <ChevronDown className="pointer-events-none absolute end-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <label htmlFor="product-price" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{t('products.field.priceMad')}</label>
                       <div className="relative">
-                        <Banknote className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                        <Banknote className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                         <input
                           id="product-price"
-                          type="number"
+                          type="text"
+                          inputMode="decimal"
                           dir="ltr"
                           name="price"
                           value={formData.price}
                           onChange={handleInputChange}
                           className="input-premium ps-10 tabular-nums"
-                          placeholder="0.00"
-                          min="0"
-                          step="0.01"
+                          placeholder={t('products.field.pricePlaceholder')}
                           required
                         />
                       </div>
@@ -695,13 +895,13 @@ export default function ProductsPage() {
                   value={formData.description}
                   onChange={handleInputChange}
                   rows={3}
-                  className="input-premium resize-none"
+                  className="input-premium min-h-[84px] h-auto resize-none"
                   placeholder={t('products.field.descriptionPlaceholder')}
                 />
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3 border-t border-border bg-muted p-5">
+            <div className="flex shrink-0 items-center justify-end gap-3 border-t border-border bg-muted px-5 py-4">
               <button type="button" onClick={closeModal} className="btn-ghost">{t('products.actions.cancel')}</button>
               <button
                 type="button"

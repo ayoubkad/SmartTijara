@@ -58,9 +58,9 @@ export function AuthField({ id, label, icon, error, hint, hintId, type = 'text',
       )}
       <div className="auth-field-feedback">
         {message ? (
-          <p id={errorId} role="status" className="auth-field-error"><AlertCircle size={14} aria-hidden="true" />{translate(message, { count: formatNumber(inputProps.minLength ?? 0) })}</p>
+          <p id={errorId} role="alert" className="auth-field-error text-rose-600"><AlertCircle size={14} aria-hidden="true" />{translate(message, { count: formatNumber(inputProps.minLength ?? 8) })}</p>
         ) : hint ? (
-          <p id={helpId} className="auth-hint">{hint}</p>
+          <div id={helpId} className="auth-hint">{hint}</div>
         ) : null}
       </div>
     </div>

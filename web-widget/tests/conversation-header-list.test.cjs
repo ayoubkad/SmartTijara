@@ -66,9 +66,12 @@ test('list sender and untouched mixed-language preview share one text flow, with
   } finally { act(() => view.unmount()); }
 });
 
-test('conversation row displays normal status badge and omits paused override even when channel AI is paused', () => {
+test('conversation row displays neutral waiting status without colored pill or AI Handling text when channel AI is paused', () => {
   const conversation = summary({ status: 'AI_HANDLING' });
-  const { ConversationRow } = load('app/dashboard/customers/components/ConversationRow.tsx', common);
+  const { ConversationRow } = load('app/dashboard/customers/components/ConversationRow.tsx', {
+    ...common,
+    './ContextMenu': { ContextMenu: () => null },
+  });
   let view;
   act(() => {
     view = create(React.createElement(ConversationRow, {
@@ -81,7 +84,9 @@ test('conversation row displays normal status badge and omits paused override ev
   try {
     assert.equal(view.root.findAllByProps({ 'data-ai-paused': 'true' }).length, 0);
     assert.equal(view.root.findByProps({ 'data-status': 'AI_HANDLING' }).props['data-ai-paused'], undefined);
-    assert.ok(text(view.toJSON()).includes("Géré par"));
+    assert.ok(!text(view.toJSON()).includes('Géré par'));
+    assert.ok(text(view.toJSON()).includes('En attente'));
+    assert.equal(view.root.findAllByType('svg').length, 0);
   } finally { act(() => view.unmount()); }
 });
 

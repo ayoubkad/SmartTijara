@@ -42,7 +42,11 @@ export const ConversationRow = memo(function ConversationRow({
         type="button"
         onClick={() => onSelect(conversation)}
         aria-current={isSelected ? 'true' : undefined}
-        className={`commerce-conversation ${styles.rowSelect}`}
+        className={`commerce-conversation ${styles.rowSelect} ${
+          isSelected
+            ? 'bg-slate-100/90 dark:bg-white/[0.06] border-s-[3px] border-s-[#0F3D3E] dark:border-s-emerald-400'
+            : ''
+        }`}
       >
         <CustomerAvatar
           name={conversation.customerName}
@@ -83,7 +87,14 @@ export const ConversationRow = memo(function ConversationRow({
                 )}
               </span>
             )}
-            <ConversationStatusBadge status={conversation.status} presentation="dot" className={styles.listStatus} />
+            {isChannelAiPaused && conversation.status === 'AI_HANDLING' ? (
+              <span className={`ui-badge ui-badge--neutral ${styles.listStatus}`} data-status="AI_HANDLING" data-presentation="dot">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-60" aria-hidden="true" />
+                {t("customers.ui.en_attente")}
+              </span>
+            ) : (
+              <ConversationStatusBadge status={conversation.status} presentation="dot" className={styles.listStatus} />
+            )}
             <span className={styles.rowIndicators}>
               {conversation.unreadCount > 0 && (
                 <span className={styles.unread} aria-label={t(`customers.messages.unread.${new Intl.PluralRules(locale).select(conversation.unreadCount)}`, { count: conversation.unreadCount })}>

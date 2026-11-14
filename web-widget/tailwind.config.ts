@@ -1,6 +1,7 @@
 import type { Config } from "tailwindcss";
 
 const config: Config = {
+  darkMode: ["class"],
   content: [
     "./pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./components/**/*.{js,ts,jsx,tsx,mdx}",
@@ -88,17 +89,17 @@ const config: Config = {
         muet: 'hsl(var(--commerce-muted, 180 16% 34.5%) / <alpha-value>)',
         'signal-ia': 'hsl(var(--ai, 175 84% 32%) / <alpha-value>)',
         brand: {
-          50: '#F2F6F6',
-          100: '#E4EFEF',
-          200: '#BFDBFE',
-          300: '#93C5FD',
-          400: '#165254',
-          500: '#0F3D3E',
-          600: '#0B292A',
-          700: '#071E1F',
-          800: '#061E24',
-          900: '#041418',
-          950: '#020A0C',
+          50: '#ECFDF5',
+          100: '#D1FAE5',
+          200: '#A7F3D0',
+          300: '#6EE7B7',
+          400: '#34D399',
+          500: '#0B3D2E',
+          600: '#093226',
+          700: '#07271D',
+          800: '#051C15',
+          900: '#03120D',
+          950: '#020805',
         },
         accent: {
           DEFAULT: "hsl(var(--accent))",

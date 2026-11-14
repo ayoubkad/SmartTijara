@@ -83,7 +83,10 @@ export default function AuthShell({ mode, title, subtitle, children }: AuthShell
         <Brand />
         <div className="auth-story-content">
           <p className="auth-eyebrow"><span /> {translate('auth.eyebrow')}</p>
-          <h2>{translate('auth.story.title')}<br /><span>{translate('auth.story.connected')}</span></h2>
+          <h2>
+            {translate('auth.story.title')}{' '}
+            <span className="block">{translate('auth.story.connected')}</span>
+          </h2>
           <p className="auth-story-description">{translate('auth.story.description')}</p>
           <ProductPreview />
           <div className="auth-story-benefits">

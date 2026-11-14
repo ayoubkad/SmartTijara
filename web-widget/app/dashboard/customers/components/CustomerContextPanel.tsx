@@ -156,11 +156,11 @@ export const CustomerContextPanel = memo(function CustomerContextPanel({
                         setActiveTab('orders');
                         document.getElementById(`${id}-orders-tab`)?.focus();
                       }}
-                      className="w-full rounded-lg border border-border bg-white p-2.5 text-start hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
+                      className="w-full rounded-lg border border-slate-200/80 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] p-2.5 text-start text-slate-900 dark:text-slate-100 hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm font-semibold">
-                          <bdi dir="ltr">#{latestOrder.orderNumber}</bdi>
+                        <span className="truncate whitespace-nowrap tabular-nums text-sm font-semibold">
+                          <bdi dir="ltr" className="[unicode-bidi:isolate]">#{latestOrder.orderNumber}</bdi>
                         </span>
                         <OrderStatusBadge status={latestOrder.status} />
                       </div>

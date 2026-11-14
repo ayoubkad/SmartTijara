@@ -15,8 +15,8 @@ export function SmartRoiCalculator() {
   // Average merchant spends ~3 minutes per customer inquiry thread
   // With 75% automation, hours saved per month (26 workdays):
   const monthlyHoursSaved = Math.round((messagesPerDay * 3.2 * 26 * 0.72) / 60);
-  // Estimated extra converted orders per month from 24/7 instant replies (assuming ~18% conversion on after-hours chats)
-  const recoveredSalesEst = Math.round(messagesPerDay * 0.28 * 26);
+  // Illustrative ceiling only: about 3% of daily messages, not a sales forecast.
+  const recoveredSalesEst = Math.round(messagesPerDay * 0.03 * 26);
   // Estimated extra revenue (assuming conservative average basket of 300 DH)
   const extraRevenueEst = formatNumber(recoveredSalesEst * 280);
 

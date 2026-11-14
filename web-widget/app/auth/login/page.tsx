@@ -114,6 +114,11 @@ export default function LoginPage() {
             setFieldErrors((f) => ({ ...f, email: '' }));
             setEmail(e.target.value);
           }}
+          onBlur={() => {
+            if (email.trim() && !EMAIL_REGEX.test(normalizeEmail(email))) {
+              setFieldErrors((f) => ({ ...f, email: 'auth.invalidEmail' }));
+            }
+          }}
           error={fieldErrors.email}
           aria-invalid={Boolean(fieldErrors.email)}
         />
@@ -123,6 +128,7 @@ export default function LoginPage() {
           label={translate('auth.password')}
           type="password"
           required
+          minLength={8}
           autoComplete="current-password"
           placeholder={translate('auth.passwordPlaceholder')}
           value={password}
@@ -131,9 +137,18 @@ export default function LoginPage() {
             setFieldErrors((f) => ({ ...f, password: '' }));
             setPassword(e.target.value);
           }}
+          onBlur={() => {
+            if (password.length > 0 && password.length < 8) {
+              setFieldErrors((f) => ({ ...f, password: 'auth.minLength' }));
+            }
+          }}
           error={fieldErrors.password}
           aria-invalid={Boolean(fieldErrors.password)}
         />
+        <details className="auth-forgot">
+          <summary>{translate('auth.forgot')}</summary>
+          <p>{translate('auth.forgotHint')}</p>
+        </details>
         <AuthButton loading={isPending} loadingLabel={translate('auth.loggingIn')}>{translate('auth.login')}</AuthButton>
       </form>
       <GoogleAuthButton disabled={isPending} />

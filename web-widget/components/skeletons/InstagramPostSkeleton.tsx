@@ -6,7 +6,7 @@ export function InstagramPostSkeleton() {
     <div
       role="status"
       aria-busy="true"
-      className="rounded-xl border border-slate-200/80 bg-white p-3 shadow-xs space-y-3"
+      className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-white dark:bg-white/[0.03] p-3 shadow-xs space-y-3"
     >
       {/* Header: avatar + username */}
       <div className="flex items-center gap-2.5">
@@ -15,7 +15,7 @@ export function InstagramPostSkeleton() {
       </div>
 
       {/* Square Media Block */}
-      <div className="aspect-square w-full rounded-lg overflow-hidden bg-slate-100">
+      <div className="aspect-square w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-white/[0.04]">
         <Skeleton className="h-full w-full rounded-lg" />
       </div>
 

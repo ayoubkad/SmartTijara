@@ -21,8 +21,13 @@ export const ChatBubble = memo(function ChatBubble({
   const { t, formatDate } = useI18n();
   const isCustomer = message.role === 'CUSTOMER';
   const isHuman = message.role === 'HUMAN' || message.senderType === 'MERCHANT';
+  const isAi = !isCustomer && !isHuman;
   const senderLabel = isCustomer ? t("customers.ui.client") : isHuman ? t("customers.ui.vous") : t("customers.ui.agent_ia");
-  const tone = isCustomer ? styles.customerBubble : isHuman ? styles.humanBubble : styles.aiBubble;
+  const tone = isCustomer
+    ? styles.customerBubble
+    : isHuman
+      ? styles.humanBubble
+      : `${styles.aiBubble} bg-slate-100/90 border border-slate-200/80 text-slate-900 dark:bg-slate-800/70 dark:border-white/10 dark:text-slate-100`;
   const deliveryLabel = isCustomer ? null : message.deliveryStatus === 'SENDING' ? t("customers.ui.envoi_en_cours")
     : message.deliveryStatus === 'SENT' ? t("customers.ui.envoye")
     : message.deliveryStatus === 'FAILED' ? t("customers.ui.echec_de_lenvoi")
@@ -49,7 +54,7 @@ export const ChatBubble = memo(function ChatBubble({
           <MarkdownText content={message.content} />
         </div>
         <div className={styles.messageMetadata}>
-          <span dir="auto" className={styles.senderLabel}>{senderLabel}</span>
+          <span dir="auto" className={`${styles.senderLabel} ${isAi ? 'text-slate-500 dark:text-slate-400' : ''}`}>{senderLabel}</span>
           {deliveryLabel && <span role="status" className={message.deliveryStatus === 'FAILED' ? styles.deliveryFailed : undefined}>{deliveryLabel}</span>}
           {message.createdAt && (
             <time dir="auto" dateTime={message.createdAt} className={styles.messageTime}>

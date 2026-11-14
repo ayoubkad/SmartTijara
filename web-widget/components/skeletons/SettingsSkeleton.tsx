@@ -8,12 +8,6 @@ export function SettingsSkeleton() {
       aria-busy="true"
       className="ui-page commerce-settings-page animate-fade-in"
     >
-      {/* ─── Page Header Bar ────────────────────────────────────────────────── */}
-      <div className="space-y-2 mb-6">
-        <Skeleton className="h-7 w-40 rounded-md" />
-        <Skeleton className="h-4 w-72 rounded-md" />
-      </div>
-
       <div className="commerce-settings-grid">
         {/* Navigation Sidebar */}
         <nav className="commerce-settings-nav space-y-1.5" aria-hidden="true">
@@ -32,7 +26,7 @@ export function SettingsSkeleton() {
             </div>
 
             {/* WhatsApp Connection Card */}
-            <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
+            <div className="ui-card rounded-xl border border-slate-200/80 dark:border-white/10 bg-white dark:bg-white/[0.03] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <Skeleton className="h-10 w-10 rounded-xl shrink-0" />
@@ -46,10 +40,17 @@ export function SettingsSkeleton() {
                   <Skeleton className="h-9 w-28 rounded-lg" />
                 </div>
               </div>
+              <div className="border-t border-slate-200/80 dark:border-white/10 pt-3 flex items-center justify-between gap-3">
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-36 rounded-md" />
+                  <Skeleton className="h-3 w-56 rounded-md" />
+                </div>
+                <Skeleton className="h-6 w-11 rounded-full shrink-0" />
+              </div>
             </div>
 
             {/* Instagram Connection Card */}
-            <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
+            <div className="ui-card rounded-xl border border-slate-200/80 dark:border-white/10 bg-white dark:bg-white/[0.03] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <Skeleton className="h-10 w-10 rounded-xl shrink-0" />
@@ -62,18 +63,25 @@ export function SettingsSkeleton() {
                   <Skeleton className="h-6 w-24 rounded-full" />
                   <Skeleton className="h-9 w-28 rounded-lg" />
                 </div>
+              </div>
+              <div className="border-t border-slate-200/80 dark:border-white/10 pt-3 flex items-center justify-between gap-3">
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-36 rounded-md" />
+                  <Skeleton className="h-3 w-56 rounded-md" />
+                </div>
+                <Skeleton className="h-6 w-11 rounded-full shrink-0" />
               </div>
             </div>
           </section>
 
           {/* Profile Form Card */}
-          <section className="rounded-xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-xs space-y-6">
+          <section className="ui-card rounded-xl border border-slate-200/80 dark:border-white/10 bg-white dark:bg-white/[0.03] p-5 sm:p-6 space-y-6">
             <div className="space-y-1.5">
               <Skeleton className="h-5 w-40 rounded-md" />
               <Skeleton className="h-3.5 w-56 rounded-md" />
             </div>
 
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
               <div className="space-y-2">
                 <Skeleton className="h-3.5 w-24 rounded-md" />
                 <Skeleton className="h-10 w-full rounded-lg" />
@@ -90,9 +98,23 @@ export function SettingsSkeleton() {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
-              <Skeleton className="h-3.5 w-32 rounded-md" />
+            <div className="pt-4 border-t border-slate-200/80 dark:border-white/10 flex items-center justify-end">
               <Skeleton className="h-10 w-36 rounded-lg" />
+            </div>
+          </section>
+
+          {/* Subscription Plan Card */}
+          <section className="ui-card rounded-xl border border-slate-200/80 dark:border-white/10 bg-white dark:bg-white/[0.03] p-5 sm:p-6">
+            <div className="flex items-start gap-4">
+              <Skeleton className="h-11 w-11 rounded-xl shrink-0" />
+              <div className="min-w-0 flex-1 space-y-3">
+                <div className="flex items-center gap-2.5">
+                  <Skeleton className="h-5 w-32 rounded-md" />
+                  <Skeleton className="h-5 w-16 rounded-md" />
+                </div>
+                <Skeleton className="h-4 w-48 rounded-md" />
+                <Skeleton className="h-11 w-full rounded-xl" />
+              </div>
             </div>
           </section>
         </div>

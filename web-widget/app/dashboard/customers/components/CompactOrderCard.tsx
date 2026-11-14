@@ -48,14 +48,14 @@ export const CompactOrderCard = memo(function CompactOrderCard({
       .join(', ') || t("customers.ui.article_standard");
   const deliveryPhone = getContactPhone(order.deliveryPhone);
   return (
-    <details className="group rounded-lg border border-border bg-white open:border-primary/30">
+    <details className="group rounded-lg border border-slate-200/80 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] open:border-primary/30">
       <summary className="cursor-pointer list-none rounded-lg p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire [&::-webkit-details-marker]:hidden">
         <div className="flex items-center justify-between gap-2">
           <span
-            className="truncate text-sm font-semibold text-foreground"
+            className="truncate whitespace-nowrap tabular-nums text-sm font-semibold text-foreground"
             title={t("customers.order.number", { number: String(order.orderNumber) })}
           >
-            {t("customers.order.number", { number: "" })}<bdi dir="ltr">{order.orderNumber}</bdi>
+            {t("customers.order.number", { number: "" })}<bdi dir="ltr" className="[unicode-bidi:isolate]">{order.orderNumber}</bdi>
           </span>
           <OrderStatusBadge status={order.status} />
         </div>
@@ -147,7 +147,7 @@ export const CompactOrderCard = memo(function CompactOrderCard({
         </div>
 
         {/* 3. Delivery & 4. Address */}
-        <div className="space-y-2.5 rounded-md border border-border/60 bg-white p-2.5">
+        <div className="space-y-2.5 rounded-md border border-slate-200/80 dark:border-white/10 bg-white dark:bg-white/[0.03] p-2.5">
           <div className="space-y-1">
             <span className="block text-xs font-semibold uppercase tracking-wider text-primaire">
               {t("customers.ui.livraison")}</span>
@@ -159,7 +159,7 @@ export const CompactOrderCard = memo(function CompactOrderCard({
                   <span className="font-medium text-foreground"><bdi>{order.deliveryName}</bdi></span>
                 )}
                 {deliveryPhone && (
-                  <span dir="ltr" className="break-words tabular-nums text-muted-foreground">
+                  <span dir="ltr" className="whitespace-nowrap tabular-nums [unicode-bidi:isolate] text-muted-foreground">
                     {deliveryPhone.display}
                   </span>
                 )}
@@ -195,7 +195,7 @@ export const CompactOrderCard = memo(function CompactOrderCard({
                 type="button"
                 disabled={isUpdating}
                 onClick={() => onUpdateStatus(order.id, 'SHIPPED')}
-                className="rounded-lg border border-border bg-muted px-3 py-2 font-semibold text-foreground hover:bg-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire disabled:opacity-50"
+                className="rounded-lg border border-border bg-muted px-3 py-2 font-semibold text-foreground hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaire disabled:opacity-50"
               >
                 {t("customers.ui.expedier")}</button>
             )}

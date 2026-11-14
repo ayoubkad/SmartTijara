@@ -4,21 +4,46 @@ import { useI18n } from '@/lib/i18n';
 import LanguageSelector from '@/components/LanguageSelector';
 
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, Menu, X } from 'lucide-react';
 
 export default function LandingNavigation({ brand }: { brand: ReactNode }) {
   const { t } = useI18n();
-const links = [
-  { href: '#product', label: t('landing.labels.product') },
-  { href: '#features', label: t('landing.labels.features') },
-  { href: '#how-it-works', label: t('landing.how.eyebrow') },
-  { href: '#start', label: t('landing.actions.now') },
-];
+  const links = [
+    { href: '#product', label: t('landing.labels.product') },
+    { href: '#features', label: t('landing.labels.features') },
+    { href: '#how-it-works', label: t('landing.how.eyebrow') },
+    { href: '#pricing', label: t('landing.labels.pricing') },
+    { href: '#start', label: t('landing.actions.now') },
+  ];
+  const desktopLinks = links.filter((link) => link.href !== '#start');
 
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLElement>(null);
+  const wasOpenRef = useRef(false);
+
+  const closeMenu = useCallback(() => {
+    setOpen(false);
+  }, []);
+
+  const handleAnchorClick = useCallback((event: React.MouseEvent<HTMLAnchorElement>, href: string) => {
+    if (href.startsWith('#')) {
+      const target = document.getElementById(href.slice(1));
+      if (target) {
+        event.preventDefault();
+        setOpen(false);
+        window.requestAnimationFrame(() => {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          window.history.replaceState(null, '', href);
+        });
+        return;
+      }
+    }
+    setOpen(false);
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -30,12 +55,52 @@ const links = [
   }, []);
 
   useEffect(() => {
-    if (!open) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
+    if (open) {
+      wasOpenRef.current = true;
+      const previousOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+
+      const focusTimer = window.requestAnimationFrame(() => {
+        const firstFocusable = menuRef.current?.querySelector<HTMLElement>(
+          'button:not([disabled]), a[href], select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        firstFocusable?.focus();
+      });
+
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setOpen(false);
+          return;
+        }
+        if (event.key !== 'Tab' || !menuRef.current) return;
+        const focusables = Array.from(
+          menuRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.getClientRects().length > 0);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      };
+
+      document.addEventListener('keydown', handleKeyDown);
+      return () => {
+        window.cancelAnimationFrame(focusTimer);
+        document.body.style.overflow = previousOverflow;
+        document.removeEventListener('keydown', handleKeyDown);
+      };
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      toggleRef.current?.focus();
+    }
   }, [open]);
 
   return (
@@ -43,47 +108,102 @@ const links = [
       <div className="landing-container landing-nav">
         {brand}
         <nav className="landing-nav-links" aria-label={t('landing.navigation.aria')}>
-          {links.map((link) => (
-            <a href={link.href} key={link.href}>
+          {desktopLinks.map((link) => (
+            <a
+              href={link.href}
+              key={link.href}
+              onClick={(e) => handleAnchorClick(e, link.href)}
+            >
               {link.label}
             </a>
           ))}
         </nav>
-        <div className="landing-nav-actions">
-          <Link className="landing-login" href="/auth/login">
-            {t('landing.actions.login')}</Link>
-          <Link className="landing-button landing-button--nav" href="/auth/register">
-            {t('landing.actions.try')}<ArrowLeft className="ltr:rotate-180" size={16} aria-hidden="true" />
-          </Link>
+        <div className="landing-nav-end">
+          <div className="landing-nav-actions">
+            <Link className="landing-login" href="/auth/login">
+              {t('landing.actions.login')}
+            </Link>
+            <Link className="landing-button landing-button--nav" href="/auth/register">
+              {t('landing.actions.try')}
+              <ArrowLeft className="ltr:rotate-180" size={16} aria-hidden="true" />
+            </Link>
+          </div>
+          <div className="landing-language">
+            <LanguageSelector />
+          </div>
+          <button
+            ref={toggleRef}
+            className="landing-menu-toggle"
+            type="button"
+            aria-label={open ? t('landing.navigation.close') : t('landing.navigation.open')}
+            aria-expanded={open}
+            aria-controls="landing-mobile-menu"
+            onClick={() => setOpen((prev) => !prev)}
+          >
+            {open ? <X size={20} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}
+          </button>
         </div>
-        <div className="landing-language"><LanguageSelector /></div>
-        <button
-          className="landing-menu-toggle"
-          type="button"
-          aria-label={open ? t('landing.navigation.close') : t('landing.navigation.open')}
-          aria-expanded={open}
-          aria-controls="landing-mobile-menu"
-          onClick={() => setOpen(!open)}
-        >
-          {open ? <X size={23} aria-hidden="true" /> : <Menu size={23} aria-hidden="true" />}
-        </button>
       </div>
+
+      {/* Mobile Backdrop */}
+      {open && (
+        <div
+          className="landing-mobile-backdrop"
+          aria-hidden="true"
+          onClick={closeMenu}
+        />
+      )}
+
+      {/* Mobile Sheet Panel */}
       <nav
+        ref={menuRef}
         id="landing-mobile-menu"
         className={`landing-mobile-menu${open ? ' is-open' : ''}`}
         aria-label={t('landing.navigation.mobile')}
         hidden={!open}
       >
-        {links.map((link) => (
-          <a href={link.href} key={link.href} onClick={() => setOpen(false)}>
-            {link.label}
-          </a>
-        ))}
-        <Link href="/auth/login" onClick={() => setOpen(false)}>
-          {t('landing.actions.login')}</Link>
-        <Link className="landing-mobile-cta" href="/auth/register" onClick={() => setOpen(false)}>
-          {t('landing.actions.try')}<ArrowLeft className="ltr:rotate-180" size={16} aria-hidden="true" />
-        </Link>
+        <div className="landing-mobile-sheet-head">
+          {brand}
+          <button
+            type="button"
+            className="landing-mobile-close"
+            aria-label={t('landing.navigation.close')}
+            onClick={closeMenu}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="landing-mobile-links">
+          {links.map((link) => (
+            <a
+              href={link.href}
+              key={link.href}
+              onClick={(e) => handleAnchorClick(e, link.href)}
+            >
+              <span>{link.label}</span>
+              <ArrowLeft className="ltr:rotate-180 opacity-60" size={16} aria-hidden="true" />
+            </a>
+          ))}
+        </div>
+
+        <div className="landing-mobile-ctas">
+          <Link
+            className="landing-button landing-button--secondary landing-mobile-cta-secondary"
+            href="/auth/login"
+            onClick={closeMenu}
+          >
+            {t('landing.actions.login')}
+          </Link>
+          <Link
+            className="landing-button landing-button--primary landing-mobile-cta"
+            href="/auth/register"
+            onClick={closeMenu}
+          >
+            {t('landing.actions.try')}
+            <ArrowLeft className="ltr:rotate-180" size={16} aria-hidden="true" />
+          </Link>
+        </div>
       </nav>
     </header>
   );

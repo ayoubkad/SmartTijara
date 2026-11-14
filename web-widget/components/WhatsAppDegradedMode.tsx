@@ -5,7 +5,7 @@ import { useI18n } from '@/lib/i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { AlertTriangle, Info, Loader2, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Info, Loader2, MessageCircle, RefreshCw, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import api, { authStorage, type WhatsAppOnboardingResponse } from '@/lib/api';
 import { useWhatsAppStatus } from '@/hooks/useWhatsAppStatus';
@@ -14,7 +14,7 @@ import { useAuthSession } from '@/hooks/useAuthSession';
 import { getWhatsAppRetryUntil, recordWhatsAppRateLimit } from '@/lib/whatsappActionCooldown';
 import { invalidateSellerProfileCache } from '@/lib/sellerProfile';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
-import { Button } from '@/components/ui/commerce';
+import { Badge, Button, Switch } from '@/components/ui/commerce';
 import { getConnectivityLabel, requestWhatsAppReconnect, toQrImageSrc, WHATSAPP_RECONNECT_EVENT } from '@/lib/whatsappConnectivity';
 
 export function WhatsAppDegradedMode() {
@@ -135,10 +135,12 @@ export function WhatsAppDegradedMode() {
 }
 
 export function WhatsAppSettingsControls({
+  phoneNumber = null,
   aiEnabled = true,
   onToggleAi,
   isTogglingAi = false,
 }: {
+  phoneNumber?: string | null;
   aiEnabled?: boolean;
   onToggleAi?: (enabled: boolean) => void;
   isTogglingAi?: boolean;
@@ -173,31 +175,58 @@ export function WhatsAppSettingsControls({
         : 'integrations.whatsapp.disconnectFailed');
     } finally { if (authStorage.isCurrentSession(session)) setPending(false); }
   };
-  return <section className="ui-card mb-6 flex flex-wrap items-center justify-between gap-3 p-4" aria-labelledby="whatsapp-settings-title">
-    <div className="min-w-0">
-      <h2 id="whatsapp-settings-title" className="text-base font-semibold">{translate('integrations.whatsapp.channel')}</h2>
-      <p className="mt-1 text-sm text-muted-foreground">{isLoading ? translate('integrations.checking') : isError ? translate('integrations.statusUnavailable') : getConnectivityLabel(whatsappStatus.connectivityState, translate)}</p>
-      {error && <p role="alert" className="mt-2 text-sm text-destructive">{translate(error)}</p>}
+  return <section id="whatsapp-integration" className="ui-card mb-6 flex flex-wrap items-center justify-between gap-3 p-4" aria-labelledby="whatsapp-settings-title">
+    <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
+      <div className="flex w-9 h-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-primary dark:text-emerald-400">
+        <MessageCircle className="h-4.5 w-4.5" aria-hidden="true" />
+      </div>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="whatsapp-settings-title" className="text-base font-semibold text-foreground">{translate('integrations.whatsapp.channel')}</h2>
+          {!isLoading && !isError && (
+            whatsappStatus.whatsappConnected ? (
+              <Badge tone="success">
+                <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+                {translate('integrations.whatsapp.status.connected')}
+              </Badge>
+            ) : (
+              <Badge tone={whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' ? 'neutral' : 'warning'}>
+                {getConnectivityLabel(whatsappStatus.connectivityState, translate)}
+              </Badge>
+            )
+          )}
+        </div>
+        {phoneNumber ? (
+          <p className="mt-1 text-sm text-muted-foreground font-mono tabular-nums">
+            <bdi dir="ltr" className="[unicode-bidi:isolate]">{phoneNumber}</bdi>
+          </p>
+        ) : !isLoading && !isError ? (
+          <p className="mt-1 text-sm text-muted-foreground">{getConnectivityLabel(whatsappStatus.connectivityState, translate)}</p>
+        ) : null}
+        {isLoading && <p className="mt-1 text-sm text-muted-foreground" role="status">{translate('integrations.checking')}</p>}
+        {isError && <p className="mt-1 text-sm text-muted-foreground" role="alert">{translate('integrations.statusUnavailable')}</p>}
+        {error && <p role="alert" className="mt-2 text-sm text-destructive">{translate(error)}</p>}
+      </div>
     </div>
-    <div className="flex flex-wrap gap-2">
-      {error && whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' && <Button className="min-h-11" disabled={pending || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.retryDisconnect')}</Button>}
-      {whatsappStatus.whatsappConnected ? <Button className="min-h-11" disabled={pending || isLoading || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.disconnect')}</Button> : <Button className="min-h-11" disabled={pending || isLoading || isError || retrySeconds > 0} onClick={requestWhatsAppReconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : translate('integrations.whatsapp.reconnect')}</Button>}
+    <div className="flex flex-wrap items-center gap-2">
+      {error && whatsappStatus.connectivityState === 'DISCONNECTED_MANUAL' && <Button className="min-h-10" disabled={pending || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.retryDisconnect')}</Button>}
+      {whatsappStatus.whatsappConnected ? <Button className="min-h-10" disabled={pending || isLoading || retrySeconds > 0} onClick={disconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : pending ? translate('integrations.disconnecting') : translate('integrations.whatsapp.disconnect')}</Button> : <Button className="min-h-10" disabled={pending || isLoading || isError || retrySeconds > 0} onClick={requestWhatsAppReconnect}>{retrySeconds > 0 ? translate('integrations.retrySeconds', { count: formatNumber(retrySeconds) }) : translate('integrations.whatsapp.reconnect')}</Button>}
     </div>
     {onToggleAi && (
       <div className={`w-full border-t pt-3 mt-1 flex flex-wrap items-center justify-between gap-3 transition-colors ${
         aiEnabled
           ? 'border-border/60'
-          : 'rounded-lg bg-amber-50/30 border-amber-100/80 px-3 pb-2.5'
+          : 'rounded-lg bg-amber-50/40 border-amber-200/70 dark:bg-amber-500/10 dark:border-amber-500/25 px-3 pb-2.5'
       }`}>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-semibold text-foreground">
               {translate('settings.channelAi.title')}
             </span>
-            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ${
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${
               aiEnabled
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
-                : 'bg-amber-50 text-amber-800 border border-amber-200/90'
+                ? 'bg-[var(--badge-success-bg)] text-[var(--badge-success-text)] border-[var(--badge-success-border)]'
+                : 'bg-amber-50 text-amber-800 border-amber-200/90 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25'
             }`}>
               <span
                 aria-hidden="true"
@@ -210,24 +239,12 @@ export function WhatsAppSettingsControls({
             {translate('settings.channelAi.whatsappHint')}
           </p>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={aiEnabled}
-          aria-label={translate('settings.channelAi.toggleAria')}
-          disabled={isTogglingAi}
-          onClick={() => onToggleAi(!aiEnabled)}
-          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#0F3D3E] focus:ring-offset-2 disabled:opacity-50 ${
-            aiEnabled ? 'bg-[#0F3D3E]' : 'bg-slate-300'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-              aiEnabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
-            }`}
-          />
-        </button>
+        <Switch
+          checked={aiEnabled}
+          loading={isTogglingAi}
+          onCheckedChange={onToggleAi}
+          ariaLabel={translate('settings.channelAi.toggleAria')}
+        />
       </div>
     )}
   </section>;

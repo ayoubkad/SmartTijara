@@ -12,7 +12,7 @@ export function CustomerNotes({ conversationId }: { conversationId: string }) {
     setIsOpen(false);
   }, [conversationId]);
   return (
-    <div className="border-b border-border bg-white px-4 sm:px-6">
+    <div className="border-b border-border bg-card px-4 sm:px-6">
       <button
         type="button"
         onClick={() => setIsOpen((value) => !value)}

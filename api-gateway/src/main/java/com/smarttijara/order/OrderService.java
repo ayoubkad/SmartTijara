@@ -53,8 +53,8 @@ public class OrderService {
 
     private static final Map<OrderStatus, Set<OrderStatus>> ALLOWED_TRANSITIONS = Map.of(
             OrderStatus.CONFIRMED, Set.of(OrderStatus.SHIPPED, OrderStatus.DELIVERED, OrderStatus.CANCELLED),
-            OrderStatus.SHIPPED, Set.of(OrderStatus.DELIVERED),
-            OrderStatus.DELIVERED, Set.of(),
+            OrderStatus.SHIPPED, Set.of(OrderStatus.DELIVERED, OrderStatus.CONFIRMED, OrderStatus.CANCELLED),
+            OrderStatus.DELIVERED, Set.of(OrderStatus.CONFIRMED, OrderStatus.CANCELLED),
             OrderStatus.CANCELLED, Set.of()
     );
 
@@ -468,10 +468,13 @@ public class OrderService {
         }
 
         Instant now = Instant.now();
+        OrderStatus previousStatus = order.getStatus();
         order.setStatus(newStatus);
         order.setUpdatedAt(now);
 
-        if (newStatus == OrderStatus.CONFIRMED && sellerOrderNotifications != null) {
+        boolean reopenAsNotDelivered = newStatus == OrderStatus.CONFIRMED
+                && (previousStatus == OrderStatus.SHIPPED || previousStatus == OrderStatus.DELIVERED);
+        if (newStatus == OrderStatus.CONFIRMED && !reopenAsNotDelivered && sellerOrderNotifications != null) {
             orderRepository.flush();
             sellerOrderNotifications.queueConfirmed(sellerId, orderId);
         }

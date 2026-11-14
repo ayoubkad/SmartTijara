@@ -82,3 +82,44 @@ test('server KPI render uses hook-bound Arabic formatters with no active-locale 
   assert.ok(markup.includes(arabic.formatCurrency(1234.5)));
   assert.equal(core.getLocale(), 'fr');
 });
+
+test('formatConversionDetail uses grammatical singular, dual and plural forms in French and Arabic', () => {
+  const core = load('lib/i18n/core.ts');
+  const { formatConversionDetail } = load('components/overview/StatsBar.tsx', {
+    'next/link': ({ children, ...props }) => React.createElement('a', props, children),
+  });
+  const tFr = (key, params) => core.translateForLocale('fr', key, params);
+  const fmtFr = (val) => core.numberForLocale('fr', val);
+  const tAr = (key, params) => core.translateForLocale('ar', key, params);
+  const fmtAr = (val) => core.numberForLocale('ar', val);
+
+  assert.equal(
+    formatConversionDetail(0, 1, 'fr', tFr, fmtFr),
+    '0 acheteur / 1 conversation · depuis le début',
+  );
+  assert.equal(
+    formatConversionDetail(1, 0, 'fr', tFr, fmtFr),
+    '1 acheteur / 0 conversation · depuis le début',
+  );
+  assert.equal(
+    formatConversionDetail(2, 11, 'fr', tFr, fmtFr),
+    '2 acheteurs / 11 conversations · depuis le début',
+  );
+
+  assert.equal(
+    formatConversionDetail(0, 1, 'ar', tAr, fmtAr),
+    '0 مشترٍ / محادثة واحدة · منذ البداية',
+  );
+  assert.equal(
+    formatConversionDetail(0, 2, 'ar', tAr, fmtAr),
+    '0 مشترٍ / محادثتان · منذ البداية',
+  );
+  assert.equal(
+    formatConversionDetail(2, 5, 'ar', tAr, fmtAr),
+    'مشتريان / 5 محادثات · منذ البداية',
+  );
+  assert.equal(
+    formatConversionDetail(0, 11, 'ar', tAr, fmtAr),
+    '0 مشترٍ / 11 محادثة · منذ البداية',
+  );
+});

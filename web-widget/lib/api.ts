@@ -675,9 +675,14 @@ export async function getCustomerOrders(
   return response.data;
 }
 
-export async function listOrders(page = 0, size = 20): Promise<PageResponse<OrderDTO>> {
+export async function listOrders(
+  page = 0,
+  size = 20,
+  signal?: AbortSignal
+): Promise<PageResponse<OrderDTO>> {
   const response = await api.get<PageResponse<OrderDTO>>('/api/orders', {
     params: { page, size },
+    signal,
   });
   return response.data;
 }

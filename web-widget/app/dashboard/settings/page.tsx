@@ -1,15 +1,24 @@
 'use client';
 
 import { useI18n } from '@/lib/i18n';
-
-import { PageHeader, Button, Input, Badge } from '@/components/ui/commerce';
+import { Button, Input, Badge } from '@/components/ui/commerce';
 import { SettingsSkeleton } from '@/components/skeletons/SettingsSkeleton';
-import React, { useEffect, useState, useTransition } from 'react';
+import React, { useEffect, useRef, useState, useTransition } from 'react';
 import api, { authStorage, ProfileResponse, UpdateProfileRequest } from '@/lib/api';
-import { fetchSellerProfile, invalidateSellerProfileCache } from '@/lib/sellerProfile';
+import { isValidPersonalPhone } from '@/lib/phone';
+import {
+  cacheProfileSnapshot,
+  fetchSellerProfile,
+  getCachedSellerProfile,
+  invalidateSellerProfileCache,
+  PROFILE_REFRESH_EVENT,
+  type ProfileRefreshDetail,
+} from '@/lib/sellerProfile';
 import { useAuthSession } from '@/hooks/useAuthSession';
+import { toastSuccess } from '@/lib/appToast';
 import { WhatsAppSettingsControls } from '@/components/WhatsAppDegradedMode';
 import { InstagramSettingsControls } from '@/components/InstagramSettingsControls';
+import { formatMoroccanPhone } from '@/app/dashboard/orders/orderUtils';
 import {
   User,
   Mail,
@@ -22,20 +31,35 @@ import {
   Link2,
   CreditCard,
   Info,
-  Lock
+  Lock,
 } from 'lucide-react';
 
+// Helper to format Moroccan/Intl numbers cleanly once (e.g., 212658957078 -> 0658 95 70 78)
+function formatPhoneForDisplay(val: string): string {
+  if (!val) return '';
+  const d = val.replace(/\D/g, '');
+  if (d.startsWith('212') && d.length === 12) {
+    return `0${d.substring(3, 4)}${d.substring(4, 6)} ${d.substring(6, 8)} ${d.substring(8, 10)} ${d.substring(10, 12)}`;
+  }
+  return val;
+}
 
 export default function SettingsPage() {
   const { t: translate } = useI18n();
   const session = useAuthSession();
-  const [profile, setProfile] = useState<ProfileResponse | null>(null);
+  const initialCachedProfile = getCachedSellerProfile();
+  const [profile, setProfile] = useState<ProfileResponse | null>(initialCachedProfile);
   const [formData, setFormData] = useState<UpdateProfileRequest>({
-    name: '',
-    personalPhone: '',
+    name: initialCachedProfile?.name || '',
+    personalPhone: initialCachedProfile?.personalPhone ? formatPhoneForDisplay(initialCachedProfile.personalPhone) : '',
     currentPassword: '',
   });
-  const [isLoading, setIsLoading] = useState(true);
+  const [fieldErrors, setFieldErrors] = useState<{
+    name?: 'settings.validation.nameRequired';
+    personalPhone?: 'settings.validation.phoneInvalid';
+  }>({});
+  const [isInitialLoading, setIsInitialLoading] = useState(!initialCachedProfile);
+  const hasLoadedOnceRef = useRef(Boolean(initialCachedProfile));
   const [error, setError] = useState<'settings.loadFailed' | 'settings.saveFailed' | null>(null);
   const [success, setSuccess] = useState<'settings.saved' | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -43,30 +67,32 @@ export default function SettingsPage() {
   const [togglingChannel, setTogglingChannel] = useState<'WHATSAPP' | 'INSTAGRAM' | null>(null);
 
   const handleChannelAiToggle = async (channel: 'WHATSAPP' | 'INSTAGRAM', enabled: boolean) => {
+    const previousProfile = profile;
     setTogglingChannel(channel);
     setError(null);
+    // Optimistically update the switch immediately with zero screen flash
+    setProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            ...(channel === 'WHATSAPP' ? { whatsappAiEnabled: enabled } : { instagramAiEnabled: enabled }),
+          }
+        : prev,
+    );
     try {
       const response = await api.patch<ProfileResponse>(`/api/auth/channel-ai/${channel}?enabled=${enabled}`);
       if (!authStorage.isCurrentSession(session)) return;
       setProfile(response.data);
+      cacheProfileSnapshot(response.data);
       invalidateSellerProfileCache();
       void fetchSellerProfile(true, { force: true }).catch(() => {});
     } catch {
       if (!authStorage.isCurrentSession(session)) return;
+      setProfile(previousProfile);
       setError('settings.saveFailed');
     } finally {
       if (authStorage.isCurrentSession(session)) setTogglingChannel(null);
     }
-  };
-
-  // Helper to format Moroccan/Intl numbers for display (e.g., 212658957078 -> 0658 95 70 78)
-  const formatPhoneForDisplay = (val: string) => {
-    if (!val) return '';
-    let d = val.replace(/\D/g, '');
-    if (d.startsWith('212') && d.length === 12) {
-      return `0${d.substring(3, 4)}${d.substring(4, 6)} ${d.substring(6, 8)} ${d.substring(8, 10)} ${d.substring(10, 12)}`;
-    }
-    return val;
   };
 
   useEffect(() => {
@@ -99,31 +125,72 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    setProfile(null);
-    setError(null);
-    setSuccess(null);
-    setIsLoading(true);
-    void fetchSellerProfile(false, { force: true, signal: controller.signal }).then((profile) => {
-      if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
-      setProfile(profile);
-      setFormData({
-        name: profile?.name || '',
-        personalPhone: profile?.personalPhone || '',
-        currentPassword: '',
-      });
-    }).catch((err) => {
-      if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
+    const cached = getCachedSellerProfile();
+    if (cached) {
+      setProfile(cached);
+      if (!hasLoadedOnceRef.current) {
+        setFormData({
+          name: cached.name || '',
+          personalPhone: cached.personalPhone ? formatPhoneForDisplay(cached.personalPhone) : '',
+          currentPassword: '',
+        });
+      }
+      hasLoadedOnceRef.current = true;
+      setIsInitialLoading(false);
+    } else if (!hasLoadedOnceRef.current) {
+      setIsInitialLoading(true);
+    }
 
-      setError('settings.loadFailed');
+    const onProfileRefresh = (event: Event) => {
+      const detail = (event as CustomEvent<ProfileRefreshDetail>).detail;
+      if (!detail?.profile || !authStorage.isCurrentSession(session) || detail.sellerId !== session.sellerId) return;
+      const wasLoaded = hasLoadedOnceRef.current;
+      setProfile(detail.profile);
+      if (!wasLoaded) {
+        setFormData({
+          name: detail.profile.name || '',
+          personalPhone: detail.profile.personalPhone ? formatPhoneForDisplay(detail.profile.personalPhone) : '',
+          currentPassword: '',
+        });
+      }
+      hasLoadedOnceRef.current = true;
+      setIsInitialLoading(false);
+    };
+    window.addEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
+
+    void fetchSellerProfile(false, { signal: controller.signal }).then((loaded) => {
+      if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
+      if (loaded) {
+        const wasLoaded = hasLoadedOnceRef.current;
+        setProfile(loaded);
+        if (!wasLoaded) {
+          setFormData({
+            name: loaded.name || '',
+            personalPhone: loaded.personalPhone ? formatPhoneForDisplay(loaded.personalPhone) : '',
+            currentPassword: '',
+          });
+        }
+        hasLoadedOnceRef.current = true;
+      }
+    }).catch(() => {
+      if (controller.signal.aborted || !authStorage.isCurrentSession(session)) return;
+      if (!hasLoadedOnceRef.current) setError('settings.loadFailed');
     }).finally(() => {
-      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) setIsLoading(false);
+      if (!controller.signal.aborted && authStorage.isCurrentSession(session)) {
+        setIsInitialLoading(false);
+      }
     });
-    return () => controller.abort();
-  }, [session]);
+    return () => {
+      window.removeEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.sellerId, session.generation]);
 
   function handleInputChange(e: React.ChangeEvent<HTMLInputElement>) {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    setFormData((prev) => ({ ...prev, [name]: value }));
+    setFieldErrors((prev) => ({ ...prev, [name]: undefined }));
     setError(null);
     setSuccess(null);
   }
@@ -133,82 +200,87 @@ export default function SettingsPage() {
     setError(null);
     setSuccess(null);
 
-    // If phone changed, maybe warn that password is good to have,
-    // or just let the backend handle the verification.
+    const nextErrors: typeof fieldErrors = {};
+    if (!formData.name.trim()) {
+      nextErrors.name = 'settings.validation.nameRequired';
+    }
+    const trimmedPhone = (formData.personalPhone || '').trim();
+    if (trimmedPhone && !isValidPersonalPhone(trimmedPhone)) {
+      nextErrors.personalPhone = 'settings.validation.phoneInvalid';
+    }
+    if (nextErrors.name || nextErrors.personalPhone) {
+      setFieldErrors(nextErrors);
+      return;
+    }
 
     startTransition(async () => {
       try {
-        const response = await api.put<ProfileResponse>('/api/auth/profile', formData);
+        const response = await api.put<ProfileResponse>('/api/auth/profile', {
+          ...formData,
+          personalPhone: trimmedPhone,
+        });
         if (!authStorage.isCurrentSession(session)) return;
         setProfile(response.data);
+        cacheProfileSnapshot(response.data);
         setSuccess('settings.saved');
+        toastSuccess('settings.saved');
 
-        // Reset password field
-        setFormData(prev => ({ ...prev, currentPassword: '' }));
+        setFormData((prev) => ({
+          ...prev,
+          personalPhone: response.data.personalPhone ? formatPhoneForDisplay(response.data.personalPhone) : '',
+          currentPassword: '',
+        }));
 
-        // Update local storage if name changed
         localStorage.setItem('seller_name', response.data.name);
-
-        // Trigger a custom event to update the sidebar/header
         window.dispatchEvent(new Event('profileUpdate'));
         void fetchSellerProfile(true, { force: true }).catch(() => {});
-      } catch (err) {
+      } catch {
         if (!authStorage.isCurrentSession(session)) return;
-
         setError('settings.saveFailed');
       }
     });
   }
 
-  if (isLoading) {
+  if (isInitialLoading && !profile) {
     return <SettingsSkeleton />;
   }
 
+  const normalizedEnteredPhone = (formData.personalPhone || '').replace(/\D/g, '').replace(/^0/, '212');
+  const normalizedStoredPhone = (profile?.personalPhone || '').replace(/\D/g, '').replace(/^0/, '212');
+  const phoneChanged = normalizedEnteredPhone !== normalizedStoredPhone;
+
   return (
     <div className="ui-page commerce-settings-page">
-      <PageHeader title={translate('settings.title')} description={translate('settings.description')} />
-
       <div className="commerce-settings-grid">
         <nav className="commerce-settings-nav" aria-label={translate('settings.sections')}>
-          <a
-            href="#channel-connections"
-            onClick={(e) => scrollToSection(e, 'channel-connections')}
-            className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
-              activeSection === 'channel-connections'
-                ? 'bg-[#0F3D3E]/8 text-[#0F3D3E] font-semibold border-s-2 border-[#0F3D3E]'
-                : 'text-muted-foreground hover:bg-[#E3EFEF] hover:text-[#0F3D3E]'
-            }`}
-          >
-            <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{translate('settings.connections')}</span>
-          </a>
-          <a
-            href="#profile-details"
-            onClick={(e) => scrollToSection(e, 'profile-details')}
-            className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
-              activeSection === 'profile-details'
-                ? 'bg-[#0F3D3E]/8 text-[#0F3D3E] font-semibold border-s-2 border-[#0F3D3E]'
-                : 'text-muted-foreground hover:bg-[#E3EFEF] hover:text-[#0F3D3E]'
-            }`}
-          >
-            <User className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{translate('settings.profile')}</span>
-          </a>
-          <a
-            href="#subscription-plan"
-            onClick={(e) => scrollToSection(e, 'subscription-plan')}
-            className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
-              activeSection === 'subscription-plan'
-                ? 'bg-[#0F3D3E]/8 text-[#0F3D3E] font-semibold border-s-2 border-[#0F3D3E]'
-                : 'text-muted-foreground hover:bg-[#E3EFEF] hover:text-[#0F3D3E]'
-            }`}
-          >
-            <CreditCard className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{translate('settings.subscription')}</span>
-          </a>
+          {(
+            [
+              { id: 'channel-connections', icon: Link2, label: translate('settings.connections') },
+              { id: 'profile-details', icon: User, label: translate('settings.profile') },
+              { id: 'subscription-plan', icon: CreditCard, label: translate('settings.subscription') },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <a
+                key={item.id}
+                href={`#${item.id}`}
+                data-active={active}
+                onClick={(e) => scrollToSection(e, item.id)}
+                className={`relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                  active
+                    ? 'bg-[#0F3D3E]/10 dark:bg-emerald-500/15 text-[#0F3D3E] dark:text-emerald-300 font-semibold'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{item.label}</span>
+              </a>
+            );
+          })}
         </nav>
 
-        {/* Main Content Area */}
         <div className="min-w-0 space-y-6">
           <section id="channel-connections" className="commerce-settings-connections" aria-labelledby="connections-title">
             <div className="commerce-panel-heading">
@@ -216,6 +288,7 @@ export default function SettingsPage() {
               <p>{translate('settings.connectionsHint')}</p>
             </div>
             <WhatsAppSettingsControls
+              phoneNumber={profile?.personalPhone ? formatMoroccanPhone(profile.personalPhone) : null}
               aiEnabled={profile?.whatsappAiEnabled ?? true}
               onToggleAi={(enabled) => void handleChannelAiToggle('WHATSAPP', enabled)}
               isTogglingAi={togglingChannel === 'WHATSAPP'}
@@ -226,12 +299,13 @@ export default function SettingsPage() {
               isTogglingAi={togglingChannel === 'INSTAGRAM'}
             />
           </section>
+
           {/* Profile Form Card */}
           <section id="profile-details" className="ui-card scroll-mt-6 p-5 sm:p-6">
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-base font-semibold text-foreground">{translate('settings.personal')}</h2>
               {success && (
-                <div className="flex items-center gap-2 rounded-full bg-success/10 px-4 py-1.5 text-sm font-semibold text-success " role="status" aria-live="polite">
+                <div className="flex items-center gap-2 rounded-full bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300" role="status" aria-live="polite">
                   <CheckCircle2 className="h-4 w-4" />
                   {translate(success)}
                 </div>
@@ -239,91 +313,112 @@ export default function SettingsPage() {
             </div>
 
             {error && (
-              <div role="alert" className="mb-6 flex items-start gap-3 rounded-lg bg-destructive/10 p-4 text-sm font-medium text-destructive border border-destructive/20">
+              <div role="alert" className="mb-5 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm font-medium text-destructive">
                 <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
                 <p>{translate(error)}</p>
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-6">
-              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <label htmlFor="name" className="text-sm font-medium text-slate-700">
-                    {translate('auth.name')}</label>
+            <form onSubmit={handleSubmit} noValidate className="space-y-5">
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="name" className="text-sm font-medium text-foreground">
+                    {translate('auth.name')}
+                  </label>
                   <div className="relative group">
-                    <User className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 transition-colors group-focus-within:text-[#0F3D3E] pointer-events-none" />
+                    <User className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground transition-colors group-focus-within:text-primary" />
                     <Input
                       id="name"
                       name="name"
                       type="text"
                       required
+                      aria-invalid={!!fieldErrors.name}
+                      aria-describedby={fieldErrors.name ? 'name-error' : undefined}
                       value={formData.name}
                       onChange={handleInputChange}
                       className="input-premium ps-10 w-full"
                       placeholder={translate('settings.namePlaceholder')}
                     />
                   </div>
+                  {fieldErrors.name && (
+                    <p id="name-error" role="alert" className="text-xs font-medium text-destructive">
+                      {translate(fieldErrors.name)}
+                    </p>
+                  )}
                 </div>
 
-                <div className="space-y-2">
-                  <label htmlFor="email" className="text-sm font-medium text-slate-700">
-                    {translate('auth.email')}</label>
+                <div className="space-y-1.5">
+                  <label htmlFor="email" className="text-sm font-medium text-foreground">
+                    {translate('auth.email')}
+                  </label>
                   <div className="relative">
-                    <Mail className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                    <Mail className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
                       id="email"
-                      type="email" dir="ltr"
+                      type="email"
+                      dir="ltr"
                       readOnly
                       value={profile?.email || ''}
                       aria-describedby="email-help"
-                      className="input-premium ps-10 pe-10 w-full cursor-not-allowed select-all"
+                      className="input-premium ps-10 pe-10 w-full cursor-not-allowed select-all !bg-slate-100/80 dark:!bg-white/[0.04] !text-slate-500 dark:!text-slate-300 !border-slate-200/80 dark:!border-white/10"
                     />
-                    <Lock className="absolute end-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                    <Lock className="pointer-events-none absolute end-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   </div>
-                  <p id="email-help" className="text-xs text-slate-400 mt-1.5 flex items-center gap-1.5">
-                    <Lock className="h-3 w-3 shrink-0 text-slate-400" />
+                  <p id="email-help" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Lock className="h-3 w-3 shrink-0" />
                     <span>{translate('settings.emailHint')}</span>
                   </p>
                 </div>
 
-                <div className="space-y-2 sm:col-span-2">
-                  <label htmlFor="personalPhone" className="text-sm font-medium text-slate-700">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label htmlFor="personalPhone" className="text-sm font-medium text-foreground">
                     <bdi>{translate('settings.whatsappPhone')}</bdi>
                   </label>
                   <div className="relative group" dir="ltr">
-                    <Phone className="absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 transition-colors group-focus-within:text-[#0F3D3E] pointer-events-none" />
+                    <Phone className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground transition-colors group-focus-within:text-primary" />
                     <Input
                       id="personalPhone"
                       name="personalPhone"
-                      type="tel" dir="ltr"
+                      type="tel"
+                      dir="ltr"
+                      aria-invalid={!!fieldErrors.personalPhone}
+                      aria-describedby={fieldErrors.personalPhone ? 'phone-error' : 'phone-help'}
                       value={formData.personalPhone}
                       onChange={handleInputChange}
                       className="input-premium font-mono tabular-nums ps-10 w-full"
                       placeholder="+212600000000"
                     />
                   </div>
-                  {formData.personalPhone && (
-                     <p className="text-xs text-muted-foreground flex items-center gap-1.5 mt-1.5">
-                        <span>{translate('settings.phoneDisplay')}</span>
-                        <span className="font-semibold text-foreground font-mono tabular-nums"><bdi dir="ltr">{formatPhoneForDisplay(formData.personalPhone)}</bdi></span>
-                     </p>
+                  {fieldErrors.personalPhone ? (
+                    <p id="phone-error" role="alert" className="text-xs font-medium text-destructive">
+                      {translate(fieldErrors.personalPhone)}
+                    </p>
+                  ) : (
+                    <p id="phone-help" className="text-xs text-muted-foreground">
+                      {translate('settings.phoneHelper')}
+                    </p>
                   )}
                 </div>
 
-                {(formData.personalPhone || '').replace(/\D/g, '') !== (profile?.personalPhone || '').replace(/\D/g, '') && (
-                  <div className="space-y-2 sm:col-span-2 pt-2 ">
-                    <div className="rounded-xl bg-warning/10 border border-warning/20 p-3 text-xs font-semibold text-warning flex items-center gap-2 mb-2">
-                      <Shield className="h-4 w-4 shrink-0 text-warning" />
-                      {translate('settings.phoneConfirmation')}</div>
+                {phoneChanged && (
+                  <div className="space-y-2 sm:col-span-2 pt-1">
+                    <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      <Shield className="h-4 w-4 shrink-0" />
+                      {translate('settings.phoneConfirmation')}
+                    </div>
                     <div className="flex items-center justify-between">
-                      <label htmlFor="currentPassword" className="text-sm font-medium text-slate-700">
-                        {translate('settings.currentPassword')}</label>
-                      <span className="text-xs text-warning font-bold bg-amber-100 px-2 py-0.5 rounded uppercase">{translate('settings.verification')}</span>
+                      <label htmlFor="currentPassword" className="text-sm font-medium text-foreground">
+                        {translate('settings.currentPassword')}
+                      </label>
+                      <span className="rounded bg-amber-500/15 px-2 py-0.5 text-xs font-bold uppercase text-amber-800 dark:text-amber-300">
+                        {translate('settings.verification')}
+                      </span>
                     </div>
                     <Input
                       id="currentPassword"
                       name="currentPassword"
-                      type="password" dir="ltr"
+                      type="password"
+                      dir="ltr"
                       required
                       value={formData.currentPassword}
                       onChange={handleInputChange}
@@ -335,18 +430,17 @@ export default function SettingsPage() {
               </div>
 
               <div className="commerce-form-footer justify-end">
-                <Button type="submit" variant="primary"
-                  disabled={isPending}
-
-                >
+                <Button type="submit" variant="primary" disabled={isPending}>
                   {isPending ? (
                     <>
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                      {translate('auth.saving')}</>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      {translate('auth.saving')}
+                    </>
                   ) : (
                     <>
-                      <Save className="h-5 w-5" />
-                      {translate('settings.save')}</>
+                      <Save className="h-4 w-4" />
+                      {translate('settings.save')}
+                    </>
                   )}
                 </Button>
               </div>
@@ -356,20 +450,24 @@ export default function SettingsPage() {
           {/* Subscription Info Card */}
           <section id="subscription-plan" className="ui-card scroll-mt-6 p-5 sm:p-6">
             <div className="flex items-start gap-4">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-muted text-primary">
-                <Shield className="h-6 w-6" />
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-primary dark:bg-emerald-500/15 dark:text-emerald-400">
+                <Shield className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="text-base font-semibold text-foreground">{translate('settings.subscription')}</h2>
                   <Badge tone="success" className="font-bold tracking-wide">
-                    {translate('settings.active')}</Badge>
+                    {translate('settings.active')}
+                  </Badge>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {translate('settings.currentPlan')}{' '}<span className="font-bold text-primary">{translate(profile?.plan === 'PRO' ? 'settings.plan.pro' : profile?.plan === 'STARTER' ? 'settings.plan.starter' : 'settings.plan.free')}</span>.
+                  {translate('settings.currentPlan')}{' '}
+                  <span className="font-bold text-primary">
+                    {translate(profile?.plan === 'PRO' ? 'settings.plan.pro' : profile?.plan === 'STARTER' ? 'settings.plan.starter' : 'settings.plan.free')}
+                  </span>.
                 </p>
 
-                <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-border bg-slate-50/80 p-3 text-xs sm:text-sm text-muted-foreground">
+                <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-border bg-muted/40 p-3 text-xs sm:text-sm text-muted-foreground">
                   <Info className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                   <span>{translate('settings.billingHint')}</span>
                 </div>

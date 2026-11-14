@@ -81,7 +81,7 @@ export function useChannelConversations(session: SessionSnapshot) {
     const readNavigation = async (initial: boolean) => {
       navigationRequest.current?.abort();
       listRequest.current?.abort();
-      patch(activeChannelRef.current, current => ({ ...current, loading: false }));
+      patch(activeChannelRef.current, current => ({ ...current, loading: !current.initialized }));
       const controller = new AbortController();
       navigationRequest.current = controller;
       const navigation = readChannelNavigation(window.location.search);
@@ -99,7 +99,8 @@ export function useChannelConversations(session: SessionSnapshot) {
       activeChannelRef.current = channel;
       setActiveChannel(channel);
       patch(channel, current => ({ ...current,
-        ...(navigation.status && navigation.status !== current.status ? { status: navigation.status, conversations: [], page: 0, hasMore: false, initialized: false } : {}),
+        loading: !current.initialized,
+        ...(navigation.status && navigation.status !== current.status ? { status: navigation.status, conversations: [], page: 0, hasMore: false, initialized: false, loading: true } : {}),
         selectedId: navigation.selectedId ?? (initial ? null : current.selectedId),
       }));
       setReady(true);
@@ -154,12 +155,14 @@ export function useChannelConversations(session: SessionSnapshot) {
       });
     } catch {
       if (!controller.signal.aborted && authStorage.isCurrentSession(session) && activeChannelRef.current === channel) {
-        patch(channel, current => ({ ...current, error: "customers.ui.impossible_de_charger_les_conversations_actualisez_la_liste_pour_reessayer" }));
+        patch(channel, current => ({ ...current, initialized: true, error: "customers.ui.impossible_de_charger_les_conversations_actualisez_la_liste_pour_reessayer" }));
       }
     } finally {
       if (listRequest.current === controller) {
         listRequest.current = null;
-        if (authStorage.isCurrentSession(session)) patch(channel, current => ({ ...current, loading: false }));
+        if (!controller.signal.aborted && authStorage.isCurrentSession(session)) {
+          patch(channel, current => ({ ...current, loading: false }));
+        }
       }
     }
   }, [ready, session, patch]);
@@ -296,7 +299,7 @@ export function useChannelConversations(session: SessionSnapshot) {
       })().catch(() => {
         if (!controller.signal.aborted && authStorage.isCurrentSession(session)
           && reconciliationRequests.current.get(channel) === controller && contextsRef.current[channel].status === status) {
-          patch(channel, current => ({ ...current, loading: false,
+          patch(channel, current => ({ ...current, initialized: true, loading: false,
             error: current.initialized ? current.error : "customers.ui.impossible_de_charger_les_conversations_actualisez_la_liste_pour_reessayer" }));
         }
       })
@@ -314,6 +317,6 @@ export function useChannelConversations(session: SessionSnapshot) {
 
   const context = currentSession ? contexts[activeChannel] : emptyContext();
   return { ...context, ready: ready && currentSession, activeChannel: currentSession ? activeChannel : 'WHATSAPP' as ConversationChannel, activeChannelRef, activeStatus: context.status, searchQuery: context.search,
-    isLoadingList: !ready || !currentSession || context.loading, setActiveStatus, setSearchQuery, setSelectedId, setConversations,
+    isLoadingList: !ready || !currentSession || context.loading || !context.initialized, setActiveStatus, setSearchQuery, setSelectedId, setConversations,
     setError, loadConversations, loadCounts, changeChannel, updateConversation, updateMessagePreview, reconcileAfterConnect, removeConversation };
 }

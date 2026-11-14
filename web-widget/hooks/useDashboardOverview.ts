@@ -17,6 +17,7 @@ export interface MetricSummary {
   confirmed_orders_count: number;
   orders_today_count: number;
   confirmed_revenue: number;
+  revenue_today?: number;
   average_order_value: number | null;
   trend_percentage?: number | null;
 }
@@ -146,6 +147,9 @@ async function fetchDashboardOverview(merchantId: string, signal: AbortSignal): 
       confirmed_orders_count: confirmedOrders,
       orders_today_count: Number(data.metrics.orders_today_count ?? 0),
       confirmed_revenue: confirmedRev,
+      revenue_today: data.metrics.revenue_today !== undefined && data.metrics.revenue_today !== null
+        ? Number(data.metrics.revenue_today)
+        : undefined,
       average_order_value: confirmedOrders > 0
         ? (data.metrics.average_order_value !== undefined && data.metrics.average_order_value !== null
             ? Number(data.metrics.average_order_value)
@@ -225,9 +229,6 @@ export function useDashboardRealtime(sellerId: string | null, generation?: numbe
 
 export function useDashboardOverview() {
   const { sellerId, generation } = useAuthSession();
-
-  // Active le stream temps réel debouncé
-  useDashboardRealtime(sellerId, generation);
 
   const { data, isLoading, isError, error, refetch } = useQuery<DashboardOverview, Error>({
     queryKey: ['dashboard', 'overview', sellerId, generation],

@@ -170,3 +170,42 @@ test('new credentials for the same seller close the previous stream and isolate 
     assert.equal(env.invalidations[0][3], 2);
   } finally { env.unmount(); }
 });
+
+test('useDashboardOverview does not open a second realtime stream when layout already owns useDashboardRealtime', () => {
+  const sources = [];
+  class EventSource {
+    constructor(url) { this.url = url; this.events = {}; this.closed = false; sources.push(this); }
+    addEventListener(name, callback) { this.events[name] = callback; }
+    close() { this.closed = true; }
+  }
+  const globals = { window: {}, EventSource, setTimeout: () => 1, clearTimeout: () => {} };
+  const eventStream = loadTypescript('lib/eventStream.ts', {}, globals);
+  eventStream._resetSharedStreamsForTesting?.();
+  const authStorage = {
+    getSessionSnapshot: () => ({ sellerId: 'seller-a', token: 'tok', generation: 1 }),
+    isCurrentSession: () => true,
+  };
+  const { useDashboardOverview } = loadTypescript('hooks/useDashboardOverview.ts', {
+    '@tanstack/react-query': {
+      useQuery: () => ({ data: null, isLoading: false, isError: false, error: null, refetch: () => {} }),
+      useQueryClient: () => ({}),
+    },
+    '@/lib/api': { authStorage, conversationStreamUrl: () => '/api/conversations/stream' },
+    '@/lib/aiApi': loadTypescript('lib/aiApi.ts'),
+    '@/lib/eventStream': eventStream,
+    '@/lib/refreshQueue': loadTypescript('lib/refreshQueue.ts', {}, globals),
+    '@/hooks/useAuthSession': { useAuthSession: () => authStorage.getSessionSnapshot() },
+  }, globals);
+  function DualConsumer() {
+    useDashboardOverview();
+    useDashboardOverview();
+    return null;
+  }
+  let view;
+  act(() => { view = create(React.createElement(DualConsumer)); });
+  try {
+    assert.equal(sources.length, 0, 'useDashboardOverview must not open SSE streams on its own');
+  } finally {
+    act(() => view.unmount());
+  }
+});

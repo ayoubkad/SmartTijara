@@ -7,7 +7,16 @@ import { isLocale, LOCALE_KEY } from './preferences';
 const LocaleContext = createContext<{ locale: Locale; setLocale: (locale: Locale) => void } | null>(null);
 
 export function I18nProvider({ initialLocale, children }: { initialLocale: Locale; children: ReactNode }) {
-  const [locale, updateLocale] = useState(initialLocale);
+  const [locale, updateLocale] = useState<Locale>(() => {
+    if (typeof window !== 'undefined') {
+      const bootstrapped = (window as Window & { __SMARTTIJARA_LOCALE__?: Locale }).__SMARTTIJARA_LOCALE__;
+      if (isLocale(bootstrapped)) {
+        setActiveLocale(bootstrapped);
+        return bootstrapped;
+      }
+    }
+    return initialLocale;
+  });
   const setLocale = useCallback((next: Locale) => {
     if (!isLocale(next)) return;
     setActiveLocale(next);

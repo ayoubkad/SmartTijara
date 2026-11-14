@@ -105,3 +105,54 @@ test('dashboard recent customers render Instagram names or fallback labels witho
     for (const absent of [baseConversation.providerExternalId, 'null', 'undefined']) assert.ok(!rendered.includes(absent), absent);
   } finally { act(() => view.unmount()); }
 });
+
+test('dashboard recent WhatsApp conversations format raw 212 phone numbers with formatMoroccanPhone', () => {
+  const recent = [
+    {
+      id: 'wa-1',
+      channel: 'WHATSAPP',
+      customerName: 'Ayoub',
+      customerPhone: '212658957078',
+      status: 'AI_HANDLING',
+      lastMessage: 'Bonjour',
+      lastActivity: '2026-11-13T10:00:00Z',
+      priorityScore: 0,
+      unreadCount: 0,
+    },
+    {
+      id: 'wa-no-phone',
+      channel: 'WHATSAPP',
+      customerName: 'Sara',
+      customerPhone: null,
+      status: 'AI_HANDLING',
+      lastMessage: 'Salam',
+      lastActivity: '2026-11-13T10:00:00Z',
+      priorityScore: 0,
+      unreadCount: 0,
+    },
+  ];
+  const Wrapper = ({ children }) => React.createElement('div', null, children);
+  const Overview = load('components/Overview.tsx', {
+    '@/components/ui/commerce': { PageHeader: ({ title }) => React.createElement('h1', null, title), Table: Wrapper, Badge: Wrapper },
+    '@/components/ConversationStatusBadge': { ConversationStatusBadge: () => 'Actif' },
+    'next/link': ({ children }) => React.createElement('a', null, children),
+    '@tanstack/react-query': { useQuery: options => ({ data: { content: options.queryKey[0] === 'conversations' ? recent : [] }, isLoading: false }) },
+    '@/hooks/useDashboardOverview': { useDashboardOverview: () => ({ dashboardOverview: null, isLoading: false, isError: false }) },
+    '@/components/overview/StatsBar': { getWhatsAppConversionRate: () => null, StatsBar: () => null },
+    '@/components/overview/OrdersChart': { OrdersChart: () => null },
+    '@/lib/api': { listConversations() {} },
+    '@/lib/phone': phone,
+    '@/lib/formatRelativeTime': { formatRelativeTime: () => 'Aujourd’hui' },
+    '@/hooks/useWhatsAppStatus': { useWhatsAppStatus: () => ({ whatsappStatus: { connectivityState: 'CONNECTED' } }) },
+    '@/lib/whatsappConnectivity': { getConnectivityLabel: () => 'WhatsApp connecté' },
+    '@/hooks/useAuthSession': { useAuthSession: () => ({ sellerId: 'synthetic-seller', generation: 1 }) },
+  }).default;
+  let view;
+  act(() => { view = create(React.createElement(Overview)); });
+  try {
+    const rendered = text(view.toJSON());
+    assert.ok(rendered.includes('+212 658-957078'));
+    assert.equal(rendered.includes('212658957078'), false);
+    assert.ok(rendered.includes('Téléphone non renseigné'));
+  } finally { act(() => view.unmount()); }
+});

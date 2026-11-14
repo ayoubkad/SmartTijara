@@ -8,16 +8,24 @@ import { ConversationSummary } from '@/lib/api';
 import { GlassSurface } from '@/components/ui/commerce';
 import { CustomerAvatar } from './CustomerAvatar';
 import { CustomerContextPanel } from './CustomerContextPanel';
-import { maskPhone } from '@/lib/phone';
 import { getContactPhone } from '@/lib/customerContact';
+import { conversationDisplayName } from '../utils/conversationIdentity';
 import styles from '../customers.module.css';
 
-export function CustomerContextDialog({ conversation, onClose, onEditCustomer, onDeleteCustomer, isChannelAiPaused = false }: {
+export function CustomerContextDialog({
+  conversation,
+  onClose,
+  onEditCustomer,
+  onDeleteCustomer,
+  isChannelAiPaused = false,
+  mode = 'dialog',
+}: {
   conversation: ConversationSummary;
   onClose: () => void;
   onEditCustomer: () => void;
   onDeleteCustomer: () => void;
   isChannelAiPaused?: boolean;
+  mode?: 'dialog' | 'inline';
 }) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -25,14 +33,61 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
   const whatsapp = conversation.channel === 'INSTAGRAM' ? null : getContactPhone(conversation.customerPhone);
 
   useEffect(() => {
+    if (mode !== 'dialog') return;
     const dialog = dialogRef.current;
     const opener = document.activeElement as HTMLElement | null;
-    dialog?.showModal();
+    dialog?.showModal?.();
     return () => {
-      dialog?.close();
+      dialog?.close?.();
       if (opener?.isConnected) opener.focus();
     };
-  }, []);
+  }, [mode]);
+
+  if (mode === 'inline') {
+    return (
+      <aside aria-label={t("customers.ui.contexte_client")} className={styles.contextPane}>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <CustomerAvatar
+              name={conversation.customerName}
+              phone={whatsapp?.canonical ?? ''}
+              avatarUrl={conversation.customerAvatarUrl}
+              size="md"
+            />
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-semibold text-foreground text-start rtl:text-right ltr:text-left">
+                {t("customers.ui.contexte_client")}
+              </h2>
+              <p className="truncate text-xs text-muted-foreground text-start rtl:text-right ltr:text-left">
+                {conversation.customerName ? (
+                  <bdi>{conversation.customerName}</bdi>
+                ) : conversation.channel === 'INSTAGRAM' && conversation.instagramUsername ? (
+                  <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
+                ) : (
+                  <bdi>{conversationDisplayName(conversation, t)}</bdi>
+                )}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("customers.ui.masquer_les_details")}
+            title={t("customers.ui.masquer_les_details")}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <CustomerContextPanel
+          conversation={conversation}
+          isChannelAiPaused={isChannelAiPaused}
+          onEditCustomer={onEditCustomer}
+          onDeleteCustomer={onDeleteCustomer}
+        />
+      </aside>
+    );
+  }
 
   return (
     <dialog ref={dialogRef} aria-labelledby={titleId} className={styles.contextDialog}
@@ -74,16 +129,10 @@ export function CustomerContextDialog({ conversation, onClose, onEditCustomer, o
                       </>
                     )}
                   </>
-                ) : conversation.channel === 'INSTAGRAM' ? (
-                  conversation.instagramUsername ? (
-                    <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
-                  ) : (
-                    t("customers.ui.client_instagram")
-                  )
-                ) : whatsapp ? (
-                  <span dir="ltr" className="inline-block">{maskPhone(whatsapp.canonical)}</span>
+                ) : conversation.channel === 'INSTAGRAM' && conversation.instagramUsername ? (
+                  <span dir="ltr" className="inline-block">@{conversation.instagramUsername}</span>
                 ) : (
-                  t("customers.ui.client")
+                  <bdi>{conversationDisplayName(conversation, t)}</bdi>
                 )}
               </p>
             </div>

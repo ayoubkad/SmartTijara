@@ -69,11 +69,11 @@ export function DashboardSkeleton() {
             <Skeleton className="h-6 w-20 rounded-full" />
           </div>
 
-          <div className="h-56 w-full rounded-lg bg-slate-50/70 p-4 flex flex-col justify-between border border-slate-100">
+          <div className="h-56 w-full rounded-lg bg-slate-50/70 dark:bg-white/[0.03] p-4 flex flex-col justify-between border border-slate-200/80 dark:border-white/10">
             <div className="space-y-8 pt-2">
-              <div className="border-b border-dashed border-slate-200/70 w-full" />
-              <div className="border-b border-dashed border-slate-200/70 w-full" />
-              <div className="border-b border-dashed border-slate-200/70 w-full" />
+              <div className="border-b border-dashed border-slate-200/70 dark:border-white/10 w-full" />
+              <div className="border-b border-dashed border-slate-200/70 dark:border-white/10 w-full" />
+              <div className="border-b border-dashed border-slate-200/70 dark:border-white/10 w-full" />
             </div>
             <div className="grid grid-cols-7 gap-2 pt-4">
               {[0, 1, 2, 3, 4, 5, 6].map((tick) => (
@@ -105,7 +105,7 @@ export function DashboardSkeleton() {
               </div>
             ))}
           </div>
-          <div className="pt-4 border-t border-slate-100 space-y-2">
+          <div className="pt-4 border-t border-slate-200/80 dark:border-white/10 space-y-2">
             <Skeleton className="h-3 w-48 rounded-md" />
             <Skeleton className="h-4 w-32 rounded-md" />
           </div>
@@ -123,7 +123,7 @@ export function DashboardSkeleton() {
             <Skeleton className="h-4 w-20 rounded-md" />
           </div>
 
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-slate-200/70 dark:divide-white/10">
             {[0, 1, 2, 3].map((row) => (
               <div key={row} className="py-3.5 flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -155,7 +155,7 @@ export function DashboardSkeleton() {
             {[0, 1, 2].map((prod) => (
               <div
                 key={prod}
-                className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50/50 border border-slate-200/70"
+                className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50/50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/10"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Skeleton className="h-8 w-8 rounded-lg shrink-0" />
@@ -168,7 +168,7 @@ export function DashboardSkeleton() {
             ))}
           </div>
 
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+          <div className="pt-3 border-t border-slate-200/80 dark:border-white/10 flex items-center justify-between">
             <Skeleton className="h-4 w-20 rounded-md" />
             <Skeleton className="h-4 w-24 rounded-md" />
           </div>

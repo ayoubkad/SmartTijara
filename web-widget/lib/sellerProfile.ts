@@ -16,6 +16,7 @@ export interface ProfileRefreshDetail {
 }
 
 const WHATSAPP_STATUS_CACHE_KEY = 'seller_whatsapp_status';
+const PROFILE_SNAPSHOT_CACHE_KEY = 'seller_profile_snapshot';
 const PROFILE_CACHE_MS = 1_000;
 
 interface ProfileEntry {
@@ -43,7 +44,38 @@ if (isBrowser()) {
     for (const entry of entries.values()) entry.controller?.abort();
     entries.clear();
     sessionStorage.removeItem(WHATSAPP_STATUS_CACHE_KEY);
+    sessionStorage.removeItem(PROFILE_SNAPSHOT_CACHE_KEY);
   });
+}
+
+export function cacheProfileSnapshot(profile: ProfileResponse | null): void {
+  if (!isBrowser() || !profile || typeof sessionStorage === 'undefined') return;
+  try {
+    const session = authStorage.getSessionSnapshot();
+    sessionStorage.setItem(PROFILE_SNAPSHOT_CACHE_KEY, JSON.stringify({
+      profile,
+      sellerId: session.sellerId,
+      generation: session.generation,
+    }));
+  } catch {}
+}
+
+/** Synchronous Stale-While-Revalidate profile snapshot for instant initial rendering without skeleton flashes. */
+export function getCachedSellerProfile(): ProfileResponse | null {
+  if (!isBrowser() || typeof authStorage?.getSessionSnapshot !== 'function') return null;
+  const session = authStorage.getSessionSnapshot();
+  if (!session.token || !session.sellerId) return null;
+  const inMemory = entries.get(sessionKey(session))?.profile;
+  if (inMemory && inMemory.id === session.sellerId) return inMemory;
+  if (typeof sessionStorage === 'undefined') return null;
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(PROFILE_SNAPSHOT_CACHE_KEY) ?? 'null');
+    return cached?.sellerId === session.sellerId && cached?.generation === session.generation
+      ? (cached.profile as ProfileResponse)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function isWhatsAppReady(status: WhatsAppProvisioningStatus | null | undefined): boolean {
@@ -145,6 +177,7 @@ export function fetchSellerProfile(
 
     if (profile?.name) authStorage.setSession(session.token!, session.sellerId!, profile.name);
     if (profile?.whatsappStatus) cacheWhatsAppStatus(profile.whatsappStatus);
+    if (profile) cacheProfileSnapshot(profile);
     currentEntry.profile = profile;
     currentEntry.fetchedAt = Date.now();
     if (profile) notifyProfile(currentEntry, profile);

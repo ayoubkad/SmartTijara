@@ -45,16 +45,16 @@ export function CustomerPhoneNumbers({
       {rows.map((row) => (
         <div key={row.label}>
           <dt className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <span>{row.label}</span>
+            <bdi>{row.label}</bdi>
             {row.label === t("customers.ui.telephone_de_livraison") && deliveryOrder && (
-              <span>{t("customers.ui.derniere_commande")}</span>
+              <bdi>{t("customers.ui.derniere_commande")}</bdi>
             )}
           </dt>
           <dd aria-busy={row.busy}
-            className="mt-1 flex min-h-11 items-center justify-between gap-2 rounded-lg border border-border bg-white py-1 ps-3 pe-1">
-            <span className={`min-w-0 flex-1 break-words tabular-nums text-start ${row.phone ? 'font-medium text-foreground' : 'text-muted-foreground'}`}>
+            className="mt-1 flex min-h-11 items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] py-1 ps-3 pe-1">
+            <span className={`min-w-0 flex-1 tabular-nums text-start ${row.phone ? 'font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap' : 'text-slate-500 dark:text-slate-300'}`}>
               {row.phone ? (
-                <span dir="ltr" className="inline-block">{row.phone.display}</span>
+                <span dir="ltr" className="inline-block whitespace-nowrap tabular-nums [unicode-bidi:isolate]">{row.phone.display}</span>
               ) : (
                 row.missing
               )}

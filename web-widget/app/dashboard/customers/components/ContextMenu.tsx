@@ -98,7 +98,7 @@ export function ContextMenu({
     });
   }
 
-  const displayName = customerName || (instagramUsername ? `@${instagramUsername}` : phone ? maskPhone(phone) : 'Client');
+  const displayName = customerName || (instagramUsername ? `@${instagramUsername}` : phone ? t('customers.identity.phone', { digits: phone.slice(-4) }) : t('customers.ui.client'));
 
   return (
     <ActionMenu

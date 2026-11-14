@@ -1306,11 +1306,7 @@ class OrderServiceTest {
             "CANCELLED, CONFIRMED",
             "CANCELLED, SHIPPED",
             "CANCELLED, DELIVERED",
-            "SHIPPED, CONFIRMED",
-            "SHIPPED, CANCELLED",
-            "DELIVERED, CONFIRMED",
-            "DELIVERED, SHIPPED",
-            "DELIVERED, CANCELLED"
+            "DELIVERED, SHIPPED"
     })
     @DisplayName("Invalid lifecycle transitions are strictly rejected and produce zero side effects")
     void invalidLifecycleTransitions_rejectedWithZeroSideEffects(OrderStatus from, OrderStatus to) {

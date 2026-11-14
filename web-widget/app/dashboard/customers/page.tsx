@@ -11,7 +11,7 @@ import { requestWhatsAppReconnect } from '@/lib/whatsappConnectivity';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { customerOrderQueryKey } from '@/lib/customerOrders';
 import { refreshQueriesAfterCurrentFetch } from '@/lib/refreshQueue';
-import { fetchSellerProfile, PROFILE_REFRESH_EVENT, type ProfileRefreshDetail } from '@/lib/sellerProfile';
+import { fetchSellerProfile, getCachedSellerProfile, PROFILE_REFRESH_EVENT, type ProfileRefreshDetail } from '@/lib/sellerProfile';
 
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -23,12 +23,12 @@ import {
   Loader2,
   MessageCircle,
   PauseCircle,
+  Plus,
   RefreshCw,
   Search,
   Send,
   SlidersHorizontal,
   UserCheck,
-  UserPlus,
   X,
 } from 'lucide-react';
 import {
@@ -72,7 +72,6 @@ import { isInstagramConversation, conversationDisplayName } from './utils/conver
 import { toastSuccess } from '@/lib/appToast';
 import { Button, Select } from '@/components/ui/commerce';
 import { ComposerGlass } from './components/ComposerGlass';
-import { WorkspaceHeaderAction } from './components/WorkspaceHeaderAction';
 import { formatConversationCount } from './utils/formatConversationCount';
 
 const MAX_MESSAGES_IN_MEMORY = 200;
@@ -262,7 +261,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
   const queryClient = useQueryClient();
 
   const {
-    ready, activeChannel, activeChannelRef, activeStatus, setActiveStatus, conversations,
+    ready, initialized, activeChannel, activeChannelRef, activeStatus, setActiveStatus, conversations,
     selectedId, setSelectedId, page, hasMore, isLoadingList, searchQuery, setSearchQuery,
     counts, error, setError, loadConversations, loadCounts, changeChannel, updateConversation, updateMessagePreview, reconcileAfterConnect, removeConversation,
   } = useChannelConversations(session);
@@ -306,11 +305,21 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
   activeCustomerContextRef.current = activeCustomerContext;
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isContextOpen, setIsContextOpen] = useState(false);
+  const [isDesktopPanelVisible, setIsDesktopPanelVisible] = useState(true);
   const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
+  const initialCachedProfile = typeof getCachedSellerProfile === 'function' ? getCachedSellerProfile() : null;
   const [isConversationActionPending, setIsConversationActionPending] = useState(false);
   const [channelAiState, setChannelAiState] = useState<{ whatsappAiEnabled: boolean; instagramAiEnabled: boolean }>({
-    whatsappAiEnabled: true,
-    instagramAiEnabled: true,
+    whatsappAiEnabled: initialCachedProfile?.whatsappAiEnabled ?? true,
+    instagramAiEnabled: initialCachedProfile?.instagramAiEnabled ?? true,
+  });
+  const retainedListByChannelRef = useRef<{ WHATSAPP: ConversationSummary[]; INSTAGRAM: ConversationSummary[] }>({
+    WHATSAPP: [],
+    INSTAGRAM: [],
+  });
+  const hasLoadedChannelOnceRef = useRef<{ WHATSAPP: boolean; INSTAGRAM: boolean }>({
+    WHATSAPP: false,
+    INSTAGRAM: false,
   });
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -333,7 +342,9 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
     setActiveCustomerContext(null);
     deletedConversationIds.current.clear();
     seenStreamMessageKeys.current.clear();
-  }, [session]);
+    retainedListByChannelRef.current = { WHATSAPP: [], INSTAGRAM: [] };
+    hasLoadedChannelOnceRef.current = { WHATSAPP: false, INSTAGRAM: false };
+  }, [session.sellerId, session.generation]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -362,7 +373,8 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
       controller.abort();
       window.removeEventListener(PROFILE_REFRESH_EVENT, onProfileRefresh);
     };
-  }, [session]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.sellerId, session.generation]);
 
   const isConversationChannelAiPaused = useCallback(
     (conversation: ConversationSummary | null | undefined) => {
@@ -871,7 +883,13 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
     if (selectedConversation) handleDeleteCustomerPrompt(selectedConversation);
   }, [selectedConversation, handleDeleteCustomerPrompt]);
 
-  const showContext = useCallback(() => setIsContextOpen(true), []);
+  const showContext = useCallback(() => {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(min-width: 1280px)').matches) {
+      setIsDesktopPanelVisible((prev) => !prev);
+      return;
+    }
+    setIsContextOpen(true);
+  }, []);
   const hideContext = useCallback(() => setIsContextOpen(false), []);
   const showCustomerList = useCallback(() => {
     const container = messagesContainerRef.current;
@@ -895,17 +913,11 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
 
   return (
       <div className={`commerce-conversations ${styles.workspace}`} data-view={mobileView}>
-        <WorkspaceHeaderAction title={t('customers.ui.conversations')}>
-          {activeChannel === 'WHATSAPP' && <button type="button" onClick={() => setIsNewCustomerOpen(true)} className={styles.newCustomer} data-view={mobileView} aria-label={t("customers.ui.nouveau_client")}>
-            <UserPlus className="h-4 w-4" /><span className="hidden sm:inline">{t("customers.ui.nouveau_client")}</span>
-          </button>}
-        </WorkspaceHeaderAction>
-
         {ready && (activeChannel === 'INSTAGRAM' ? !instagram.isLoading && (instagram.isError || instagram.data?.status !== 'CONNECTED') : !isWhatsAppLoading && (!canSendWhatsApp || isWhatsAppError)) && (
           <div className={styles.connectionNotice} role="status">
             <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{channelLabel(activeChannel)} {activeChannel === 'INSTAGRAM' && instagram.data?.status === 'TOKEN_EXPIRED' ? t("customers.ui.a_expire") : t("customers.ui.est_deconnecte")}{t("customers.ui.lhistorique_reste_disponible")}</span>
-            <Link href={activeChannel === 'INSTAGRAM' ? '/dashboard/settings#instagram-integration' : '/dashboard/settings#whatsapp-settings-title'}>{t("customers.ui.reconnecter")}</Link>
+            <Link href={activeChannel === 'INSTAGRAM' ? '/dashboard/settings#instagram-integration' : '/dashboard/settings#whatsapp-integration'}>{t("customers.ui.reconnecter")}</Link>
           </div>
         )}
 
@@ -944,14 +956,28 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
             />
         )}
 
-        <div className={`${styles.columns} min-h-0 flex-1`}>
+        <div className={`${styles.columns} min-h-0 flex-1`} data-context-pane={Boolean(selectedConversation && isDesktopPanelVisible)}>
           <aside className={styles.listPane}>
-            <ChannelTabs
-              channel={activeChannel}
-              onChange={changeChannel}
-              whatsappAiEnabled={channelAiState.whatsappAiEnabled}
-              instagramAiEnabled={channelAiState.instagramAiEnabled}
-            />
+            <div className={styles.listTopHeader}>
+              <ChannelTabs
+                channel={activeChannel}
+                onChange={changeChannel}
+                whatsappAiEnabled={channelAiState.whatsappAiEnabled}
+                instagramAiEnabled={channelAiState.instagramAiEnabled}
+              />
+              {activeChannel === 'WHATSAPP' && (
+                <button
+                  type="button"
+                  onClick={() => setIsNewCustomerOpen(true)}
+                  className={styles.newCustomer}
+                  aria-label={t("customers.ui.nouveau_client")}
+                  title={t("customers.ui.nouveau_client")}
+                >
+                  <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className={styles.newCustomerLabel}>{t("customers.ui.nouveau_client")}</span>
+                </button>
+              )}
+            </div>
             <div id="channel-conversations" role="tabpanel" aria-labelledby={`channel-tab-${activeChannel.toLowerCase()}`} className={styles.listPanel}>
             <div className={styles.listToolbar}>
               <div className={styles.searchControls}>
@@ -985,6 +1011,28 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                   />
                 </div>
               </div>
+              {/* Filter Chips */}
+              <div className={styles.filterChips} role="group" aria-label={t("customers.ui.filtrer_les_conversations")}>
+                {TABS.map((tab) => {
+                  const isActive = activeStatus === tab.value;
+                  const countVal = counts?.[tab.countKey];
+                  return (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setActiveStatus(tab.value)}
+                      className={styles.filterChip}
+                      data-active={isActive}
+                    >
+                      <span>{t(tab.label)}</span>
+                      {typeof countVal === 'number' && (
+                        <span className={styles.filterChipCount}>{formatNumber(countVal)}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
               <div className={styles.listMeta}>
                 <div className={styles.listSummary}>
                   <p>{activeStatus !== 'ALL' && <>{t(TABS.find(tab => tab.value === activeStatus)?.label ?? 'customers.ui.tous')}<span aria-hidden="true">·</span></>}{formatConversationCount(counts?.[TABS.find(tab => tab.value === activeStatus)!.countKey] ?? conversations.length, locale, t)}</p>
@@ -1001,41 +1049,58 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
             </div>
 
             <div className="min-h-0 flex-1">
-              {isLoadingList && conversations.length === 0 ? (
-                  <LoadingState label={t("customers.ui.chargement_des_conversations")} />
-              ) : filteredConversations.length === 0 ? (
-                  searchQuery ? (
-                      <div className="flex h-full items-center justify-center px-6 py-10 text-center text-sm font-semibold text-muted-foreground">
-                        {t("customers.search.empty", { query: searchQuery })}
-                      </div>
+              {(() => {
+                if (ready && !isLoadingList) {
+                  hasLoadedChannelOnceRef.current[activeChannel] = true;
+                  retainedListByChannelRef.current[activeChannel] = filteredConversations;
+                }
+                const retained = retainedListByChannelRef.current[activeChannel];
+                const isInitialChannelLoad = isLoadingList && !hasLoadedChannelOnceRef.current[activeChannel] && conversations.length === 0;
+                const displayedList =
+                  isLoadingList && conversations.length === 0 && retained.length > 0
+                    ? retained
+                    : filteredConversations;
+
+                if (isInitialChannelLoad || (!initialized && displayedList.length === 0)) {
+                  return <LoadingState label={t("customers.ui.chargement_des_conversations")} />;
+                }
+                if (displayedList.length === 0) {
+                  return searchQuery ? (
+                    <div className="flex h-full items-center justify-center px-6 py-10 text-center text-sm font-semibold text-muted-foreground">
+                      {t("customers.search.empty", { query: searchQuery })}
+                    </div>
                   ) : (
-                      <EmptyState channel={activeChannel} />
-                  )
-              ) : (
-                  <Virtuoso
-                      data={filteredConversations}
+                    <EmptyState channel={activeChannel} />
+                  );
+                }
+                return (
+                  <div className={`h-full transition-opacity duration-150 ${isLoadingList && conversations.length === 0 ? 'opacity-70' : 'opacity-100'}`}>
+                    <Virtuoso
+                      data={displayedList}
                       style={{ height: '100%' }}
                       endReached={searchQuery ? undefined : loadNextPage}
                       computeItemKey={(_, conversation) => conversationIdKey(conversation.id)}
                       itemContent={(_, conversation) => (
-                          <ConversationRow
-                              conversation={conversation}
-                              isSelected={conversationIdKey(conversation.id) === conversationIdKey(selectedId)}
-                              isChannelAiPaused={isConversationChannelAiPaused(conversation)}
-                              onSelect={handleSelectCustomer}
-                              onEditCustomer={handleEditCustomer}
-                              onDeleteCustomer={handleDeleteCustomerPrompt}
-                          />
+                        <ConversationRow
+                          conversation={conversation}
+                          isSelected={conversationIdKey(conversation.id) === conversationIdKey(selectedId)}
+                          isChannelAiPaused={isConversationChannelAiPaused(conversation)}
+                          onSelect={handleSelectCustomer}
+                          onEditCustomer={handleEditCustomer}
+                          onDeleteCustomer={handleDeleteCustomerPrompt}
+                        />
                       )}
                       components={{
                         Footer: () => hasMore && !searchQuery ? (
-                            <div className="flex justify-center py-4">
-                              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                            </div>
+                          <div className="flex justify-center py-4">
+                            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                          </div>
                         ) : null,
                       }}
-                  />
-              )}
+                    />
+                  </div>
+                );
+              })()}
             </div>
             </div>
           </aside>
@@ -1068,7 +1133,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                       data-composer={hasComposer}
                       className={`custom-scrollbar pt-4 ${styles.messages}`}
                   >
-                    {isLoadingDetail ? (
+                    {isLoadingDetail && messages.length === 0 ? (
                         <LoadingState label={t("customers.ui.chargement_de_lhistorique")} />
                     ) : (
                         <div className={styles.messageThread}>
@@ -1096,7 +1161,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                             );
                           })}
                           {messages.length === 0 && (
-                              <div className="rounded-lg border border-border bg-white p-6 text-center text-sm font-semibold text-muted-foreground">
+                              <div className="rounded-lg border border-border bg-card p-6 text-center text-sm font-semibold text-muted-foreground">
                                 {t("customers.ui.les_messages_de_cette_conversation_apparaitront_ici")}</div>
                           )}
                         </div>
@@ -1139,7 +1204,7 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                         </div>}
                       </form>
                   ) : selectedConversation.status === 'RESOLVED' ? (
-                      <div className={styles.bottomBar}>
+                      <div className={`${styles.bottomBar} bg-slate-50/90 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/10`}>
                         <div className={`${styles.desktopAiHint} text-success`}>
                           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                           {t("customers.ui.conversation_resolue")}</div>
@@ -1155,19 +1220,23 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                           <span>{t("customers.ui.ai_paused_banner")}</span>
                         </div>
                         <div className={styles.bottomBarActions}>
-                          <Link href="/dashboard/settings#channel-connections" className={styles.settingsShortcut}>
-                            {t("navigation.settings")}
-                          </Link>
-                          <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
+                          <Button variant="secondary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
                               className={styles.mobileTakeover}>
                             {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
-                            {t("customers.ui.prendre_en_charge")}</Button>
+                            {t("customers.ui.prendre_en_charge")}
+                          </Button>
+                          <Link
+                            href={isInstagram ? '/dashboard/settings#instagram-integration' : '/dashboard/settings#whatsapp-integration'}
+                            className={`ui-button ui-button--primary ${styles.mobileTakeover}`}
+                          >
+                            {t("customers.ui.reactiver_lia")}
+                          </Link>
                         </div>
                       </div>
                   ) : (
-                      <div className={styles.bottomBar}>
+                      <div className={`${styles.bottomBar} bg-slate-50/90 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/10`}>
                         <div className={styles.desktopAiHint}>
-                          {isInstagram && selectedConversation.status !== 'AI_HANDLING' ? <><UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />{t("customers.ui.prenez_en_charge_cette_conversation_pour_repondre")}</> : <><Bot className="h-4 w-4 shrink-0 text-ai" aria-hidden="true" />{t("customers.ui.lia_gere_actuellement_cette_conversation")}</>}
+                          {isInstagram && selectedConversation.status !== 'AI_HANDLING' ? <><UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />{t("customers.ui.prenez_en_charge_cette_conversation_pour_repondre")}</> : <><Bot className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />{t("customers.ui.lia_gere_actuellement_cette_conversation")}</>}
                         </div>
                         <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
                             className={styles.mobileTakeover}>
@@ -1178,6 +1247,17 @@ function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
                 </>
             )}
           </section>
+          {selectedConversation && isDesktopPanelVisible && (
+            <CustomerContextDialog
+              key={`inline-${selectedConversation.id}`}
+              mode="inline"
+              conversation={selectedConversation}
+              isChannelAiPaused={isConversationChannelAiPaused(selectedConversation)}
+              onClose={() => setIsDesktopPanelVisible(false)}
+              onEditCustomer={handleEditSelectedCustomer}
+              onDeleteCustomer={handleDeleteSelectedCustomer}
+            />
+          )}
           {isContextOpen && selectedConversation && <CustomerContextDialog
             key={selectedConversation.id}
             conversation={selectedConversation}

@@ -5,7 +5,7 @@ import { useI18n } from '@/lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Instagram, Loader2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Badge, Button } from '@/components/ui/commerce';
+import { Badge, Button, Switch } from '@/components/ui/commerce';
 import api, { authStorage, longRunningApi } from '@/lib/api';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { useInstagramIntegration } from '@/hooks/useInstagramIntegration';
@@ -117,11 +117,22 @@ export function InstagramSettingsControls({
 
   return <section id="instagram-integration" className="ui-card mb-6 flex flex-wrap items-center justify-between gap-3 p-4" aria-labelledby="instagram-settings-title">
     <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
-      <Instagram className="mt-0.5 h-5 w-5 shrink-0 text-foreground" aria-hidden="true" />
+      <div className="flex w-9 h-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-primary dark:text-emerald-400">
+        <Instagram className="h-4.5 w-4.5" aria-hidden="true" />
+      </div>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 id="instagram-settings-title" className="text-base font-semibold">Instagram</h2>
-          {data && <Badge tone={connected ? 'communication' : data.status === 'DISCONNECTED' || !data.enabled ? 'neutral' : 'warning'}>{instagramStatusLabel(data, translate)}</Badge>}
+          <h2 id="instagram-settings-title" className="text-base font-semibold text-foreground">Instagram</h2>
+          {data && (
+            connected ? (
+              <Badge tone="success">
+                <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+                {instagramStatusLabel(data, translate)}
+              </Badge>
+            ) : (
+              <Badge tone={data.status === 'DISCONNECTED' || !data.enabled ? 'neutral' : 'warning'}>{instagramStatusLabel(data, translate)}</Badge>
+            )
+          )}
         </div>
         {data?.username ? <p className="mt-1 break-all text-sm text-muted-foreground" dir="ltr">@{data.username}</p> : !isLoading && !isError && <p className="mt-1 text-sm text-muted-foreground">{translate('integrations.instagram.accountHint')}</p>}
         {isLoading && <p className="mt-1 text-sm text-muted-foreground" role="status">{translate('integrations.checking')}</p>}
@@ -131,9 +142,9 @@ export function InstagramSettingsControls({
       </div>
     </div>
     <div className="flex flex-wrap items-center gap-2">
-      {isError ? <Button className="min-h-11" onClick={() => void refetch()}>{translate('integrations.retry')}</Button> : connected ? (
-        <Button className="min-h-11" disabled={!!pending} onClick={() => void disconnect()}>{pending === 'disconnect' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}{pending === 'disconnect' ? translate('integrations.disconnecting') : translate('integrations.instagram.disconnect')}</Button>
-      ) : <Button variant="primary" className="min-h-11" disabled={isLoading || !data?.enabled || !!pending || (unifiedActive && !data.unifiedEnabled)} onClick={() => void connect()}>
+      {isError ? <Button className="min-h-10" onClick={() => void refetch()}>{translate('integrations.retry')}</Button> : connected ? (
+        <Button className="min-h-10" disabled={!!pending} onClick={() => void disconnect()}>{pending === 'disconnect' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}{pending === 'disconnect' ? translate('integrations.disconnecting') : translate('integrations.instagram.disconnect')}</Button>
+      ) : <Button variant="primary" className="min-h-10" disabled={isLoading || !data?.enabled || !!pending || (unifiedActive && !data.unifiedEnabled)} onClick={() => void connect()}>
         {(pending === 'connect' || pending === 'unified') && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {pending === 'connect' || pending === 'unified' ? translate('auth.loggingIn') : data?.status && data.status !== 'DISCONNECTED' ? translate('integrations.instagram.reconnect') : translate('integrations.instagram.connect')}
       </Button>}
@@ -142,17 +153,17 @@ export function InstagramSettingsControls({
       <div className={`w-full border-t pt-3 mt-1 flex flex-wrap items-center justify-between gap-3 transition-colors ${
         aiEnabled
           ? 'border-border/60'
-          : 'rounded-lg bg-amber-50/30 border-amber-100/80 px-3 pb-2.5'
+          : 'rounded-lg bg-amber-50/40 border-amber-200/70 dark:bg-amber-500/10 dark:border-amber-500/25 px-3 pb-2.5'
       }`}>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-semibold text-foreground">
               {translate('settings.channelAi.title')}
             </span>
-            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ${
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${
               aiEnabled
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
-                : 'bg-amber-50 text-amber-800 border border-amber-200/90'
+                ? 'bg-[var(--badge-success-bg)] text-[var(--badge-success-text)] border-[var(--badge-success-border)]'
+                : 'bg-amber-50 text-amber-800 border-amber-200/90 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25'
             }`}>
               <span
                 aria-hidden="true"
@@ -165,24 +176,12 @@ export function InstagramSettingsControls({
             {translate('settings.channelAi.instagramHint')}
           </p>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={aiEnabled}
-          aria-label={translate('settings.channelAi.toggleAria')}
-          disabled={isTogglingAi}
-          onClick={() => onToggleAi(!aiEnabled)}
-          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#0F3D3E] focus:ring-offset-2 disabled:opacity-50 ${
-            aiEnabled ? 'bg-[#0F3D3E]' : 'bg-slate-300'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-              aiEnabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
-            }`}
-          />
-        </button>
+        <Switch
+          checked={aiEnabled}
+          loading={isTogglingAi}
+          onCheckedChange={onToggleAi}
+          ariaLabel={translate('settings.channelAi.toggleAria')}
+        />
       </div>
     )}
     {showMigration && migration && <div className="w-full border-t border-border pt-3" aria-labelledby="instagram-unified-title">

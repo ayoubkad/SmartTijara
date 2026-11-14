@@ -222,11 +222,7 @@ class OrderLifecyclePostgresIntegrationTest {
     // --- T6-T12: Invalid transitions rejected with zero side effects ---
     @ParameterizedTest(name = "Disallowed {0} -> {1}")
     @CsvSource({
-            "SHIPPED, CONFIRMED",
-            "SHIPPED, CANCELLED",
-            "DELIVERED, CONFIRMED",
             "DELIVERED, SHIPPED",
-            "DELIVERED, CANCELLED",
             "CANCELLED, CONFIRMED",
             "CANCELLED, SHIPPED",
             "CANCELLED, DELIVERED"

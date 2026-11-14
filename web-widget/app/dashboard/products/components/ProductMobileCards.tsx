@@ -62,9 +62,13 @@ export function ProductMobileCards({ products, onEdit, onDelete }: {
             </div>
             <p className="commerce-product-card__price">{formatCurrency(product.price || 0)}</p>
             <div className="commerce-product-card__footer">
-              <Badge tone={product.stockQuantity > 0 ? 'success' : 'danger'}>
-                <DashboardGlyph name={product.stockQuantity > 0 ? 'stock-status' : 'alert'} className="h-4 w-4 shrink-0" />
-                {product.stockQuantity > 0 ? t('products.stock.available') : t('products.stock.shortOut')}
+              <Badge tone={(product.stockQuantity ?? 0) > 0 ? ((product.stockQuantity ?? 0) <= 5 ? 'warning' : 'success') : 'danger'}>
+                <DashboardGlyph name={(product.stockQuantity ?? 0) > 5 ? 'stock-status' : 'alert'} className="h-4 w-4 shrink-0" />
+                {(product.stockQuantity ?? 0) === 0
+                  ? t('products.stock.shortOut')
+                  : (product.stockQuantity ?? 0) <= 5
+                    ? t('products.stock.low')
+                    : t('products.stock.available')}
               </Badge>
               {product.stockQuantity != null && (
                 <span className="commerce-product-card__quantity">{t('products.quantity', { count: formatNumber(product.stockQuantity) })}</span>
