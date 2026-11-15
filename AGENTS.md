@@ -82,3 +82,6 @@ SmartTijara is a multi-tenant omnichannel AI sales platform (WhatsApp via Evolut
 ### 6. Privacy-Safe Logging & Frontend Conventions
 - Never log JWTs, secrets, or raw customer phone numbers/messages at `INFO`. In Java, sanitize external values via `LogSanitizer.sanitize(input)` and guard PII debug logs with `if (log.isDebugEnabled())`. In Python, active customer turn contexts suppress log records unless emitted with `extra={"safe_ai_trace": True}`.
 - In `web-widget`, all user-visible copy must go through the i18n catalog (`ar`/`fr`) so `npm run check:localization` passes. Backend timestamps must be ISO-8601 UTC strings with `Z` suffix.
+
+## CodeScene MCP Safeguard (CodeHealth MCP)
+After changing code, run `codescene:code_health_review` and `codescene:code_health_score` on all modified or newly added files. Never degrade Code Health scores: if Code Health drops or new issues appear, refactor until resolved and re-verify. Before finalizing changes, run `codescene:pre_commit_code_health_safeguard` and only stop when quality gates pass.
