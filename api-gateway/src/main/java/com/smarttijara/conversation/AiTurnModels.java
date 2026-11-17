@@ -129,11 +129,7 @@ final class AiTurnModels {
     }
 
     static boolean isConversationEligible(Conversation conversation) {
-        if (!conversation.isInstagram()) {
-            return false;
-        }
-        String status = conversation.getStatus();
-        return MessageClassifier.AI_HANDLING.equals(status) || MessageClassifier.HOT_LEAD.equals(status);
+        return conversation.isInstagram() && MessageClassifier.isAiManagedStatus(conversation.getStatus());
     }
 
     static boolean isValidClassification(String classification) {

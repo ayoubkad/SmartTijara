@@ -455,7 +455,8 @@ class InstagramConversationServiceTest {
     private ConversationMessage row(long id, String mid) {
         ConversationMessage message = mock(ConversationMessage.class);
         when(message.getId()).thenReturn(id);
-        when(message.toChatMessage()).thenReturn(new ConversationDTOs.ChatMessage(mid, "CUSTOMER", "Message", receivedAt, null));
+        when(message.toChatMessage()).thenReturn(new ConversationDTOs.ChatMessage(
+                mid, "CUSTOMER", "Message", receivedAt, null, null, null, null, null, null, null, null, null));
         return message;
     }
 

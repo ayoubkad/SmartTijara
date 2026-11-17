@@ -21,6 +21,12 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
 
     Optional<Product> findFirstBySellerIdAndNameIgnoreCase(UUID sellerId, String name);
 
+    @Query("select p.stockQuantity from Product p where p.sellerId = :sellerId and p.id = :productId")
+    Optional<Integer> findCurrentStockQuantity(
+            @Param("sellerId") UUID sellerId,
+            @Param("productId") UUID productId
+    );
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Product p where p.id = :id")
     Optional<Product> findByIdForUpdate(@Param("id") UUID id);

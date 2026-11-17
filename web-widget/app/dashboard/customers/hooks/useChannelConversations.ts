@@ -25,6 +25,20 @@ export interface ChannelContext {
 const emptyContext = (): ChannelContext => ({ status: 'ALL', search: '', conversations: [], selectedId: null, page: 0, hasMore: false, counts: null, initialized: false, loading: true, error: null });
 const emptyContexts = () => ({ WHATSAPP: emptyContext(), INSTAGRAM: emptyContext() });
 
+function bindNavigationListeners(onSync: () => void): () => void {
+  window.addEventListener('popstate', onSync);
+  window.addEventListener('smarttijara:query-sync', onSync);
+  return () => {
+    window.removeEventListener('popstate', onSync);
+    window.removeEventListener('smarttijara:query-sync', onSync);
+  };
+}
+
+function abortAndClear(controllers: Map<unknown, AbortController>) {
+  controllers.forEach(controller => controller.abort());
+  controllers.clear();
+}
+
 /** One shared chat screen, with independently cached browsing state for each platform. */
 export function useChannelConversations(session: SessionSnapshot) {
   const sessionKey = `${session.sellerId}:${session.generation}`;
@@ -107,19 +121,15 @@ export function useChannelConversations(session: SessionSnapshot) {
       if (initial) writeNavigation(channel, contextsRef.current[channel], true);
     };
     void readNavigation(true);
-    const onPopState = () => { void readNavigation(false); };
-    window.addEventListener('popstate', onPopState);
+    const unbindNavigation = bindNavigationListeners(() => { void readNavigation(false); });
     return () => {
       active = false;
       navigationRequest.current?.abort();
       listRequest.current?.abort();
-      requests.forEach(controller => controller.abort());
-      requests.clear();
-      reconciliations.forEach(controller => controller.abort());
-      reconciliations.clear();
-      missingSummaries.forEach(controller => controller.abort());
-      missingSummaries.clear();
-      window.removeEventListener('popstate', onPopState);
+      abortAndClear(requests);
+      abortAndClear(reconciliations);
+      abortAndClear(missingSummaries);
+      unbindNavigation();
     };
   }, [session, sessionKey, patch, writeNavigation]);
 

@@ -64,6 +64,7 @@ public class OrderService {
     private CheckoutContextService checkoutContext;
     private WhatsAppPurchaseService whatsAppPurchases;
     private OrderItemPreparationService itemPreparation;
+    private OrderConfirmationEffects confirmationEffects;
 
     @Autowired
     public void setItemPreparation(OrderItemPreparationService itemPreparation) {
@@ -83,6 +84,11 @@ public class OrderService {
     @Autowired
     public void setSellerOrderNotifications(SellerOrderNotificationService sellerOrderNotifications) {
         this.sellerOrderNotifications = sellerOrderNotifications;
+    }
+
+    @Autowired(required = false)
+    public void setOrderConfirmationEffects(OrderConfirmationEffects confirmationEffects) {
+        this.confirmationEffects = confirmationEffects;
     }
 
     @Autowired
@@ -137,7 +143,8 @@ public class OrderService {
     private OrderCreationExecutor creationExecutor() {
         return new OrderCreationExecutor(new OrderCreationExecutor.CreationDependencies(
                 orderRepository, orderItemRepository, productRepository, conversationRepository,
-                redisTemplate, itemPreparation, whatsAppPurchases, sellerOrderNotifications, this));
+                redisTemplate, itemPreparation, whatsAppPurchases, sellerOrderNotifications,
+                confirmationEffects, this));
     }
 
     <T> T executeInTransaction(Supplier<T> action) {

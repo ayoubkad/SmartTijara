@@ -388,7 +388,7 @@ final class WhatsAppPurchaseAuthorizer {
     }
 
     private void verifyConversationActiveAndEpoch(Conversation conversation, WhatsAppPurchaseService.ContextRequest request) {
-        if (!List.of(MessageClassifier.AI_HANDLING, MessageClassifier.HOT_LEAD).contains(conversation.getStatus())) {
+        if (!MessageClassifier.isAiManagedStatus(conversation.getStatus())) {
             throw WhatsAppPurchaseStore.rejected("CHECKOUT_STATE_CHANGED");
         }
         long current = readCurrentAiEpoch(request.sellerId(), request.conversationId());

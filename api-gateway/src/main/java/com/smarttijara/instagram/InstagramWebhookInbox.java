@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.smarttijara.conversation.ConversationDTOs;
 import com.smarttijara.conversation.ConversationMediaRepository;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.notification.SellerNotificationService;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -36,6 +37,7 @@ public class InstagramWebhookInbox {
     private final AtomicBoolean draining = new AtomicBoolean();
     private ConversationMediaRepository media;
     private InstagramIntegrationService integrations;
+    private SellerNotificationService sellerNotifications;
 
     @Autowired
     public void setIntegrations(InstagramIntegrationService integrations) {
@@ -45,6 +47,11 @@ public class InstagramWebhookInbox {
     @Autowired(required = false)
     public void setMedia(ConversationMediaRepository media) {
         this.media = media;
+    }
+
+    @Autowired(required = false)
+    public void setSellerNotifications(SellerNotificationService sellerNotifications) {
+        this.sellerNotifications = sellerNotifications;
     }
 
     private record EntryContext(
@@ -343,7 +350,7 @@ public class InstagramWebhookInbox {
         if (!properties.isEnabled() || !draining.compareAndSet(false, true)) return;
         try {
             new InstagramWebhookDrainer(new InstagramWebhookDrainer.DrainDependencies(
-                    jdbc, conversations, transactionManager, metrics, clock, media, integrations))
+                    jdbc, conversations, transactionManager, metrics, clock, media, integrations, sellerNotifications))
                     .drainBatch();
         } finally {
             draining.set(false);

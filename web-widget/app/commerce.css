@@ -553,6 +553,33 @@ html.dark .ui-badge[data-status="HOT_LEAD"] {
   background-color: #D4AF37 !important;
 }
 
+/* Emerald Confirmed Order Badge */
+.commerce-app [data-status="ORDER_CONFIRMED"],
+.ui-badge[data-status="ORDER_CONFIRMED"],
+[data-status="ORDER_CONFIRMED"].ui-badge {
+  background-color: #ECFDF5 !important;
+  color: #047857 !important;
+  border-color: rgba(16, 185, 129, 0.34) !important;
+}
+html.dark .commerce-app [data-status="ORDER_CONFIRMED"],
+html.dark .ui-badge[data-status="ORDER_CONFIRMED"] {
+  background-color: rgba(16, 185, 129, 0.16) !important;
+  color: #34D399 !important;
+  border-color: rgba(52, 211, 153, 0.34) !important;
+}
+.commerce-app [data-status="ORDER_CONFIRMED"] svg,
+.ui-badge[data-status="ORDER_CONFIRMED"] svg {
+  color: #059669 !important;
+}
+html.dark .commerce-app [data-status="ORDER_CONFIRMED"] svg,
+html.dark .ui-badge[data-status="ORDER_CONFIRMED"] svg {
+  color: #34D399 !important;
+}
+.commerce-app [data-status="ORDER_CONFIRMED"] span.rounded-full,
+.ui-badge[data-status="ORDER_CONFIRMED"] span.rounded-full {
+  background-color: #10B981 !important;
+}
+
 .commerce-app .ui-button--secondary:hover, .commerce-app .btn-premium:hover { border-color: hsl(var(--input)); }
 .commerce-app .sidebar-item { transition: background-color 180ms, color 180ms; }
 .commerce-app .commerce-metric, .commerce-app .commerce-icon-tile { --metric-accent: var(--muted-foreground); --metric-surface: var(--muted); }

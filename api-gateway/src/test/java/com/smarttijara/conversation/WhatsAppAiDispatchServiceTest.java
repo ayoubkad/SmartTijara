@@ -76,7 +76,7 @@ class WhatsAppAiDispatchServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"AI_HANDLING", "HOT_LEAD"})
+    @ValueSource(strings = {"AI_HANDLING", "HOT_LEAD", "ORDER_CONFIRMED"})
     void acceptedReplyIsRecordedOnlyAfterLockedEligibilityAndProviderAcceptance(String status) {
         conversation.setStatus(status);
         assertThat(service.dispatchWhatsAppAiReply(seller, phone, "Reply", null, null, false, id, 0L, AiReplyMetadata.LEGACY, "source-1")).isTrue();

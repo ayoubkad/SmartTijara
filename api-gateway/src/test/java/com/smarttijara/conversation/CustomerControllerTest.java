@@ -49,7 +49,8 @@ class CustomerControllerTest {
                 "AI_HANDLING",
                 0,
                 0,
-                Instant.now()
+                Instant.now(),
+                "WHATSAPP", null, null, null, null, null
         );
 
         when(conversationService.createCustomer(sellerId, "John Doe", "0658957078"))
@@ -73,7 +74,8 @@ class CustomerControllerTest {
                 "AI_HANDLING",
                 0,
                 0,
-                Instant.now()
+                Instant.now(),
+                "WHATSAPP", null, null, null, null, null
         );
         Page<ConversationDTOs.ConversationSummary> expectedPage = new PageImpl<>(List.of(summary));
 
@@ -98,7 +100,8 @@ class CustomerControllerTest {
                 "AI_HANDLING",
                 0,
                 0,
-                Instant.now()
+                Instant.now(),
+                "WHATSAPP", null, null, null, null, null
         );
 
         when(conversationService.getCustomer(sellerId, customerId)).thenReturn(expectedSummary);
@@ -123,7 +126,8 @@ class CustomerControllerTest {
                 "AI_HANDLING",
                 0,
                 0,
-                Instant.now()
+                Instant.now(),
+                "WHATSAPP", null, null, null, null, null
         );
 
         when(conversationService.updateCustomer(sellerId, customerId, "Updated Name", "0611111111"))

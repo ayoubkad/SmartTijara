@@ -274,7 +274,7 @@ class WhatsAppOutboundDispatcher {
 
     private static boolean isReplyEligibleStatus(Conversation conversation, WhatsAppReplyCommand cmd) {
         String status = conversation.getStatus();
-        if (MessageClassifier.AI_HANDLING.equals(status) || MessageClassifier.HOT_LEAD.equals(status)) {
+        if (MessageClassifier.isAiManagedStatus(status)) {
             return true;
         }
         return cmd.escalationNotice() && MessageClassifier.REQUIRES_ATTENTION.equals(status);

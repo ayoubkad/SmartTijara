@@ -105,10 +105,13 @@ function ListToolbar(props: {
             value={props.activeStatus}
             onValueChange={props.setActiveStatus}
             ariaLabel={t('customers.ui.filtrer_les_conversations')}
-            options={TABS.map((tab) => ({
-              value: tab.value,
-              label: `${t(tab.label)}${typeof props.counts?.[tab.countKey] === 'number' ? ` (${formatNumber(props.counts[tab.countKey])})` : ''}`,
-            }))}
+            options={TABS.map((tab) => {
+              const countVal = props.counts?.[tab.countKey];
+              return {
+                value: tab.value,
+                label: `${t(tab.label)}${typeof countVal === 'number' ? ` (${formatNumber(countVal)})` : ''}`,
+              };
+            })}
           />
         </div>
       </div>

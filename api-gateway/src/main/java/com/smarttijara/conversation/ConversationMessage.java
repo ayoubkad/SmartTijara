@@ -63,6 +63,6 @@ public class ConversationMessage {
         return new ConversationDTOs.ChatMessage(providerMessageId, role, displayed,
                 occurredAt, clientSideCorrelationId, deliveryStatus, generationOutcome, failureCategory,
                 metadata == null ? null : metadata.kind().name(), metadata == null ? null : metadata.subtype().name(),
-                metadata == null ? null : metadata.attachmentCount());
+                metadata == null ? null : metadata.attachmentCount(), null, null);
     }
 }

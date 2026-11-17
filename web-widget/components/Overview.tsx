@@ -73,6 +73,30 @@ const DEFAULT_METRICS = {
   trend_percentage: null,
 };
 
+const FEED_STATUS_META: Record<string, { descKey: string; badgeClass: string; Icon: React.ElementType }> = {
+  REQUIRES_ATTENTION: {
+    descKey: 'overview.feedCustomerWaiting',
+    badgeClass: 'border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400',
+    Icon: AlertTriangle,
+  },
+  HOT_LEAD: {
+    descKey: 'overview.feedHotLead',
+    badgeClass: 'border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400',
+    Icon: Flame,
+  },
+  ORDER_CONFIRMED: {
+    descKey: 'overview.feedOrderConfirmed',
+    badgeClass: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    Icon: ShoppingBag,
+  },
+};
+
+const DEFAULT_FEED_META = {
+  descKey: 'overview.feedAiActive',
+  badgeClass: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+  Icon: Bot,
+};
+
 export default function Overview() {
   const { t, locale, formatNumber, formatCurrency } = useI18n();
   const session = useAuthSession();
@@ -464,35 +488,16 @@ export default function Overview() {
               <ul className="divide-y divide-border/70">
                 {recentConversations.slice(0, 4).map((conv) => {
                   const isIg = conv.channel === 'INSTAGRAM';
-                  const isUrgent = conv.status === 'REQUIRES_ATTENTION';
-                  const isLead = conv.status === 'HOT_LEAD';
-                  const eventDesc = isUrgent
-                    ? t('overview.feedCustomerWaiting')
-                    : isLead
-                      ? t('overview.feedHotLead')
-                      : t('overview.feedAiActive');
+                  const feedMeta = FEED_STATUS_META[conv.status] ?? DEFAULT_FEED_META;
+                  const FeedIcon = feedMeta.Icon;
                   return (
                     <li key={`feed-${conv.id}`} className="py-2.5 first:pt-0 last:pb-0">
                       <Link
                         href={`/dashboard/customers?channel=${isIg ? 'INSTAGRAM' : 'WHATSAPP'}&selected=${encodeURIComponent(conv.id)}`}
                         className="group flex items-start gap-3 rounded-lg p-1.5 -mx-1.5 hover:bg-muted/60 transition-colors"
                       >
-                        <span
-                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
-                            isUrgent
-                              ? 'border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                              : isLead
-                                ? 'border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                                : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                          }`}
-                        >
-                          {isUrgent ? (
-                            <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-                          ) : isLead ? (
-                            <Flame className="h-4 w-4" aria-hidden="true" />
-                          ) : (
-                            <Bot className="h-4 w-4" aria-hidden="true" />
-                          )}
+                        <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${feedMeta.badgeClass}`}>
+                          <FeedIcon className="h-4 w-4" aria-hidden="true" />
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
@@ -509,7 +514,7 @@ export default function Overview() {
                             ) : (
                               <MessageCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
                             )}
-                            <span className="truncate">{eventDesc}</span>
+                            <span className="truncate">{t(feedMeta.descKey)}</span>
                           </div>
                         </div>
                       </Link>

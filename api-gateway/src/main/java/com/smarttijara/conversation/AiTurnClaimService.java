@@ -343,7 +343,8 @@ class AiTurnClaimService {
         Source first = fresh.get(0).source();
         UUID batchId = fresh.size() == 1 ? first.requestId() : UUID.randomUUID();
         claimDurableBatchSources(fresh, batchId);
-        if (MessageClassifier.HOT_LEAD.equals(classification)) {
+        if (MessageClassifier.HOT_LEAD.equals(classification)
+                && MessageClassifier.AI_HANDLING.equals(conversation.getStatus())) {
             conversation.setStatus(MessageClassifier.HOT_LEAD);
             store.repository().save(conversation);
         }

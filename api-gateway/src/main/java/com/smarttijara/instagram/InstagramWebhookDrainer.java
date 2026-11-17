@@ -3,6 +3,9 @@ package com.smarttijara.instagram;
 import com.smarttijara.conversation.ConversationDTOs;
 import com.smarttijara.conversation.ConversationMediaRepository;
 import com.smarttijara.conversation.ConversationService;
+import com.smarttijara.conversation.MessageClassifier;
+import com.smarttijara.notification.SellerNotificationDTOs.UrgentEscalationAlert;
+import com.smarttijara.notification.SellerNotificationService;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -33,7 +36,8 @@ final class InstagramWebhookDrainer {
             MeterRegistry metrics,
             Clock clock,
             ConversationMediaRepository media,
-            InstagramIntegrationService integrations
+            InstagramIntegrationService integrations,
+            SellerNotificationService sellerNotifications
     ) {}
 
     private record ClaimedInboxRow(long id, UUID integrationId, Map<String, Object> fields) {}
@@ -124,6 +128,20 @@ final class InstagramWebhookDrainer {
                 ((Timestamp) row.get("occurred_at")).toInstant(),
                 metadata);
         attachMediaIfPresent(row, sellerId, conversation, messageId);
+        maybeNotifyEscalation(sellerId, conversation, (String) row.get("content"));
+    }
+
+    private void maybeNotifyEscalation(
+            UUID sellerId, ConversationDTOs.ConversationSummary conversation, String content) {
+        if (deps.sellerNotifications() == null || conversation == null) {
+            return;
+        }
+        if (!MessageClassifier.REQUIRES_ATTENTION.equals(conversation.status())) {
+            return;
+        }
+        deps.sellerNotifications().recordUrgentEscalation(new UrgentEscalationAlert(
+                sellerId, conversation.id(), conversation.customerName(),
+                conversation.customerPhone(), "INSTAGRAM", "TAKEOVER", content));
     }
 
     private static InstagramSourceMetadata buildMetadata(Map<String, Object> row) {

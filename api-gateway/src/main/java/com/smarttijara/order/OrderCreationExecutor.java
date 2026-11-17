@@ -46,6 +46,7 @@ final class OrderCreationExecutor {
             OrderItemPreparationService itemPreparation,
             WhatsAppPurchaseService whatsAppPurchases,
             SellerOrderNotificationService sellerOrderNotifications,
+            OrderConfirmationEffects confirmationEffects,
             OrderService orderService
     ) {}
 
@@ -191,6 +192,7 @@ final class OrderCreationExecutor {
         decrementStockForOrder(idTimestamp, command);
         Order managedOrder = persistOrderItems(idTimestamp.orderId(), command.prepared().items());
         reserveConfirmedNotification(managedOrder);
+        applyConfirmationEffects(managedOrder, command.prepared().stockDemands());
         deps.orderService().runAfterCommit(() -> onOrderCreated(managedOrder));
 
         log.info("Order successfully created orderId={} orderNumber={} totalAmount={} MAD itemsCount={}",
@@ -221,8 +223,7 @@ final class OrderCreationExecutor {
     }
 
     private static boolean isEligibleAiConversation(Conversation current) {
-        return MessageClassifier.AI_HANDLING.equals(current.getStatus())
-                || MessageClassifier.HOT_LEAD.equals(current.getStatus());
+        return MessageClassifier.isAiManagedStatus(current.getStatus());
     }
 
     private boolean currentWhatsAppAiEpoch(OrderDTOs.CreateOrderRequest request) {
@@ -316,6 +317,13 @@ final class OrderCreationExecutor {
         // Its dispatcher sees it only after commit; retries of the same order return above.
         if (deps.sellerOrderNotifications() != null) {
             deps.sellerOrderNotifications().queueConfirmed(managedOrder.getSellerId(), managedOrder.getId());
+        }
+    }
+
+    private void applyConfirmationEffects(
+            Order managedOrder, List<OrderItemPreparationService.StockDemand> stockDemands) {
+        if (deps.confirmationEffects() != null) {
+            deps.confirmationEffects().onConfirmedOrderCreated(managedOrder, stockDemands);
         }
     }
 

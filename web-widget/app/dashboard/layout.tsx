@@ -67,6 +67,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           attentionCount={shell.attentionCount}
           requiresAttentionCount={shell.requiresAttentionCount}
           hotLeadsCount={shell.hotLeadsCount}
+          notifications={shell.notifications}
+          unreadNotificationCount={shell.unreadNotificationCount}
+          isNotificationsLoading={shell.isNotificationsLoading}
           isNotificationsOpen={shell.isNotificationsOpen}
           isAccountOpen={shell.isAccountOpen}
           notificationsRef={shell.notificationsRef}
@@ -78,6 +81,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           onOpenCommand={() => shell.setIsCommandOpen(true)}
           onToggleNotifications={shell.toggleNotifications}
           onCloseNotifications={() => shell.setIsNotificationsOpen(false)}
+          onSelectNotification={shell.handleSelectNotification}
+          onMarkNotificationRead={(id) => { void shell.markAsRead(id); }}
+          onMarkAllNotificationsRead={() => { void shell.markAllAsRead(); }}
           onToggleAccount={shell.toggleAccount}
           onCloseAccount={() => shell.setIsAccountOpen(false)}
           onLogout={shell.handleLogout}

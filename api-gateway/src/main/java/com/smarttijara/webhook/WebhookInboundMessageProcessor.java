@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.MessageClassifier;
+import com.smarttijara.notification.SellerNotificationDTOs.UrgentEscalationAlert;
+import com.smarttijara.notification.SellerNotificationService;
 import com.smarttijara.webhook.WebhookMediaExtractor.MediaMessageInfo;
 import java.time.Duration;
 import java.time.Instant;
@@ -14,6 +16,7 @@ import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
@@ -34,6 +37,12 @@ class WebhookInboundMessageProcessor {
     private final ConversationHistoryService conversationHistoryService;
     private final WhatsAppOnboardingSupport onboardingSupport;
     private final ObjectMapper objectMapper;
+    private SellerNotificationService sellerNotificationService;
+
+    @Autowired(required = false)
+    public void setSellerNotificationService(SellerNotificationService sellerNotificationService) {
+        this.sellerNotificationService = sellerNotificationService;
+    }
 
     record InboundBatch(UUID sellerId, EvolutionWebhookPayload payload, JsonNode rawWebhookNode, Instant sourceReceivedAt) {}
 
@@ -193,12 +202,23 @@ class WebhookInboundMessageProcessor {
         streamData.put("conversationStatus", conversationStatus);
         streamData.put("priorityDelta", String.valueOf(MessageClassifier.priorityDelta(conversationStatus)));
 
-        var inboundRouting = recordInboundRouting(new InboundRoutingSpec(
-                ctx, streamData.get("customerName"), messageTextForClassification, conversationStatus));
+        var routingSpec = new InboundRoutingSpec(
+                ctx, streamData.get("customerName"), messageTextForClassification, conversationStatus);
+        var inboundRouting = recordInboundRouting(routingSpec);
         streamData.put("conversationId", inboundRouting.conversationId().toString());
         streamData.put("aiEpoch", Long.toString(inboundRouting.aiEpoch()));
+        maybeNotifyInboundEscalation(routingSpec, inboundRouting.conversationId());
         dispatchAndReopen(new DispatchSpec(ctx, streamData, messageTextForClassification, whatsappAiEnabled));
         onboardingSupport.redis().opsForValue().set(keys.processedKey(), "1", WEBHOOK_IDEMPOTENCE_TTL);
+    }
+
+    private void maybeNotifyInboundEscalation(InboundRoutingSpec spec, UUID conversationId) {
+        if (sellerNotificationService == null || !MessageClassifier.REQUIRES_ATTENTION.equals(spec.conversationStatus())) {
+            return;
+        }
+        sellerNotificationService.recordUrgentEscalation(new UrgentEscalationAlert(
+                spec.ctx().sellerId(), conversationId, spec.customerName(), spec.ctx().senderPhone(),
+                "WHATSAPP", "TAKEOVER", spec.messageText()));
     }
 
     private static Map<String, String> initializeInboundStreamData(InboundContext ctx) {

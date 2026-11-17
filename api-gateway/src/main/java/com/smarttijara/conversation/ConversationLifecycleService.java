@@ -70,9 +70,7 @@ class ConversationLifecycleService {
 
     private void restoreReleasedStatus(Conversation conversation, UUID conversationId) {
         if (conversation.isInstagram()) {
-            conversation.setStatus(MessageClassifier.HOT_LEAD.equals(conversation.getPreviousStatus())
-                    ? MessageClassifier.HOT_LEAD
-                    : MessageClassifier.AI_HANDLING);
+            conversation.setStatus(MessageClassifier.restoreInstagramAiStatus(conversation.getPreviousStatus()));
             conversation.setPreviousStatus(null);
             conversation.setLastActivity(Instant.now());
             return;
@@ -323,9 +321,7 @@ class ConversationLifecycleService {
     private static String resolveAutoReleaseTargetStatus(Conversation conversation) {
         String previousStatus = conversation.getPreviousStatus();
         if (conversation.isInstagram()) {
-            return MessageClassifier.HOT_LEAD.equals(previousStatus)
-                    ? MessageClassifier.HOT_LEAD
-                    : MessageClassifier.AI_HANDLING;
+            return MessageClassifier.restoreInstagramAiStatus(previousStatus);
         }
         return previousStatus != null ? previousStatus : MessageClassifier.AI_HANDLING;
     }

@@ -310,6 +310,7 @@ export type ConversationStatus =
     | 'REQUIRES_ATTENTION'
     | 'HOT_LEAD'
     | 'AI_HANDLING'
+    | 'ORDER_CONFIRMED'
     | 'HUMAN_TAKEN'
     | 'RESOLVED';
 
@@ -397,6 +398,7 @@ export interface ConversationCounts {
   aiHandling: number;
   humanTaken: number;
   resolved: number;
+  orderConfirmed?: number;
 }
 
 // ─── Axios Instance ──────────────────────────────────────────────────────────
@@ -723,6 +725,57 @@ export async function updateOrderStatus(
     status,
     cancellationReason,
   });
+  return response.data;
+}
+
+// ─── Notifications ──────────────────────────────────────────────────────────
+
+export type SellerNotificationType = 'ORDER_CONFIRMED' | 'URGENT_ESCALATION' | 'LOW_STOCK';
+
+export interface SellerNotificationDTO {
+  id: string;
+  type: SellerNotificationType;
+  title: string;
+  body: string;
+  referenceId: string | null;
+  channel: string | null;
+  metadata?: Record<string, unknown> | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface NotificationsResponse {
+  notifications: SellerNotificationDTO[];
+  unreadCount: number;
+}
+
+export interface NotificationReadResponse {
+  notification: SellerNotificationDTO;
+  unreadCount: number;
+}
+
+export interface MarkAllReadResponse {
+  updatedCount: number;
+  unreadCount: number;
+}
+
+export async function listNotifications(limit = 30, signal?: AbortSignal): Promise<NotificationsResponse> {
+  const response = await api.get<NotificationsResponse>('/api/notifications', {
+    params: { limit },
+    signal,
+  });
+  return response.data;
+}
+
+export async function markNotificationRead(notificationId: string): Promise<NotificationReadResponse> {
+  const response = await api.patch<NotificationReadResponse>(
+    `/api/notifications/${encodeURIComponent(notificationId)}/read`,
+  );
+  return response.data;
+}
+
+export async function markAllNotificationsRead(): Promise<MarkAllReadResponse> {
+  const response = await api.post<MarkAllReadResponse>('/api/notifications/read-all');
   return response.data;
 }
 

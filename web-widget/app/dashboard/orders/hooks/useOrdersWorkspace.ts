@@ -251,9 +251,34 @@ function getDrawerActiveOrder(drawerOrderId: string | null, orders: OrderDTO[]):
   return orders.find((order) => order.id === drawerOrderId) ?? null;
 }
 
-function useOrderSelectionControls(orders: OrderDTO[]) {
-  const [drawerOrderId, setDrawerOrderId] = useState<string | null>(null);
+function readOrderIdQueryParam(): string | null {
+  if (typeof window === 'undefined' || !window.location?.search) return null;
+  const raw = new URLSearchParams(window.location.search).get('orderId');
+  return raw && raw.trim() ? raw.trim() : null;
+}
+
+function useOrderSelectionControls(orders: OrderDTO[], resetFiltersForDeepLink?: () => void) {
+  const [drawerOrderId, setDrawerOrderId] = useState<string | null>(readOrderIdQueryParam);
+  const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(readOrderIdQueryParam);
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
+
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const targetOrderId = readOrderIdQueryParam();
+      if (!targetOrderId) return;
+      resetFiltersForDeepLink?.();
+      setHighlightedOrderId(targetOrderId);
+      setDrawerOrderId(targetOrderId);
+    };
+    syncFromUrl();
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('smarttijara:query-sync', syncFromUrl);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('smarttijara:query-sync', syncFromUrl);
+    };
+  }, [resetFiltersForDeepLink]);
 
   const activeDrawerOrder = useMemo(() => getDrawerActiveOrder(drawerOrderId, orders), [orders, drawerOrderId]);
   const menuOrder = useMemo(() => getMenuActionOrder(menuAnchor, orders), [orders, menuAnchor]);
@@ -263,13 +288,14 @@ function useOrderSelectionControls(orders: OrderDTO[]) {
 
   const openOrder = useCallback((orderId: string) => {
     setMenuAnchor(null);
+    setHighlightedOrderId(orderId);
     setDrawerOrderId(orderId);
   }, []);
 
   const closeMenu = useCallback(() => setMenuAnchor(null), []);
   const closeDrawer = useCallback(() => setDrawerOrderId(null), []);
 
-  return { activeDrawerOrder, closeDrawer, menuOrder, menuAnchor, setMenuAnchor, closeMenu, openOrder };
+  return { activeDrawerOrder, highlightedOrderId, closeDrawer, menuOrder, menuAnchor, setMenuAnchor, closeMenu, openOrder };
 }
 
 export function shouldShowInitialOrdersLoading(
@@ -298,7 +324,7 @@ export function useOrdersWorkspace() {
     () => computeOperationalKpis(orders, ordersQuery.data?.totalElements, statusCounts),
     [orders, ordersQuery.data?.totalElements, statusCounts],
   );
-  const selection = useOrderSelectionControls(orders);
+  const selection = useOrderSelectionControls(orders, filters.resetAllFilters);
   const mutations = useOrderStatusMutation(session, orders, queryClient);
   const cancelDialog = useCancelOrderDialogState(mutations.handleStatusChange);
 

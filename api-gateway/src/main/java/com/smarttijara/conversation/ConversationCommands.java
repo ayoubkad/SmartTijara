@@ -275,8 +275,12 @@ final class ConversationCommands {
     }
 
     static String resolveReleaseStatus(ReleaseStatusSpec spec) {
+        String previous = StringUtils.trimWhitespace(spec.previousStatus());
+        if (MessageClassifier.ORDER_CONFIRMED.equalsIgnoreCase(previous)) {
+            return MessageClassifier.ORDER_CONFIRMED;
+        }
         if ("HUMAN".equalsIgnoreCase(StringUtils.trimWhitespace(spec.lastMessageRole()))
-                || MessageClassifier.REQUIRES_ATTENTION.equalsIgnoreCase(StringUtils.trimWhitespace(spec.previousStatus()))) {
+                || MessageClassifier.REQUIRES_ATTENTION.equalsIgnoreCase(previous)) {
             return MessageClassifier.AI_HANDLING;
         }
         if (!MessageClassifier.isKnownStatus(spec.previousStatus()) || MessageClassifier.HUMAN_TAKEN.equals(spec.previousStatus())) {

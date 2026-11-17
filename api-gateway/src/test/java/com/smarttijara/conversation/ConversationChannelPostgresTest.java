@@ -137,7 +137,7 @@ class ConversationChannelPostgresTest {
     @ValueSource(strings = {"WHATSAPP", "INSTAGRAM"})
     void countsMatchChannelFilteredListsAndExcludeOtherTenant(String channel) {
         var counts = service.counts(sellerId, channel);
-        assertThat(counts).isEqualTo(new ConversationDTOs.ConversationCounts(60, 3, 25, 25, 5, 2));
+        assertThat(counts).isEqualTo(new ConversationDTOs.ConversationCounts(60, 3, 25, 25, 5, 2, 0));
         assertThat(counts.all()).isEqualTo(service.list(sellerId, "ALL", 0, 20, channel).getTotalElements());
         assertThat(counts.requiresAttention()).isEqualTo(service.list(sellerId, "REQUIRES_ATTENTION", 0, 20, channel).getTotalElements());
         assertThat(counts.hotLead()).isEqualTo(service.list(sellerId, "HOT_LEAD", 0, 20, channel).getTotalElements());
@@ -151,7 +151,7 @@ class ConversationChannelPostgresTest {
         assertThat(result.getTotalElements()).isEqualTo(120);
         assertThat(result.getContent()).extracting(ConversationDTOs.ConversationSummary::channel)
                 .contains("WHATSAPP", "INSTAGRAM");
-        assertThat(service.counts(sellerId)).isEqualTo(new ConversationDTOs.ConversationCounts(120, 6, 50, 50, 10, 4));
+        assertThat(service.counts(sellerId)).isEqualTo(new ConversationDTOs.ConversationCounts(120, 6, 50, 50, 10, 4, 0));
         assertThat(service.list(sellerId, "AI_HANDLING", 0, 100).getTotalElements()).isEqualTo(50);
     }
 
@@ -161,7 +161,7 @@ class ConversationChannelPostgresTest {
         assertThat(service.list(unknownTenant, "ALL", 0, 20, "INSTAGRAM").getContent()).isEmpty();
         assertThat(service.list(unknownTenant, "ALL", 0, 20, "WHATSAPP").getTotalElements()).isZero();
         assertThat(service.counts(unknownTenant, "INSTAGRAM"))
-                .isEqualTo(new ConversationDTOs.ConversationCounts(0, 0, 0, 0, 0, 0));
+                .isEqualTo(new ConversationDTOs.ConversationCounts(0, 0, 0, 0, 0, 0, 0));
     }
 
     @Test

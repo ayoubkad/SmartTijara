@@ -14,7 +14,8 @@ class AiReplyMetadataTest {
     @Test void legacyAndSuccessRemainCompatibleAndDoNotInventFailureReasons() throws Exception {
         assertThat(AiReplyMetadata.from(null, null).legacy()).isTrue();
         assertThat(AiReplyMetadata.from("SUCCESS", null).degraded()).isFalse();
-        var message = new ConversationDTOs.ChatMessage("synthetic", "AI", "Synthetic response", Instant.EPOCH, null);
+        var message = new ConversationDTOs.ChatMessage(
+                "synthetic", "AI", "Synthetic response", Instant.EPOCH, null, null, null, null, null, null, null, null, null);
         String serialized = new ObjectMapper().findAndRegisterModules().writeValueAsString(message);
         assertThat(serialized).doesNotContain("generationOutcome", "failureCategory", "deliveryStatus");
     }

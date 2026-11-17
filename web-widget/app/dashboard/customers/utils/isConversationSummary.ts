@@ -4,6 +4,7 @@ const STATUSES = new Set([
   'REQUIRES_ATTENTION',
   'HOT_LEAD',
   'AI_HANDLING',
+  'ORDER_CONFIRMED',
   'HUMAN_TAKEN',
   'RESOLVED',
 ]);

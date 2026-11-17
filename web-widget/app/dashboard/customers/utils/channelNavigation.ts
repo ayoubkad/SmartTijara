@@ -10,7 +10,7 @@ export function readChannelNavigation(search: string) {
   const rawStatus = params.get('status') ?? params.get('filter');
   const normalized = rawStatus?.trim().toUpperCase();
   const status = normalized === 'HOT_LEADS' ? 'HOT_LEAD' : normalized;
-  const statuses: ConversationStatusFilter[] = ['ALL', 'AI_HANDLING', 'HOT_LEAD', 'HUMAN_TAKEN', 'REQUIRES_ATTENTION', 'RESOLVED'];
+  const statuses: ConversationStatusFilter[] = ['ALL', 'AI_HANDLING', 'HOT_LEAD', 'ORDER_CONFIRMED', 'HUMAN_TAKEN', 'REQUIRES_ATTENTION', 'RESOLVED'];
   return {
     channel: CHANNELS.includes(channel as ConversationChannel) ? channel as ConversationChannel : null,
     status: statuses.includes(status as ConversationStatusFilter) ? status as ConversationStatusFilter : null,

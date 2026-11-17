@@ -11,7 +11,7 @@ import {
   Settings,
   ShoppingBag,
 } from 'lucide-react';
-import { authStorage, type ProfileResponse, type SessionSnapshot } from '@/lib/api';
+import { authStorage, type ProfileResponse, type SellerNotificationDTO, type SessionSnapshot } from '@/lib/api';
 import {
   fetchSellerProfile,
   getCachedSellerProfile,
@@ -21,6 +21,8 @@ import {
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { useWhatsAppEventStream } from '@/hooks/useWhatsAppEventStream';
 import { useDashboardOverview, useDashboardRealtime } from '@/hooks/useDashboardOverview';
+import { useSellerNotifications } from '@/hooks/useSellerNotifications';
+import { resolveNotificationTargetUrl } from '@/lib/notificationPresentation';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { toastError } from '@/lib/appToast';
 import { useI18n } from '@/lib/i18n';
@@ -423,13 +425,30 @@ export function useDashboardShell() {
   const drawer = useMobileDrawerState();
   const profile = useSellerSessionVerification(session, mounted, router);
   const handleLogout = useLogoutHandler(router);
+  const navigateToTarget = useCallback((href: string) => {
+    router.push(href);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        window.dispatchEvent(new Event('smarttijara:query-sync'));
+      }, 60);
+    }
+  }, [router]);
+  const sellerNotifications = useSellerNotifications(navigateToTarget);
+  const handleSelectNotification = useCallback((item: SellerNotificationDTO) => {
+    dropdowns.setIsNotificationsOpen(false);
+    if (!item.isRead) {
+      void sellerNotifications.markAsRead(item.id);
+    }
+    navigateToTarget(resolveNotificationTargetUrl(item));
+  }, [dropdowns, sellerNotifications, navigateToTarget]);
   const metrics = extractAttentionMetrics(dashboardOverview);
   const navGroups = buildNavGroups(t, metrics.attentionCount);
   const isRouteActive = useRouteActiveMatcher({ mounted, segment });
 
   return {
     t, locale, formatNumber, segment, isConversationWorkspace: segment === 'customers',
-    ...navGroups, ...metrics, isRouteActive, handleLogout,
+    ...navGroups, ...metrics, ...sellerNotifications, handleSelectNotification,
+    isRouteActive, handleLogout,
     ...sidebar, ...command, ...dropdowns, ...drawer, ...profile,
   };
 }

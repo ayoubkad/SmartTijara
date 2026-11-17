@@ -55,6 +55,7 @@ function OrdersCardContent({ ws }: { ws: OrdersWs }) {
         filteredOrders={ws.filteredOrders}
         phoneGroupByKey={ws.phoneGroupByKey}
         activePhoneFilter={ws.activePhoneFilter}
+        highlightedOrderId={ws.highlightedOrderId}
         onApplyPhoneFilter={ws.applyPhoneFilter}
         onOpenOrder={ws.openOrder}
         renderOrderMenu={renderOrderMenu}

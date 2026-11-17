@@ -78,7 +78,7 @@ class ConversationChannelControllerTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.all").value(0))
                 .andExpect(jsonPath("$.requiresAttention").value(0)).andExpect(jsonPath("$.hotLead").value(0))
                 .andExpect(jsonPath("$.aiHandling").value(0)).andExpect(jsonPath("$.humanTaken").value(0))
-                .andExpect(jsonPath("$.resolved").value(0));
+                .andExpect(jsonPath("$.resolved").value(0)).andExpect(jsonPath("$.orderConfirmed").value(0));
         verify(conversations).countBySellerIdAndChannelGroupByStatus(sellerId, channel);
     }
 

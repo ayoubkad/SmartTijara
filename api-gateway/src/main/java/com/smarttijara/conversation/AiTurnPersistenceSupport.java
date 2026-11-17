@@ -152,9 +152,7 @@ class AiTurnPersistenceSupport {
         if (!conversation.getLastActivity().isBefore(cutoff)) {
             return false;
         }
-        String restoredStatus = MessageClassifier.HOT_LEAD.equals(conversation.getPreviousStatus())
-                ? MessageClassifier.HOT_LEAD
-                : MessageClassifier.AI_HANDLING;
+        String restoredStatus = MessageClassifier.restoreInstagramAiStatus(conversation.getPreviousStatus());
         conversation.setStatus(restoredStatus);
         conversation.setPreviousStatus(null);
         conversation.setLastActivity(now());

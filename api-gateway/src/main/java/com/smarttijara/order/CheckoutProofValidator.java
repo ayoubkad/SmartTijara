@@ -88,11 +88,7 @@ class CheckoutProofValidator {
     }
 
     private static boolean isEligibleInstagramConversation(Conversation conversation) {
-        if (!conversation.isInstagram()) {
-            return false;
-        }
-        String status = conversation.getStatus();
-        return MessageClassifier.AI_HANDLING.equals(status) || MessageClassifier.HOT_LEAD.equals(status);
+        return conversation.isInstagram() && MessageClassifier.isAiManagedStatus(conversation.getStatus());
     }
 
     boolean freshAfterReviewedSources(ContextRequest request, Proof proof, Draft draft) {

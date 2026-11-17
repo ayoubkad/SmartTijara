@@ -412,10 +412,40 @@ function invalidateProductsCache(queryClient: QueryClient, session: SessionSnaps
   return queryClient.invalidateQueries({ queryKey: [...PRODUCT_QUERY_KEY, session.sellerId, session.generation] });
 }
 
+const STOCK_FILTERS = new Set<string>(['ALL', 'IN_STOCK', 'LOW_STOCK', 'OUT_OF_STOCK']);
+
+function getWindowSearch(): string {
+  if (typeof window === 'undefined') return '';
+  return window.location?.search ?? '';
+}
+
+function readStockQueryFilter(): StockFilter | null {
+  const stock = new URLSearchParams(getWindowSearch()).get('stock');
+  return stock && STOCK_FILTERS.has(stock) ? (stock as StockFilter) : null;
+}
+
+function useStockQuerySync(setStockFilter: (next: StockFilter) => void) {
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const syncStock = () => {
+      const next = readStockQueryFilter();
+      if (next) setStockFilter(next);
+    };
+    window.addEventListener('popstate', syncStock);
+    window.addEventListener('smarttijara:query-sync', syncStock);
+    return () => {
+      window.removeEventListener('popstate', syncStock);
+      window.removeEventListener('smarttijara:query-sync', syncStock);
+    };
+  }, [setStockFilter]);
+}
+
 function useCatalogFilterState(products: Product[], session: SessionSnapshot) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [stockFilter, setStockFilter] = useState<StockFilter>('ALL');
+  const [stockFilter, setStockFilter] = useState<StockFilter>(() => readStockQueryFilter() ?? 'ALL');
   const [sortBy, setSortBy] = useState<ProductSort>('NAME');
+
+  useStockQuerySync(setStockFilter);
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const filteredProducts = useMemo(
@@ -456,7 +486,10 @@ export function useProductsCatalog() {
     session, confirmLabel: t('products.actions.deleteConfirm'), invalidateProducts, setError,
   });
 
+  const prevGenerationRef = useRef(session.generation);
   useEffect(() => {
+    if (prevGenerationRef.current === session.generation) return;
+    prevGenerationRef.current = session.generation;
     query.hasLoadedOnceRef.current = false;
     setProductPage(0);
     filters.resetFilters();

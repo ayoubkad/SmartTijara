@@ -99,7 +99,8 @@ class InstagramMessageMediaPostgresTest {
         assertThat(sealed).doesNotContain(locator, "synthetic-secret", "lookaside");
         media.attachInbound(seller, conversation, message, sealed);
         assertThat(media.attachments(seller, conversation, message)).hasSize(1);
-        var dto = media.enrich(seller, conversation, new ConversationDTOs.ChatMessage(message, "CUSTOMER", "Image received", Instant.now(), null));
+        var dto = media.enrich(seller, conversation, new ConversationDTOs.ChatMessage(
+                message, "CUSTOMER", "Image received", Instant.now(), null, null, null, null, null, null, null, null, null));
         assertThat(dto.mediaRevision()).isEqualTo(1);
         assertThat(mapper.writeValueAsString(dto)).doesNotContain("source_locator", "storage_ref", "locator", "synthetic-secret");
         assertThat(media.attachments(UUID.randomUUID(), conversation, message)).isEmpty();

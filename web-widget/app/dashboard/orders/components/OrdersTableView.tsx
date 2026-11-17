@@ -22,6 +22,7 @@ interface OrdersTableViewProps {
   filteredOrders: OrderDTO[];
   phoneGroupByKey: Map<string, PhoneCustomerGroup>;
   activePhoneFilter: string | null;
+  highlightedOrderId?: string | null;
   onApplyPhoneFilter: (phoneKey: string) => void;
   onOpenOrder: (orderId: string) => void;
   renderOrderMenu: (order: OrderDTO) => React.ReactNode;
@@ -38,10 +39,51 @@ function codFullLabelKey(status: OrderDTO['status']): string {
   return 'orders.cod.pendingFull';
 }
 
+function OrderCustomerCell(props: {
+  order: OrderDTO;
+  phoneGroup: PhoneCustomerGroup | undefined;
+  hideRepeatBadge: boolean;
+  onApplyPhoneFilter: (phoneKey: string) => void;
+}) {
+  const { t } = useI18n();
+  const { order } = props;
+  const customerDisplayName = order.deliveryName || t('overview.customer');
+  const formattedCity = formatCityDisplay(order.shippingCity);
+
+  return (
+    <td className="w-[210px] max-w-[210px] px-3 py-3.5 align-middle">
+      <div className="truncate font-medium text-foreground whitespace-nowrap" title={customerDisplayName}>
+        {order.conversationId ? (
+          <Link href={`/dashboard/customers?selected=${encodeURIComponent(order.conversationId)}`} onClick={(e) => e.stopPropagation()} className="hover:text-primary hover:underline">
+            <bdi>{customerDisplayName}</bdi>
+          </Link>
+        ) : (
+          <bdi>{customerDisplayName}</bdi>
+        )}
+      </div>
+      {formattedCity && (
+        <div className="mt-0.5 flex items-center gap-1 text-[13.5px] leading-tight text-[var(--text-secondary)] min-w-0" title={formattedCity}>
+          <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate whitespace-nowrap"><bdi>{formattedCity}</bdi></span>
+        </div>
+      )}
+      <div className="mt-0.5">
+        <CustomerPhoneCluster
+          phone={order.deliveryPhone}
+          group={props.phoneGroup}
+          hideRepeatBadge={props.hideRepeatBadge}
+          onFilter={props.onApplyPhoneFilter}
+        />
+      </div>
+    </td>
+  );
+}
+
 function OrderDesktopRow(props: {
   order: OrderDTO;
   phoneGroup: PhoneCustomerGroup | undefined;
   hideRepeatBadge: boolean;
+  isHighlighted: boolean;
   onApplyPhoneFilter: (phoneKey: string) => void;
   onOpenOrder: (orderId: string) => void;
   renderOrderMenu: (order: OrderDTO) => React.ReactNode;
@@ -50,13 +92,12 @@ function OrderDesktopRow(props: {
   const { order } = props;
   const totalQty = getOrderTotalQuantity(order);
   const { dayMonth, time } = formatOrderDateParts(order.createdAt, locale);
-  const customerDisplayName = order.deliveryName || t('overview.customer');
   const firstProductName = order.items?.[0]?.productName ?? '—';
-  const formattedCity = formatCityDisplay(order.shippingCity);
   const itemsLabel = t(`orders.itemsCount.${new Intl.PluralRules(locale).select(totalQty)}`, { count: formatNumber(totalQty) });
 
   return (
     <tr
+      data-selected={props.isHighlighted ? 'true' : undefined}
       onClick={(e) => { if (!shouldIgnoreRowClick(e.target)) props.onOpenOrder(order.id); }}
       className="group min-h-[72px] cursor-pointer transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.04]"
     >
@@ -77,31 +118,12 @@ function OrderDesktopRow(props: {
         )}
       </td>
 
-      <td className="w-[210px] max-w-[210px] px-3 py-3.5 align-middle">
-        <div className="truncate font-medium text-foreground whitespace-nowrap" title={customerDisplayName}>
-          {order.conversationId ? (
-            <Link href={`/dashboard/customers?selected=${encodeURIComponent(order.conversationId)}`} onClick={(e) => e.stopPropagation()} className="hover:text-primary hover:underline">
-              <bdi>{customerDisplayName}</bdi>
-            </Link>
-          ) : (
-            <bdi>{customerDisplayName}</bdi>
-          )}
-        </div>
-        {formattedCity && (
-          <div className="mt-0.5 flex items-center gap-1 text-[13.5px] leading-tight text-[var(--text-secondary)] min-w-0" title={formattedCity}>
-            <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate whitespace-nowrap"><bdi>{formattedCity}</bdi></span>
-          </div>
-        )}
-        <div className="mt-0.5">
-          <CustomerPhoneCluster
-            phone={order.deliveryPhone}
-            group={props.phoneGroup}
-            hideRepeatBadge={props.hideRepeatBadge}
-            onFilter={props.onApplyPhoneFilter}
-          />
-        </div>
-      </td>
+      <OrderCustomerCell
+        order={order}
+        phoneGroup={props.phoneGroup}
+        hideRepeatBadge={props.hideRepeatBadge}
+        onApplyPhoneFilter={props.onApplyPhoneFilter}
+      />
 
       <td className="min-w-[125px] px-3 py-3.5 align-middle text-start">
         <div className="flex flex-col items-start min-w-0 max-w-full">
@@ -230,6 +252,7 @@ export function OrdersTableView(props: OrdersTableViewProps) {
                 order={order}
                 phoneGroup={props.phoneGroupByKey.get(normalizePhoneKey(order.deliveryPhone))}
                 hideRepeatBadge={hideRepeatBadge}
+                isHighlighted={props.highlightedOrderId === order.id}
                 onApplyPhoneFilter={props.onApplyPhoneFilter}
                 onOpenOrder={props.onOpenOrder}
                 renderOrderMenu={props.renderOrderMenu}

@@ -75,10 +75,12 @@ class ConversationReadService {
         long requiresAttention = grouped.getOrDefault(MessageClassifier.REQUIRES_ATTENTION, 0L);
         long hotLead = grouped.getOrDefault(MessageClassifier.HOT_LEAD, 0L);
         long aiHandling = grouped.getOrDefault(MessageClassifier.AI_HANDLING, 0L);
+        long orderConfirmed = grouped.getOrDefault(MessageClassifier.ORDER_CONFIRMED, 0L);
         long humanTaken = grouped.getOrDefault(MessageClassifier.HUMAN_TAKEN, 0L);
         long resolved = grouped.getOrDefault(MessageClassifier.RESOLVED, 0L);
-        long all = requiresAttention + hotLead + aiHandling + humanTaken + resolved;
-        return new ConversationDTOs.ConversationCounts(all, requiresAttention, hotLead, aiHandling, humanTaken, resolved);
+        long all = requiresAttention + hotLead + aiHandling + orderConfirmed + humanTaken + resolved;
+        return new ConversationDTOs.ConversationCounts(
+                all, requiresAttention, hotLead, aiHandling, humanTaken, resolved, orderConfirmed);
     }
 
     private static void validateChannelFilter(String channel) {
@@ -125,9 +127,10 @@ class ConversationReadService {
                     ? sourceMetadata.displayLabel()
                     : conversation.getLastMessage();
             return new ConversationDTOs.ChatMessage(id, role, displayed, timestamp, null, null, null, null,
-                    sourceMetadata.kind().name(), sourceMetadata.subtype().name(), sourceMetadata.attachmentCount());
+                    sourceMetadata.kind().name(), sourceMetadata.subtype().name(), sourceMetadata.attachmentCount(), null, null);
         }
-        return new ConversationDTOs.ChatMessage(id, role, conversation.getLastMessage(), timestamp, null);
+        return new ConversationDTOs.ChatMessage(id, role, conversation.getLastMessage(), timestamp, null,
+                null, null, null, null, null, null, null, null);
     }
 
     private HistoryPage readHistory(Conversation conversation, ConversationDetailQuery query) {
@@ -201,9 +204,11 @@ class ConversationReadService {
                     node.path("generationOutcome").asText(null), node.path("failureCategory").asText(null));
             return Optional.of(new ConversationDTOs.ChatMessage(
                     effectiveId, role, content, createdAt, null, null,
-                    metadata.generationOutcome(), metadata.failureCategory()));
+                    metadata.generationOutcome(), metadata.failureCategory(), null, null, null, null, null));
         } catch (Exception ignored) {
-            return Optional.of(new ConversationDTOs.ChatMessage(UUID.randomUUID().toString(), "AI", rawEntry, null, null));
+            return Optional.of(new ConversationDTOs.ChatMessage(
+                    UUID.randomUUID().toString(), "AI", rawEntry, null, null,
+                    null, null, null, null, null, null, null, null));
         }
     }
 

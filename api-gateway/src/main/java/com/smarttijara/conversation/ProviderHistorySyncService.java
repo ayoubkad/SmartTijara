@@ -187,13 +187,22 @@ class ProviderHistorySyncService {
 
     private static void classifyProviderMessage(Conversation conversation, String content) {
         String classification = MessageClassifier.classify(content);
-        if (!MessageClassifier.HOT_LEAD.equals(conversation.getStatus())
-                || MessageClassifier.REQUIRES_ATTENTION.equals(classification)) {
+        String current = conversation.getStatus();
+        if (MessageClassifier.REQUIRES_ATTENTION.equals(classification)) {
+            conversation.setStatus(classification);
+            conversation.setPriorityScore(Math.max(
+                    ConversationCommands.safePriority(conversation),
+                    MessageClassifier.priorityDelta(classification)));
+            return;
+        }
+        if (!MessageClassifier.HOT_LEAD.equals(current) && !MessageClassifier.ORDER_CONFIRMED.equals(current)) {
             conversation.setStatus(classification);
         }
-        conversation.setPriorityScore(Math.max(
-                ConversationCommands.safePriority(conversation),
-                MessageClassifier.priorityDelta(classification)));
+        if (!MessageClassifier.ORDER_CONFIRMED.equals(current)) {
+            conversation.setPriorityScore(Math.max(
+                    ConversationCommands.safePriority(conversation),
+                    MessageClassifier.priorityDelta(classification)));
+        }
     }
 
     private void publishProviderMessagesAndQueueTurn(
@@ -215,7 +224,7 @@ class ProviderHistorySyncService {
     }
 
     private static boolean isAiEligibleStatus(String status) {
-        return MessageClassifier.AI_HANDLING.equals(status) || MessageClassifier.HOT_LEAD.equals(status);
+        return MessageClassifier.isAiManagedStatus(status);
     }
 
     private static boolean isQueueEligibleStatus(String status) {
@@ -294,8 +303,10 @@ class ProviderHistorySyncService {
         }
         applyUpsertFieldsAndHistory(conversation, cmd, phone);
         applyMonotonicUpsertStatus(conversation, normalizedStatus);
-        conversation.setPriorityScore(Math.max(0,
-                ConversationCommands.safePriority(conversation) + cmd.priorityDelta()));
+        if (!MessageClassifier.ORDER_CONFIRMED.equals(conversation.getStatus())) {
+            conversation.setPriorityScore(Math.max(0,
+                    ConversationCommands.safePriority(conversation) + cmd.priorityDelta()));
+        }
         conversation.setLastActivity(Instant.now());
         Conversation saved = persistence.persistConversation(conversation);
         publisher.publish(saved);
@@ -368,7 +379,7 @@ class ProviderHistorySyncService {
         if (MessageClassifier.HUMAN_TAKEN.equals(current) || MessageClassifier.REQUIRES_ATTENTION.equals(current)) {
             return;
         }
-        if (MessageClassifier.HOT_LEAD.equals(current)) {
+        if (MessageClassifier.HOT_LEAD.equals(current) || MessageClassifier.ORDER_CONFIRMED.equals(current)) {
             if (MessageClassifier.REQUIRES_ATTENTION.equals(normalizedStatus)) {
                 conversation.setStatus(MessageClassifier.REQUIRES_ATTENTION);
             }

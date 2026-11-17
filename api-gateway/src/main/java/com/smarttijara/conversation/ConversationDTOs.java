@@ -32,24 +32,6 @@ public final class ConversationDTOs {
             String instagramUsername,
             String customerAvatarUrl
     ) {
-        /** Compatibility constructor for existing WhatsApp callers. */
-        public ConversationSummary(UUID id, String customerPhone, String customerName, String lastMessage,
-                String lastMessageRole, String lastMessageId, String status, int priorityScore,
-                int unreadCount, Instant lastActivity) {
-            this(id, customerPhone, customerName, lastMessage, lastMessageRole, lastMessageId,
-                    status, priorityScore, unreadCount, lastActivity, "WHATSAPP", null, null, null, null, null);
-        }
-
-        /** Compatibility constructor without profile enrichment fields. */
-        public ConversationSummary(UUID id, String customerPhone, String customerName, String lastMessage,
-                String lastMessageRole, String lastMessageId, String status, int priorityScore,
-                int unreadCount, Instant lastActivity, String channel, String providerExternalId,
-                UUID integrationId, Instant lastCustomerMessageAt) {
-            this(id, customerPhone, customerName, lastMessage, lastMessageRole, lastMessageId,
-                    status, priorityScore, unreadCount, lastActivity, channel, providerExternalId,
-                    integrationId, lastCustomerMessageAt, null, null);
-        }
-
         public static ConversationSummary fromEntity(Conversation conversation, int unreadCount) {
             String displayedLastMessage = conversation.isInstagram()
                     && InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER.equals(conversation.getLastMessage())
@@ -92,25 +74,6 @@ public final class ConversationDTOs {
             List<com.smarttijara.instagram.InstagramMessageAttachment> attachments,
             Long mediaRevision
     ) {
-        public ChatMessage(String id, String role, String content, Instant createdAt,
-                String clientSideCorrelationId, String deliveryStatus, String generationOutcome, String failureCategory,
-                String sourceKind, String sourceSubtype, Integer attachmentCount) {
-            this(id, role, content, createdAt, clientSideCorrelationId, deliveryStatus, generationOutcome, failureCategory,
-                    sourceKind, sourceSubtype, attachmentCount, null, null);
-        }
-        public ChatMessage(String id, String role, String content, Instant createdAt,
-                String clientSideCorrelationId, String deliveryStatus, String generationOutcome, String failureCategory) {
-            this(id, role, content, createdAt, clientSideCorrelationId, deliveryStatus, generationOutcome, failureCategory,
-                    null, null, null);
-        }
-        public ChatMessage(String id, String role, String content, Instant createdAt,
-                String clientSideCorrelationId, String deliveryStatus) {
-            this(id, role, content, createdAt, clientSideCorrelationId, deliveryStatus, null, null);
-        }
-        public ChatMessage(String id, String role, String content, Instant createdAt,
-                String clientSideCorrelationId) {
-            this(id, role, content, createdAt, clientSideCorrelationId, null);
-        }
     }
 
     public record ConversationDetail(
@@ -161,7 +124,8 @@ public final class ConversationDTOs {
             long hotLead,
             long aiHandling,
             long humanTaken,
-            long resolved
+            long resolved,
+            long orderConfirmed
     ) {
     }
 

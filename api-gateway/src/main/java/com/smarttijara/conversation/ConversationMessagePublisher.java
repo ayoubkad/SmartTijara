@@ -14,8 +14,6 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.connection.stream.RecordId;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Publishes conversation and message updates to Redis Streams/PubSub strictly after transaction commit. */
 @RequiredArgsConstructor
@@ -80,21 +78,7 @@ class ConversationMessagePublisher {
     }
 
     private void runAfterCommit(Runnable publisher) {
-        if (isSynchronizedActiveTransaction()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    publisher.run();
-                }
-            });
-            return;
-        }
-        publisher.run();
-    }
-
-    private static boolean isSynchronizedActiveTransaction() {
-        return TransactionSynchronizationManager.isActualTransactionActive()
-                && TransactionSynchronizationManager.isSynchronizationActive();
+        ConversationStreamSupport.runAfterCommit(publisher);
     }
 
     private void doPublishMessage(MessagePublishCommand cmd) {
@@ -153,7 +137,9 @@ class ConversationMessagePublisher {
                 cmd.metadata().generationOutcome(), cmd.metadata().failureCategory(),
                 src == null ? null : src.kind().name(),
                 src == null ? null : src.subtype().name(),
-                src == null ? null : src.attachmentCount());
+                src == null ? null : src.attachmentCount(),
+                null,
+                null);
     }
 
     private void publishMessagePubSub(MessagePublishCommand cmd, Map<String, String> event, RecordId recordId)
@@ -185,56 +171,10 @@ class ConversationMessagePublisher {
     }
 
     private void doPublish(Conversation conversation) {
-        RealtimeDiagnostics.mark("conversation_committed_at", conversation.getSellerId(), conversation.getLastMessageId());
-        persistence.invalidateDashboardOverviewCache(conversation.getSellerId());
-        String streamKey = STREAM_KEY_PREFIX + conversation.getSellerId();
-        try {
-            Map<String, String> event = buildConversationEventPayload(conversation);
-            RecordId recordId = persistence.redis().opsForStream().add(streamKey, event);
-            trimStreamSafely(streamKey, conversation.getId());
-            if (recordId == null) {
-                log.warn("Redis Stream returned null RecordId for conversationId={} streamKey={}",
-                        conversation.getId(), streamKey);
-                return;
-            }
-            log.info("Successfully published conversationId={} (status={}, lastMessageRole={}) to inbox stream",
-                    conversation.getId(), conversation.getStatus(), conversation.getLastMessageRole());
-            publishConversationPubSub(conversation, event, recordId);
-        } catch (Exception exception) {
-            log.error("Could not publish inbox stream event conversationId={} error={}",
-                    conversation.getId(), exception.getMessage(), exception);
-        }
-    }
-
-    private Map<String, String> buildConversationEventPayload(Conversation conversation) throws Exception {
-        ConversationDTOs.ConversationSummary summary = ConversationDTOs.ConversationSummary.fromEntity(conversation, 0);
-        String summaryJson = objectMapper.writeValueAsString(summary);
-        Map<String, String> event = new HashMap<>();
-        event.put("event", "conversation");
-        event.put("data", summaryJson);
-        event.put("type", "conversation.updated");
-        event.put("payload", summaryJson);
-        return event;
-    }
-
-    private void publishConversationPubSub(Conversation conversation, Map<String, String> event, RecordId recordId) {
-        Map<String, String> pubSubEvent = new HashMap<>(event);
-        pubSubEvent.put("id", recordId.getValue());
-        try {
-            RealtimeDiagnostics.mark("summary_published_at", conversation.getSellerId(), conversation.getLastMessageId());
-            persistence.redis().convertAndSend(
-                    PUB_CHANNEL_PREFIX + conversation.getSellerId(), objectMapper.writeValueAsString(pubSubEvent));
-        } catch (Exception exception) {
-            log.warn("Could not publish inbox Pub/Sub event conversationId={} error={}",
-                    conversation.getId(), exception.getMessage());
-        }
+        ConversationStreamSupport.publishConversationNow(conversation, persistence.redis(), objectMapper);
     }
 
     private void trimStreamSafely(String streamKey, Object itemId) {
-        try {
-            persistence.redis().opsForStream().trim(streamKey, 1_000L, true);
-        } catch (Exception exception) {
-            log.warn("Could not trim inbox stream id={} streamKey={} error={}", itemId, streamKey, exception.getMessage());
-        }
+        ConversationStreamSupport.trimStreamSafely(persistence.redis(), streamKey, itemId);
     }
 }

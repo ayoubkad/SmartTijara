@@ -32,7 +32,27 @@ test('compact status uses a labeled dot without changing the default semantic ic
     assert.equal(view.root.findAllByType('svg').length, 0);
     assert.equal(text(view.toJSON()), 'IA en pause');
     assert.equal(view.root.findByProps({ 'data-status': 'AI_HANDLING' }).props['data-ai-paused'], 'true');
+    act(() => view.update(React.createElement(ConversationStatusBadge, { status: 'ORDER_CONFIRMED' })));
+    assert.equal(text(view.toJSON()), 'Commande confirmée');
+    assert.equal(view.root.findByProps({ 'data-status': 'ORDER_CONFIRMED' }).props['data-status'], 'ORDER_CONFIRMED');
   } finally { act(() => view.unmount()); }
+});
+
+test('ORDER_CONFIRMED badge renders Arabic label طلبية مؤكدة when locale is ar', () => {
+  const core = load('lib/i18n/core.ts');
+  core.setActiveLocale('ar');
+  const { ConversationStatusBadge } = load('components/ConversationStatusBadge.tsx', {
+    '@/lib/i18n': { useI18n: () => ({ t: core.translate }) },
+  });
+  let view;
+  act(() => { view = create(React.createElement(ConversationStatusBadge, { status: 'ORDER_CONFIRMED' })); });
+  try {
+    assert.equal(text(view.toJSON()), 'طلبية مؤكدة');
+    assert.equal(view.root.findByProps({ 'data-status': 'ORDER_CONFIRMED' }).props['data-status'], 'ORDER_CONFIRMED');
+  } finally {
+    core.setActiveLocale('fr');
+    act(() => view.unmount());
+  }
 });
 
 test('list sender and untouched mixed-language preview share one text flow, with unread/menu/selection preserved', () => {
@@ -92,7 +112,7 @@ test('conversation row displays neutral waiting status without colored pill or A
 
 test('header ownership actions, context, resolution and updating guard keep their original handlers for each channel/status', () => {
   const { CustomerHeader } = load('app/dashboard/customers/components/CustomerHeader.tsx', common);
-  for (const channel of ['WHATSAPP', 'INSTAGRAM']) for (const status of ['AI_HANDLING', 'HOT_LEAD', 'REQUIRES_ATTENTION', 'HUMAN_TAKEN', 'RESOLVED']) {
+  for (const channel of ['WHATSAPP', 'INSTAGRAM']) for (const status of ['AI_HANDLING', 'HOT_LEAD', 'ORDER_CONFIRMED', 'REQUIRES_ATTENTION', 'HUMAN_TAKEN', 'RESOLVED']) {
     const calls = { take: 0, release: 0, resolve: 0, context: 0, back: 0 };
     const props = { conversation: summary({ channel, status }), onTakeover: () => calls.take++, onRelease: () => calls.release++,
       onResolve: () => calls.resolve++, onShowContext: () => calls.context++, onBack: () => calls.back++ };

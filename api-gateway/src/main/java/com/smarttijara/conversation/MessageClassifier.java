@@ -9,6 +9,7 @@ public final class MessageClassifier {
     public static final String REQUIRES_ATTENTION = "REQUIRES_ATTENTION";
     public static final String HOT_LEAD = "HOT_LEAD";
     public static final String AI_HANDLING = "AI_HANDLING";
+    public static final String ORDER_CONFIRMED = "ORDER_CONFIRMED";
     public static final String HUMAN_TAKEN = "HUMAN_TAKEN";
     public static final String RESOLVED = "RESOLVED";
     public static final String ALL = "ALL";
@@ -36,6 +37,7 @@ public final class MessageClassifier {
             REQUIRES_ATTENTION,
             HOT_LEAD,
             AI_HANDLING,
+            ORDER_CONFIRMED,
             HUMAN_TAKEN,
             RESOLVED
     );
@@ -84,5 +86,25 @@ public final class MessageClassifier {
             return false;
         }
         return STATUSES.contains(status.trim().toUpperCase());
+    }
+
+    public static boolean isAiManagedStatus(String status) {
+        return AI_HANDLING.equals(status)
+                || HOT_LEAD.equals(status)
+                || ORDER_CONFIRMED.equals(status);
+    }
+
+    public static String restoreInstagramAiStatus(String previousStatus) {
+        if (HOT_LEAD.equals(previousStatus) || ORDER_CONFIRMED.equals(previousStatus)) {
+            return previousStatus;
+        }
+        return AI_HANDLING;
+    }
+
+    public static boolean canTransitionToOrderConfirmed(String status) {
+        return HOT_LEAD.equals(status)
+                || AI_HANDLING.equals(status)
+                || "NEW".equalsIgnoreCase(status)
+                || "IN_PROGRESS".equalsIgnoreCase(status);
     }
 }
