@@ -355,6 +355,23 @@ async def _post_whatsapp_reply(worker: Any, reply_payload: Dict[str, Any], ai_da
         log.warning("WHATSAPP_REPLY_DISPATCH result=UNKNOWN reason=%s", type(net_err).__name__)
 
 
+def _gateway_media_fanout(result: Dict[str, Any]) -> bool:
+    from app.product_media_policy import uses_gateway_media_fanout
+    return uses_gateway_media_fanout(result)
+
+
+def _gateway_media_fields(result: Dict[str, Any]) -> Dict[str, Any]:
+    if not _gateway_media_fanout(result):
+        return {}
+    fields: Dict[str, Any] = {"mediaMode": result.get("media_mode")}
+    if result.get("focused_product_id"):
+        fields["productId"] = result.get("focused_product_id")
+    browse_ids = result.get("browse_product_ids") or []
+    if browse_ids:
+        fields["browseProductIds"] = browse_ids
+    return fields
+
+
 def _build_whatsapp_reply_payload(
     worker: Any,
     ctx: WhatsAppBatchContext,
@@ -366,8 +383,9 @@ def _build_whatsapp_reply_payload(
         "sellerId": ctx.seller_id,
         "phone": ctx.sender_phone,
         "agentReply": sanitize_customer_message(media_state.agent_reply),
-        "mediaUrl": media_state.media_url,
-        "mediaType": media_state.media_type,
+        "mediaUrl": None if _gateway_media_fanout(ai_data) else media_state.media_url,
+        "mediaType": None if _gateway_media_fanout(ai_data) else media_state.media_type,
+        **_gateway_media_fields(ai_data),
         "sourceMessageId": ctx.last_effective_msg_id,
         "escalationNotice": False,
         "generationOutcome": ai_data.get("generation_outcome", "SUCCESS"),

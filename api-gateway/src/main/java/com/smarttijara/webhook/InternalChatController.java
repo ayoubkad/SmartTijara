@@ -7,12 +7,15 @@ import com.smarttijara.conversation.ConversationAiTurnService;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.FailedAgentReplyService;
+import com.smarttijara.product.ProductMediaCatalog;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,6 +46,8 @@ public class InternalChatController {
     @Qualifier("aiCallExecutor")
     private final ThreadPoolTaskExecutor aiCallExecutor;
 
+    private final ProductMediaCatalog productMediaCatalog;
+
     private ConversationAiTurnService providerAiTurns;
 
     @Autowired(required = false)
@@ -66,8 +71,19 @@ public class InternalChatController {
             @Size(max = 20) String generationOutcome,
             @Size(max = 40) String failureCategory,
             UUID productId,
-            UUID orderId
+            UUID orderId,
+            @Size(max = 16) String mediaMode,
+            @Size(max = 3) List<UUID> browseProductIds
     ) {
+        public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
+                String mediaType, String sourceMessageId, String clientMessageId, String channel,
+                UUID conversationId, UUID requestId, Boolean escalationNotice, Long aiEpoch,
+                String generationOutcome, String failureCategory, UUID productId, UUID orderId) {
+            this(sellerId, phone, agentReply, mediaUrl, mediaType, sourceMessageId, clientMessageId,
+                    channel, conversationId, requestId, escalationNotice, aiEpoch, generationOutcome, failureCategory,
+                    productId, orderId, null, null);
+        }
+
         public SendReplyRequest(UUID sellerId, String phone, String agentReply, String mediaUrl,
                 String mediaType, String sourceMessageId, String clientMessageId, String channel,
                 UUID conversationId, UUID requestId, Boolean escalationNotice, Long aiEpoch,
@@ -117,6 +133,11 @@ public class InternalChatController {
             if (StringUtils.hasText(clientMessageId)) return clientMessageId.trim();
             return null;
         }
+
+        public String normalizedMediaMode() {
+            if (!StringUtils.hasText(mediaMode)) return null;
+            return mediaMode.trim().toUpperCase(Locale.ROOT);
+        }
     }
 
     public record GetMediaRequest(@NotNull UUID sellerId, @NotBlank @Size(max = 1_000_000) String messageJson) {}
@@ -140,8 +161,9 @@ public class InternalChatController {
 
     @PostMapping("/api/internal/chat/send-reply")
     public ResponseEntity<?> sendReply(@Valid @RequestBody SendReplyRequest request) {
-        return new InternalChatDispatchService(
-                conversationService, failedAgentReplyService, redisTemplate, aiCallExecutor, providerAiTurns)
+        return new InternalChatDispatchService(new InternalChatDispatchService.DispatchDependencies(
+                conversationService, failedAgentReplyService, redisTemplate,
+                aiCallExecutor, providerAiTurns, productMediaCatalog))
                 .sendReply(request);
     }
 

@@ -13,4 +13,15 @@ public interface ImageStorageService {
     default void deleteImageByUrl(UUID sellerId, String imageUrl) {
         // Optional best-effort cleanup for tenant-scoped assets.
     }
+
+    CloudinaryMedia.SignedUpload signProductMediaUpload(UUID sellerId, String mediaType);
+
+    CloudinaryMedia.InspectedAsset verifyUploadedAsset(UUID sellerId, String publicId, String resourceType);
+
+    default CloudinaryMedia.InspectedAsset verifySignedImageUpload(
+            CloudinaryMedia.SignedImageVerificationCommand command) {
+        return verifyUploadedAsset(command.sellerId(), command.publicId(), "image");
+    }
+
+    void destroyAsset(String publicId, String resourceType);
 }

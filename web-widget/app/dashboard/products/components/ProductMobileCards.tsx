@@ -7,6 +7,7 @@ import { Package, Pencil, Trash2 } from 'lucide-react';
 import { ActionMenu } from '@/components/ui/action-menu';
 import { Badge } from '@/components/ui/commerce';
 import { DashboardGlyph } from '@/components/ui/dashboard-glyph';
+import { cloudinaryContainThumbLoader, toCloudinaryImageUrl } from '@/lib/cloudinaryUrl';
 import type { Product } from '../types';
 import { productCategoryLabel } from '../utils';
 
@@ -17,7 +18,15 @@ function ProductThumbnail({ product }: { product: Product }) {
   return (
     <div className="commerce-product-card__thumbnail">
       {source && source !== failedSource ? (
-        <Image src={source} alt={product.name} fill sizes="56px" className="object-contain" onError={() => setFailedSource(source)} />
+        <Image
+          src={toCloudinaryImageUrl(source, { width: 160 })}
+          loader={cloudinaryContainThumbLoader}
+          alt={product.name}
+          fill
+          sizes="56px"
+          className="object-contain"
+          onError={() => setFailedSource(source)}
+        />
       ) : (
         <Package className="h-6 w-6" aria-hidden="true" />
       )}

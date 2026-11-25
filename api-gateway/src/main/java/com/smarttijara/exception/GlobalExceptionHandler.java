@@ -85,14 +85,31 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<?> handleResponseStatusException(ResponseStatusException exception) {
-        if (HttpStatus.CONFLICT.equals(exception.getStatusCode())
-                && EmailAlreadyExistsResponse.ERROR_CODE.equals(exception.getReason())) {
+        String reason = exception.getReason();
+        if (isDuplicateEmailConflict(exception, reason)) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(EmailAlreadyExistsResponse.duplicateEmail());
         }
-        if (exception.getReason() != null && INSTAGRAM_PUBLIC_CODES.contains(exception.getReason())) {
-            return ResponseEntity.status(exception.getStatusCode()).body(Map.of("code", exception.getReason()));
+        if (reason != null && INSTAGRAM_PUBLIC_CODES.contains(reason)) {
+            return ResponseEntity.status(exception.getStatusCode()).body(Map.of("code", reason));
+        }
+        if (reason != null && reason.startsWith("MEDIA_")) {
+            return buildMediaProblemResponse(exception, reason);
         }
         return ResponseEntity.status(exception.getStatusCode()).build();
+    }
+
+    private static boolean isDuplicateEmailConflict(ResponseStatusException exception, String reason) {
+        return HttpStatus.CONFLICT.equals(exception.getStatusCode())
+                && EmailAlreadyExistsResponse.ERROR_CODE.equals(reason);
+    }
+
+    private static ResponseEntity<Map<String, String>> buildMediaProblemResponse(
+            ResponseStatusException exception, String reason) {
+        String message = com.smarttijara.product.ProductMediaErrors.describe(reason);
+        return ResponseEntity.status(exception.getStatusCode()).body(Map.of(
+                "message", message,
+                "detail", message,
+                "code", reason));
     }
 
     @ExceptionHandler(SellerAlreadyExistsException.class)
@@ -117,33 +134,43 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<?> handleException(Exception exception, HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        String acceptHeader = request.getHeader("Accept");
-        if ((uri != null && uri.contains("/actuator/prometheus"))
-                || (acceptHeader != null && (acceptHeader.contains("openmetrics-text") || acceptHeader.contains("text/plain")))) {
-            log.error("Unhandled gateway error for text/prometheus endpoint requestId={}", RequestLoggingFilter.getRequestId(request), exception);
+        if (isPlainTextMetricsRequest(request)) {
+            log.error("Unhandled gateway error for text/prometheus endpoint requestId={}",
+                    RequestLoggingFilter.getRequestId(request), exception);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .contentType(org.springframework.http.MediaType.TEXT_PLAIN)
                     .body("Internal server error.");
         }
-
         ErrorMapping mapping = mapException(exception);
-
-        if (mapping.logLevel() == LogLevel.ERROR) {
-            if (exception instanceof EvolutionApiException evolutionException) {
-                log.error("Evolution downstream request failed requestId={} status={} errorType={}",
-                        RequestLoggingFilter.getRequestId(request),
-                        evolutionException.status(),
-                        exception.getClass().getSimpleName());
-            } else {
-                log.error("Unhandled gateway error requestId={}", RequestLoggingFilter.getRequestId(request), exception);
-            }
-        } else if (mapping.logLevel() == LogLevel.WARN) {
-            log.warn("Client error requestId={}: {}", RequestLoggingFilter.getRequestId(request), LogSanitizer.sanitize(mapping.detail()));
-        }
-
+        logMappedException(exception, mapping, request);
         return ResponseEntity.status(mapping.status())
                 .body(apiProblemFactory.create(mapping.status(), mapping.code(), mapping.detail(), request));
+    }
+
+    private static boolean isPlainTextMetricsRequest(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        if (uri != null && uri.contains("/actuator/prometheus")) {
+            return true;
+        }
+        String acceptHeader = request.getHeader("Accept");
+        if (acceptHeader == null) {
+            return false;
+        }
+        return acceptHeader.contains("openmetrics-text") || acceptHeader.contains("text/plain");
+    }
+
+    private static void logMappedException(Exception exception, ErrorMapping mapping, HttpServletRequest request) {
+        String requestId = RequestLoggingFilter.getRequestId(request);
+        if (mapping.logLevel() == LogLevel.WARN) {
+            log.warn("Client error requestId={}: {}", requestId, LogSanitizer.sanitize(mapping.detail()));
+            return;
+        }
+        if (exception instanceof EvolutionApiException evolutionException) {
+            log.error("Evolution downstream request failed requestId={} status={} errorType={}",
+                    requestId, evolutionException.status(), exception.getClass().getSimpleName());
+            return;
+        }
+        log.error("Unhandled gateway error requestId={}", requestId, exception);
     }
 
     private static ErrorMapping mapException(Exception exception) {

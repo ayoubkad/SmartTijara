@@ -237,6 +237,17 @@ public class InstagramIntegrationService implements InstagramMessagingGateway {
                 : api.sendImage(value.mode(), value.accountId(), recipientId, imageUrl, token));
     }
 
+    @Override
+    public String sendVideo(VideoSendCommand command) {
+        var req = new InstagramSendRequest(
+                command.sellerId(), command.integrationId(), command.recipientId(),
+                command.videoUrl(), command.lastCustomerMessageAt());
+        var value = validateSendWindow(req);
+        assertValidImageUrl(command.videoUrl());
+        return call(value, token -> api.sendVideo(new InstagramApiClient.OutboundVideoRequest(
+                value.mode(), value.accountId(), command.recipientId(), command.videoUrl(), token)));
+    }
+
     private static void assertValidMessageText(String text) {
         if (text == null || text.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INSTAGRAM_MESSAGE_TOO_LONG");

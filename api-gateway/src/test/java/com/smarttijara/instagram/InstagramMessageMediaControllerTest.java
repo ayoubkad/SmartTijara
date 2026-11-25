@@ -96,4 +96,19 @@ class InstagramMessageMediaControllerTest {
                 .andExpect(content().string(""));
         verify(media).access(sellerId, conversationId, attachmentId);
     }
+
+    @Test void attachmentJsonIncludesDeliveryUrlOnlyWhenPresent() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        UUID productId = UUID.randomUUID();
+        var catalogAttachment = new InstagramMessageAttachment(
+                attachmentId, 0, "image", "image", "READY", "image/jpeg", 12_345L, null, 1L, productId,
+                "https://res.cloudinary.com/demo/image/upload/f_jpg,w_1080/p.jpg", null,
+                "https://res.cloudinary.com/demo/image/upload/f_jpg,w_1080/p.jpg");
+        var privateAttachment = new InstagramMessageAttachment(
+                attachmentId, 0, "image", "image", "READY", "image/png", 12_345L, null, 1L, null,
+                null, null, null);
+
+        assertThat(mapper.writeValueAsString(catalogAttachment)).contains("\"deliveryUrl\":\"https://res.cloudinary.com/");
+        assertThat(mapper.writeValueAsString(privateAttachment)).doesNotContain("deliveryUrl");
+    }
 }

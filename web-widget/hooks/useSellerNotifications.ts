@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   authStorage,
@@ -38,15 +38,24 @@ function isRecentLiveArrival(createdAt: string): boolean {
   return Number.isFinite(ts) && (Date.now() - ts) <= LIVE_TOAST_RECENCY_MS;
 }
 
+function countUnreadNotifications(items: SellerNotificationDTO[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (!item.isRead) count += 1;
+  }
+  return count;
+}
+
 function prependIncomingNotification(
   prev: NotificationsResponse | undefined,
   incoming: SellerNotificationDTO,
 ): { next: NotificationsResponse; addedUnread: boolean } {
   const existingList = prev?.notifications ?? [];
-  const alreadyPresent = existingList.some((item) => item.id === incoming.id);
+  const existingItem = existingList.find((item) => item.id === incoming.id);
   const nextList = [incoming, ...existingList.filter((item) => item.id !== incoming.id)].slice(0, NOTIFICATION_LIMIT);
-  const addedUnread = !alreadyPresent && !incoming.isRead;
-  const nextUnread = (prev?.unreadCount ?? 0) + (addedUnread ? 1 : 0);
+  const addedUnread = !incoming.isRead && (!existingItem || existingItem.isRead);
+  const unreadFloor = countUnreadNotifications(nextList);
+  const nextUnread = Math.max((prev?.unreadCount ?? 0) + (addedUnread ? 1 : 0), unreadFloor);
   return { next: { notifications: nextList, unreadCount: nextUnread }, addedUnread };
 }
 
@@ -57,9 +66,10 @@ function applyNotificationUpdate(
   if (!prev || !update.id) return prev;
   const isRead = Boolean(update.isRead ?? true);
   const notifications = prev.notifications.map((n) => (n.id === update.id ? { ...n, isRead } : n));
+  const unreadFloor = countUnreadNotifications(notifications);
   const unreadCount = typeof update.unreadCount === 'number'
-    ? update.unreadCount
-    : notifications.filter((n) => !n.isRead).length;
+    ? Math.max(update.unreadCount, unreadFloor)
+    : unreadFloor;
   return { notifications, unreadCount };
 }
 
@@ -156,7 +166,12 @@ export function useSellerNotifications(onNavigate?: (href: string) => void) {
   const queryClient = useQueryClient();
   const session = useAuthSession();
   const { sellerId, generation } = session;
-  const queryKey = notificationsQueryKey(sellerId, generation);
+  const sessionRef = useRef<SessionSnapshot>(session);
+  sessionRef.current = session;
+  const queryKey = useMemo(
+    () => notificationsQueryKey(sellerId, generation),
+    [sellerId, generation],
+  );
   const seenLiveIdsRef = useRef<Set<string>>(new Set());
   const onNavigateRef = useRef(onNavigate);
   onNavigateRef.current = onNavigate;
@@ -174,7 +189,7 @@ export function useSellerNotifications(onNavigate?: (href: string) => void) {
 
   useEffect(() => {
     if (!sellerId || typeof window === 'undefined') return;
-    const isCurrent = () => authStorage.isCurrentSession(session);
+    const isCurrent = () => authStorage.isCurrentSession(sessionRef.current);
     const onCreated = (event: MessageEvent) => {
       if (!isCurrent()) return;
       const parsed = parseJsonObject<unknown>(event.data);
@@ -211,43 +226,54 @@ export function useSellerNotifications(onNavigate?: (href: string) => void) {
         'notifications.read-all': onReadAll,
       },
     });
-  }, [sellerId, generation, session, queryClient, queryKey]);
+  }, [sellerId, generation, queryClient, queryKey]);
 
   const markAsRead = useCallback(async (notificationId: string) => {
-    if (!authStorage.isCurrentSession(session)) return;
+    const activeSession = sessionRef.current;
+    if (!authStorage.isCurrentSession(activeSession)) return;
     const previous = queryClient.getQueryData<NotificationsResponse>(queryKey);
     queryClient.setQueryData<NotificationsResponse>(queryKey, (prev) => applyOptimisticOneRead(prev, notificationId));
     try {
       const response = await markNotificationRead(notificationId);
-      if (!authStorage.isCurrentSession(session)) return;
-      queryClient.setQueryData<NotificationsResponse>(queryKey, (prev) =>
-        prev ? {
-          notifications: prev.notifications.map((n) => (n.id === notificationId ? response.notification : n)),
-          unreadCount: response.unreadCount,
-        } : prev);
+      if (!authStorage.isCurrentSession(activeSession)) return;
+      queryClient.setQueryData<NotificationsResponse>(queryKey, (prev) => {
+        if (!prev) return prev;
+        const notifications = prev.notifications.map((n) => (n.id === notificationId ? response.notification : n));
+        return {
+          notifications,
+          unreadCount: Math.max(response.unreadCount, countUnreadNotifications(notifications)),
+        };
+      });
     } catch {
-      if (!authStorage.isCurrentSession(session)) return;
+      if (!authStorage.isCurrentSession(activeSession)) return;
       queryClient.setQueryData(queryKey, previous);
       toastError('notifications.markReadError');
     }
-  }, [session, queryClient, queryKey]);
+  }, [queryClient, queryKey]);
 
   const markAllAsRead = useCallback(async () => {
-    if (!authStorage.isCurrentSession(session)) return;
+    const activeSession = sessionRef.current;
+    if (!authStorage.isCurrentSession(activeSession)) return;
     const previous = queryClient.getQueryData<NotificationsResponse>(queryKey);
     queryClient.setQueryData<NotificationsResponse>(queryKey, applyAllNotificationsRead);
     try {
       await markAllNotificationsRead();
     } catch {
-      if (!authStorage.isCurrentSession(session)) return;
+      if (!authStorage.isCurrentSession(activeSession)) return;
       queryClient.setQueryData(queryKey, previous);
       toastError('notifications.markReadError');
     }
-  }, [session, queryClient, queryKey]);
+  }, [queryClient, queryKey]);
+
+  const notifications = query.data?.notifications ?? [];
+  const unreadNotificationCount = Math.max(
+    query.data?.unreadCount ?? 0,
+    countUnreadNotifications(notifications),
+  );
 
   return {
-    notifications: query.data?.notifications ?? [],
-    unreadNotificationCount: query.data?.unreadCount ?? 0,
+    notifications,
+    unreadNotificationCount,
     isNotificationsLoading: query.isLoading && Boolean(sellerId),
     markAsRead,
     markAllAsRead,

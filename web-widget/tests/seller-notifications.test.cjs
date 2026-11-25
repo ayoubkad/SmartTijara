@@ -82,9 +82,9 @@ test('useSellerNotifications handles live SSE arrivals, unread counts, live toas
   let markAllCalls = 0;
 
   class EventSource {
-    constructor(url) { this.url = url; this.events = {}; this.closed = false; sources.push(this); }
+    constructor(url) { this.url = url; this.readyState = 1; this.events = {}; this.closed = false; sources.push(this); }
     addEventListener(name, cb) { this.events[name] = cb; }
-    close() { this.closed = true; }
+    close() { this.readyState = 2; this.closed = true; }
   }
 
   const windowTarget = new EventTarget();
@@ -141,13 +141,21 @@ test('useSellerNotifications handles live SSE arrivals, unread counts, live toas
   }, globals);
 
   let hookApi;
-  function Harness() {
+  function Harness({ popoverOpen = false }) {
     hookApi = useSellerNotifications(href => navigated.push(href));
-    return null;
+    return popoverOpen ? React.createElement('span') : null;
   }
   let view;
-  act(() => { view = create(React.createElement(Harness)); });
+  act(() => { view = create(React.createElement(Harness, { popoverOpen: false })); });
   try {
+    // Re-rendering (e.g. opening and closing the bell popover) must NOT tear down SSE or re-invalidate
+    const initialInvalidations = invalidations.length;
+    act(() => { view.update(React.createElement(Harness, { popoverOpen: true })); });
+    act(() => { view.update(React.createElement(Harness, { popoverOpen: false })); });
+    assert.equal(sources.length, 1, 'Opening/closing popover must keep a single SSE EventSource');
+    assert.equal(sources[0].closed, false, 'SSE EventSource must stay open across popover toggles');
+    assert.equal(invalidations.length, initialInvalidations, 'Re-renders must not trigger spurious onOpen invalidations');
+
     const liveNotif = {
       id: 'live-1',
       type: 'ORDER_CONFIRMED',
@@ -192,6 +200,7 @@ test('useSellerNotifications handles live SSE arrivals, unread counts, live toas
 
     await act(async () => { await hookApi.markAsRead('live-1'); });
     assert.deepEqual(markReadCalls, ['live-1']);
+    assert.equal(cacheData.unreadCount, 1, 'Unread floor keeps count >= 1 while stale-2 remains unread');
 
     await act(async () => { await hookApi.markAllAsRead(); });
     assert.equal(markAllCalls, 1);
@@ -257,4 +266,286 @@ test('NotificationsPopover renders categorized notifications, تحديد الك�
     core.setActiveLocale('fr');
     act(() => view.unmount());
   }
+});
+
+test('NotificationBellControl persists green indicator dot whenever active notifications exist (count > 0) across open/close and hides only at 0', () => {
+  const core = load('lib/i18n/core.ts');
+  core.setActiveLocale('ar');
+  const { NotificationBellControl } = load('app/dashboard/components/DashboardShellHeader.tsx', {
+    'next/link': { __esModule: true, default: ({ href, children, ...rest }) => React.createElement('a', { href, ...rest }, children) },
+    '@/components/LanguageSelector': { __esModule: true, default: () => null },
+    '@/lib/i18n': { useI18n: () => ({ t: core.translate, formatNumber: core.formatNumber }) },
+    '@/lib/theme': { useTheme: () => ({ resolvedTheme: 'light', toggleTheme: () => {} }) },
+    '@/lib/formatRelativeTime': { formatRelativeTime: () => 'منذ دقيقة' },
+    '@/lib/notificationPresentation': load('lib/notificationPresentation.ts', {}, { URLSearchParams }),
+  });
+
+  const dummyRef = { current: null };
+
+  // Case 1: attentionCount = 1 (hot lead), unreadCount = 0, popover closed (isOpen = false)
+  let view;
+  act(() => {
+    view = create(React.createElement(NotificationBellControl, {
+      notificationsRef: dummyRef,
+      notifications: [],
+      unreadCount: 0,
+      totalActiveCount: 1,
+      isLoading: false,
+      isOpen: false,
+      attentionCount: 1,
+      requiresAttentionCount: 0,
+      hotLeadsCount: 1,
+      onToggle: () => {},
+      onClose: () => {},
+      onSelectNotification: () => {},
+      onMarkRead: () => {},
+      onMarkAllRead: () => {},
+    }));
+  });
+
+  try {
+    // 1. Avant ouverture du menu -> point vert visible
+    const dotBefore = view.root.findAllByProps({ 'data-testid': 'notification-bell-dot' });
+    assert.equal(dotBefore.length, 1, 'Green dot must be visible before opening popover when count > 0');
+    assert.ok(dotBefore[0].props.className.includes('bg-emerald-500'));
+
+    // 2. Pendant l'ouverture du menu (isOpen = true) -> point vert TOUJOURS visible
+    act(() => {
+      view.update(React.createElement(NotificationBellControl, {
+        notificationsRef: dummyRef,
+        notifications: [],
+        unreadCount: 0,
+        totalActiveCount: 1,
+        isLoading: false,
+        isOpen: true,
+        attentionCount: 1,
+        requiresAttentionCount: 0,
+        hotLeadsCount: 1,
+        onToggle: () => {},
+        onClose: () => {},
+        onSelectNotification: () => {},
+        onMarkRead: () => {},
+        onMarkAllRead: () => {},
+      }));
+    });
+    const dotDuring = view.root.findAllByProps({ 'data-testid': 'notification-bell-dot' });
+    assert.equal(dotDuring.length, 1, 'Green dot must remain visible while popover is open');
+
+    // Popover header badge should reflect total active count = 1
+    const popoverCount = view.root.findByProps({ 'data-testid': 'notifications-popover-count' });
+    assert.equal(text(popoverCount), '1');
+
+    // Follow-up section should show hot lead
+    const jsonStr = JSON.stringify(view.toJSON());
+    assert.ok(jsonStr.includes('عملاء مهتمون جداً') || jsonStr.includes('1'));
+
+    // 3. Après fermeture du menu (isOpen = false) -> point vert TOUJOURS visible
+    act(() => {
+      view.update(React.createElement(NotificationBellControl, {
+        notificationsRef: dummyRef,
+        notifications: [],
+        unreadCount: 0,
+        totalActiveCount: 1,
+        isLoading: false,
+        isOpen: false,
+        attentionCount: 1,
+        requiresAttentionCount: 0,
+        hotLeadsCount: 1,
+        onToggle: () => {},
+        onClose: () => {},
+        onSelectNotification: () => {},
+        onMarkRead: () => {},
+        onMarkAllRead: () => {},
+      }));
+    });
+    const dotAfter = view.root.findAllByProps({ 'data-testid': 'notification-bell-dot' });
+    assert.equal(dotAfter.length, 1, 'Green dot must remain visible after popover closes');
+    assert.ok(dotAfter[0].props.className.includes('end-1.5'), 'Logical inline-end positioning supports RTL and LTR');
+
+    // 3b. Même si totalActiveCount=0 ou attentionCount=0 est passé alors que hotLeadsCount=1 reste actif -> point vert TOUJOURS visible
+    act(() => {
+      view.update(React.createElement(NotificationBellControl, {
+        notificationsRef: dummyRef,
+        notifications: [],
+        unreadCount: 0,
+        totalActiveCount: 0,
+        isLoading: false,
+        isOpen: true,
+        attentionCount: 0,
+        requiresAttentionCount: 0,
+        hotLeadsCount: 1,
+        onToggle: () => {},
+        onClose: () => {},
+        onSelectNotification: () => {},
+        onMarkRead: () => {},
+        onMarkAllRead: () => {},
+      }));
+    });
+    assert.equal(
+      view.root.findAllByProps({ 'data-testid': 'notification-bell-dot' }).length,
+      1,
+      'Green dot must stay visible whenever hotLeadsCount > 0 even if totalActiveCount prop is 0',
+    );
+
+    // 4. Transition vers 0 notification (attentionCount = 0, unreadCount = 0, hotLeadsCount = 0) -> point vert masqué
+    act(() => {
+      view.update(React.createElement(NotificationBellControl, {
+        notificationsRef: dummyRef,
+        notifications: [],
+        unreadCount: 0,
+        totalActiveCount: 0,
+        isLoading: false,
+        isOpen: false,
+        attentionCount: 0,
+        requiresAttentionCount: 0,
+        hotLeadsCount: 0,
+        onToggle: () => {},
+        onClose: () => {},
+        onSelectNotification: () => {},
+        onMarkRead: () => {},
+        onMarkAllRead: () => {},
+      }));
+    });
+    const dotZero = view.root.findAllByProps({ 'data-testid': 'notification-bell-dot' });
+    assert.equal(dotZero.length, 0, 'Green dot must be hidden when total count reaches 0');
+
+    // 5. Réapparition immédiate 0 -> >0 (ex: nouvelle notification non lue)
+    act(() => {
+      view.update(React.createElement(NotificationBellControl, {
+        notificationsRef: dummyRef,
+        notifications: [{
+          id: 'n-live',
+          type: 'URGENT_ESCALATION',
+          title: 'طلب تدخّل بشري',
+          body: 'Sara',
+          referenceId: 'conv-9',
+          channel: 'WHATSAPP',
+          metadata: {},
+          isRead: false,
+          createdAt: new Date().toISOString(),
+        }],
+        unreadCount: 0,
+        isLoading: false,
+        isOpen: false,
+        attentionCount: 0,
+        requiresAttentionCount: 0,
+        hotLeadsCount: 0,
+        onToggle: () => {},
+        onClose: () => {},
+        onSelectNotification: () => {},
+        onMarkRead: () => {},
+        onMarkAllRead: () => {},
+      }));
+    });
+    assert.equal(
+      view.root.findAllByProps({ 'data-testid': 'notification-bell-dot' }).length,
+      1,
+      'Green dot must immediately reappear when an unread item arrives (0 -> >0)',
+    );
+  } finally {
+    core.setActiveLocale('fr');
+    act(() => view.unmount());
+  }
+});
+
+test('SidebarBadge and MobileBottomNav render persistent green dot and numeric badge across collapse/expand and active route transitions', () => {
+  const core = load('lib/i18n/core.ts');
+  const { SidebarItem, MobileBottomNav } = load('app/dashboard/components/DashboardSidebar.tsx', {
+    'next/link': { __esModule: true, default: ({ href, children, ...rest }) => React.createElement('a', { href, ...rest }, children) },
+    '@/lib/i18n': { useI18n: () => ({ t: core.translate, formatNumber: core.formatNumber }) },
+  });
+
+  const DummyIcon = () => React.createElement('svg');
+
+  // Dynamic transitions on the same mounted SidebarItem (collapsed -> expanded -> active page -> collapsed -> 0)
+  let view;
+  act(() => {
+    view = create(React.createElement(SidebarItem, {
+      icon: DummyIcon,
+      label: 'العملاء',
+      href: '/dashboard/customers',
+      isActive: false,
+      isCollapsed: true,
+      badgeCount: 1,
+    }));
+  });
+  const dotCollapsed = view.root.findAllByProps({ 'data-testid': 'sidebar-customer-dot' });
+  assert.equal(dotCollapsed.length, 1, 'Collapsed sidebar must show green dot when badgeCount > 0');
+  assert.ok(dotCollapsed[0].props.className.includes('bg-emerald-400'));
+  assert.ok(dotCollapsed[0].props.className.includes('end-2'), 'Logical inline-end positioning supports RTL and LTR');
+  assert.equal(view.root.findAllByProps({ 'data-testid': 'sidebar-customer-badge' }).length, 0);
+
+  // Expand sidebar (isCollapsed: false) & navigate to /dashboard/customers (isActive: true) -> numeric badge 1 persists
+  act(() => {
+    view.update(React.createElement(SidebarItem, {
+      icon: DummyIcon,
+      label: 'العملاء',
+      href: '/dashboard/customers',
+      isActive: true,
+      isCollapsed: false,
+      badgeCount: 1,
+    }));
+  });
+  const badgeExpanded = view.root.findAllByProps({ 'data-testid': 'sidebar-customer-badge' });
+  assert.equal(badgeExpanded.length, 1, 'Expanded sidebar must keep numeric badge when active route is selected');
+  assert.equal(text(badgeExpanded[0]), '1');
+  assert.equal(view.root.findAllByProps({ 'data-testid': 'sidebar-customer-dot' }).length, 0);
+
+  // Collapse again while on active route (isActive: true, isCollapsed: true) -> green dot persists
+  act(() => {
+    view.update(React.createElement(SidebarItem, {
+      icon: DummyIcon,
+      label: 'العملاء',
+      href: '/dashboard/customers',
+      isActive: true,
+      isCollapsed: true,
+      badgeCount: 1,
+    }));
+  });
+  assert.equal(
+    view.root.findAllByProps({ 'data-testid': 'sidebar-customer-dot' }).length,
+    1,
+    'Collapsed sidebar must keep green dot on active route while badgeCount > 0',
+  );
+
+  // Count drops to 0 -> neither badge nor dot is rendered
+  act(() => {
+    view.update(React.createElement(SidebarItem, {
+      icon: DummyIcon,
+      label: 'العملاء',
+      href: '/dashboard/customers',
+      isActive: true,
+      isCollapsed: true,
+      badgeCount: 0,
+    }));
+  });
+  assert.equal(view.root.findAllByProps({ 'data-testid': 'sidebar-customer-dot' }).length, 0);
+  assert.equal(view.root.findAllByProps({ 'data-testid': 'sidebar-customer-badge' }).length, 0);
+  act(() => view.unmount());
+
+  // Case 4: MobileBottomNav with badgeCount = 1 -> indicator dot rendered
+  let viewMobile;
+  act(() => {
+    viewMobile = create(React.createElement(MobileBottomNav, {
+      items: [
+        { icon: DummyIcon, label: 'العملاء', href: '/dashboard/customers', badgeCount: 1 },
+        { icon: DummyIcon, label: 'الطلبات', href: '/dashboard/orders' },
+      ],
+      isRouteActive: () => false,
+    }));
+  });
+  const mobileDots = viewMobile.root.findAllByProps({ 'data-testid': 'mobile-bottom-nav-dot' });
+  assert.equal(mobileDots.length, 1, 'MobileBottomNav should show indicator dot for item with badgeCount > 0');
+
+  // Case 5: MobileBottomNav with badgeCount = 0 -> no indicator dot
+  let viewMobileZero;
+  act(() => {
+    viewMobileZero = create(React.createElement(MobileBottomNav, {
+      items: [
+        { icon: DummyIcon, label: 'العملاء', href: '/dashboard/customers', badgeCount: 0 },
+      ],
+      isRouteActive: () => false,
+    }));
+  });
+  assert.equal(viewMobileZero.root.findAllByProps({ 'data-testid': 'mobile-bottom-nav-dot' }).length, 0);
 });

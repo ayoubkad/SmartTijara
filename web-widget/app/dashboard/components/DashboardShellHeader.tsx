@@ -41,6 +41,7 @@ interface DashboardShellHeaderProps {
   hotLeadsCount: number;
   notifications: SellerNotificationDTO[];
   unreadNotificationCount: number;
+  totalActiveNotifications?: number;
   isNotificationsLoading: boolean;
   isNotificationsOpen: boolean;
   isAccountOpen: boolean;
@@ -140,6 +141,7 @@ function NotificationListItem(props: {
 }
 
 function NotificationsPopoverHeader(props: {
+  totalActiveCount: number;
   unreadCount: number;
   onMarkAllRead: () => void;
 }) {
@@ -150,9 +152,12 @@ function NotificationsPopoverHeader(props: {
         <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           {t('navigation.notifications')}
         </span>
-        {props.unreadCount > 0 && (
-          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
-            {formatNumber(props.unreadCount)}
+        {props.totalActiveCount > 0 && (
+          <span
+            data-testid="notifications-popover-count"
+            className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300"
+          >
+            {formatNumber(props.totalActiveCount)}
           </span>
         )}
       </div>
@@ -253,9 +258,36 @@ function NotificationsPopoverContent(props: {
   );
 }
 
+function countUnreadItems(notifications: SellerNotificationDTO[]): number {
+  let count = 0;
+  for (const item of notifications) {
+    if (!item.isRead) count += 1;
+  }
+  return count;
+}
+
+export function resolveActiveNotificationCounts(params: {
+  notifications: SellerNotificationDTO[];
+  unreadCount: number;
+  attentionCount: number;
+  requiresAttentionCount: number;
+  hotLeadsCount: number;
+  totalActiveCount?: number;
+}): { effectiveUnreadCount: number; effectiveAttentionCount: number; totalActiveCount: number } {
+  const effectiveUnreadCount = Math.max(0, params.unreadCount, countUnreadItems(params.notifications));
+  const followUpSum = Math.max(0, params.requiresAttentionCount) + Math.max(0, params.hotLeadsCount);
+  const effectiveAttentionCount = Math.max(0, params.attentionCount, followUpSum);
+  const computedTotal = effectiveUnreadCount + effectiveAttentionCount;
+  const totalActiveCount = typeof params.totalActiveCount === 'number'
+    ? Math.max(params.totalActiveCount, computedTotal)
+    : computedTotal;
+  return { effectiveUnreadCount, effectiveAttentionCount, totalActiveCount };
+}
+
 export function NotificationsPopover(props: {
   notifications: SellerNotificationDTO[];
   unreadCount: number;
+  totalActiveCount?: number;
   isLoading: boolean;
   attentionCount: number;
   requiresAttentionCount: number;
@@ -266,17 +298,23 @@ export function NotificationsPopover(props: {
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const counts = resolveActiveNotificationCounts(props);
+
   return (
     <div
       role="region"
       aria-label={t('navigation.notifications')}
       className="absolute end-0 top-full mt-2 z-[90] w-[20rem] sm:w-[23rem] rounded-xl border border-border bg-card p-3 text-card-foreground shadow-2xl"
     >
-      <NotificationsPopoverHeader unreadCount={props.unreadCount} onMarkAllRead={props.onMarkAllRead} />
+      <NotificationsPopoverHeader
+        totalActiveCount={counts.totalActiveCount}
+        unreadCount={counts.effectiveUnreadCount}
+        onMarkAllRead={props.onMarkAllRead}
+      />
       <NotificationsPopoverContent
         notifications={props.notifications}
         isLoading={props.isLoading}
-        attentionCount={props.attentionCount}
+        attentionCount={counts.effectiveAttentionCount}
         requiresAttentionCount={props.requiresAttentionCount}
         hotLeadsCount={props.hotLeadsCount}
         onSelectNotification={props.onSelectNotification}
@@ -287,10 +325,11 @@ export function NotificationsPopover(props: {
   );
 }
 
-function NotificationBellControl(props: {
+export function NotificationBellControl(props: {
   notificationsRef: React.RefObject<HTMLDivElement>;
   notifications: SellerNotificationDTO[];
   unreadCount: number;
+  totalActiveCount?: number;
   isLoading: boolean;
   isOpen: boolean;
   attentionCount: number;
@@ -302,8 +341,9 @@ function NotificationBellControl(props: {
   onMarkRead: (id: string) => void;
   onMarkAllRead: () => void;
 }) {
-  const { t, formatNumber } = useI18n();
-  const formattedBadge = props.unreadCount > 99 ? `${formatNumber(99)}+` : formatNumber(props.unreadCount);
+  const { t } = useI18n();
+  const counts = resolveActiveNotificationCounts(props);
+  const hasNotifications = counts.totalActiveCount > 0;
 
   return (
     <div ref={props.notificationsRef} className="relative">
@@ -315,23 +355,21 @@ function NotificationBellControl(props: {
         className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
       >
         <Bell className="h-4 w-4" aria-hidden="true" />
-        {props.unreadCount > 0 ? (
+        {hasNotifications && (
           <span
-            data-testid="notifications-unread-badge"
-            className="absolute -end-1 -top-1 inline-flex min-w-[1.125rem] h-[1.125rem] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-none text-white tabular-nums ring-2 ring-card"
-          >
-            {formattedBadge}
-          </span>
-        ) : props.attentionCount > 0 ? (
-          <span aria-hidden="true" className="absolute end-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-card" />
-        ) : null}
+            data-testid="notification-bell-dot"
+            aria-hidden="true"
+            className="pointer-events-none absolute end-1.5 top-1.5 z-10 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-card"
+          />
+        )}
       </button>
       {props.isOpen && (
         <NotificationsPopover
           notifications={props.notifications}
-          unreadCount={props.unreadCount}
+          unreadCount={counts.effectiveUnreadCount}
+          totalActiveCount={counts.totalActiveCount}
           isLoading={props.isLoading}
-          attentionCount={props.attentionCount}
+          attentionCount={counts.effectiveAttentionCount}
           requiresAttentionCount={props.requiresAttentionCount}
           hotLeadsCount={props.hotLeadsCount}
           onSelectNotification={props.onSelectNotification}
@@ -468,6 +506,7 @@ export function DashboardShellHeader(props: DashboardShellHeaderProps) {
           notificationsRef={props.notificationsRef}
           notifications={props.notifications}
           unreadCount={props.unreadNotificationCount}
+          totalActiveCount={props.totalActiveNotifications}
           isLoading={props.isNotificationsLoading}
           isOpen={props.isNotificationsOpen}
           attentionCount={props.attentionCount}

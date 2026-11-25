@@ -7,6 +7,7 @@ import { Badge, Select, Table } from '@/components/ui/commerce';
 import { DashboardGlyph } from '@/components/ui/dashboard-glyph';
 import { EmptyState } from '@/components/EmptyState';
 import { useI18n } from '@/lib/i18n';
+import { cloudinarySquareThumbLoader, toCloudinaryImageUrl } from '@/lib/cloudinaryUrl';
 import type { Product } from '../types';
 import { productCategoryLabel } from '../utils';
 import type { ProductCatalogStats, ProductSort, StockFilter } from '../hooks/useProductsCatalog';
@@ -254,7 +255,14 @@ function ProductTableRow(props: {
         <div className="flex items-center gap-3">
           <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-slate-100 ring-1 ring-border flex items-center justify-center text-slate-600 dark:bg-white/[0.06] dark:text-slate-300">
             {product.coverImageUrl ? (
-              <Image src={product.coverImageUrl} alt={product.name} fill sizes="40px" className="object-cover" />
+              <Image
+                src={toCloudinaryImageUrl(product.coverImageUrl, { width: 128, square: true })}
+                loader={cloudinarySquareThumbLoader}
+                alt={product.name}
+                fill
+                sizes="40px"
+                className="object-cover"
+              />
             ) : (
               <Package className="h-4.5 w-4.5" />
             )}
@@ -264,6 +272,9 @@ function ProductTableRow(props: {
             <span dir="auto" className="mt-0.5 inline-flex items-center rounded-md border border-border bg-muted/70 px-2 py-0.2 text-[13.5px] font-medium text-[var(--text-secondary)]">
               {productCategoryLabel(product.category, t)}
             </span>
+            {(product.images?.length || product.video) ? (
+              <span className="mt-1 block text-[12px] text-muted-foreground">{t('products.media.count', { count: (product.images?.length ?? 0) + (product.video ? 1 : 0) })}</span>
+            ) : null}
           </div>
         </div>
       </td>

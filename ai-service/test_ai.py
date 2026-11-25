@@ -321,7 +321,7 @@ async def test_get_products_by_ids_tenant_scoping_and_invalid_uuid():
     mock_conn.fetch.return_value = [{"id": valid_p_id, "name": "Test Product", "price": 100}]
     res = await pdb.get_products_by_ids([valid_p_id], seller_id=SELLER_ID)
     assert len(res) == 1
-    call_args = mock_conn.fetch.call_args[0]
+    call_args = mock_conn.fetch.await_args_list[0].args
     assert "WHERE id = ANY ($1::uuid[])" in call_args[0]
     assert "AND seller_id = $2::uuid" in call_args[0]
     assert call_args[1] == [valid_p_id]

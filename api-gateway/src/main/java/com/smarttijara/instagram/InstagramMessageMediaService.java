@@ -207,7 +207,7 @@ public class InstagramMessageMediaService {
         List<ReadMedia> rows = jdbc.query("""
                 SELECT a.status,a.storage_ref,a.mime_type,a.expires_at,a.product_id FROM conversation_message_attachments a
                 JOIN conversation_messages m ON m.id=a.message_id JOIN conversations c ON c.id=m.conversation_id
-                WHERE a.id=? AND m.seller_id=? AND m.conversation_id=? AND c.channel='INSTAGRAM'
+                WHERE a.id=? AND m.seller_id=? AND m.conversation_id=?
                 """, (row, index) -> new ReadMedia(row.getString("status"), row.getString("storage_ref"), row.getString("mime_type"),
                 row.getTimestamp("expires_at") == null ? null : row.getTimestamp("expires_at").toInstant(), row.getObject("product_id", UUID.class)),
                 attachmentId, sellerId, conversationId);

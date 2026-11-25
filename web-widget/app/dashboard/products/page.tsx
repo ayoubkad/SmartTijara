@@ -125,7 +125,8 @@ export default function ProductsPage() {
         onDismissError={() => catalog.setModalError(null)}
         onImageChange={catalog.handleImageChange}
         onInputChange={catalog.handleInputChange}
-        onSubmit={() => { void catalog.handleSubmit(); }}
+        editingProduct={catalog.products.find((product) => product.id === catalog.editingProductId) ?? null}
+        onSubmit={(media, onProgress) => catalog.handleSubmit(media, onProgress)}
       />
 
       {catalog.isImportModalOpen && (

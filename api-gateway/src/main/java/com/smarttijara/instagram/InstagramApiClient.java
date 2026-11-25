@@ -148,6 +148,13 @@ public class InstagramApiClient {
                 Map.of("attachment", Map.of("type", "image", "payload", Map.of("url", imageUrl))), accessToken));
     }
 
+    public String sendVideo(OutboundVideoRequest request) {
+        return messagingClient.sendMessage(new InstagramMessagingClient.InstagramMessageCommand(
+                request.mode(), request.accountId(), request.recipientId(),
+                Map.of("attachment", Map.of("type", "video", "payload", Map.of("url", request.videoUrl()))),
+                request.accessToken()));
+    }
+
     public JsonNode media(String accountId, String token, boolean stories, String after) {
         return media(InstagramConnectionMode.INSTAGRAM_LOGIN, accountId, token, stories, after);
     }
@@ -197,6 +204,13 @@ public class InstagramApiClient {
     static String extractBusinessId(JsonNode business, JsonNode debugData) {
         return InstagramTokenClient.extractBusinessId(business, debugData);
     }
+
+    public record OutboundVideoRequest(
+            InstagramConnectionMode mode,
+            String accountId,
+            String recipientId,
+            String videoUrl,
+            String accessToken) {}
 
     public record Profile(String accountId, String username, String accountType) {}
 

@@ -1,28 +1,34 @@
 package com.smarttijara.product;
 
 import com.smarttijara.storage.ImageStorageService;
-import java.util.UUID;
-import lombok.RequiredArgsConstructor;
-import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.io.IOException;
-import java.util.HexFormat;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataAccessException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @RequiredArgsConstructor
@@ -35,102 +41,135 @@ public class ProductService {
     private final RedisStreamProducer redisStreamProducer;
     private final ProductCsvImportAnalyzer csvImportAnalyzer;
     private final ProductImportReceiptRepository importReceiptRepository;
+    private final ProductMediaService productMediaService;
+    private final PlatformTransactionManager transactionManager;
 
-    @Transactional
-    public ProductDTOs.ProductResponse createProduct(UUID sellerId, ProductDTOs.CreateProductRequest request, String imageUrl) {
+    private record ProductCreateCommand(
+            UUID sellerId,
+            ProductDTOs.CreateProductRequest request,
+            String imageUrl,
+            List<ProductMediaService.PreparedMedia> prepared) {}
+
+    private record ProductUpdateCommand(
+            UUID sellerId,
+            UUID productId,
+            ProductDTOs.UpdateProductRequest request,
+            String imageUrl,
+            List<ProductMediaService.PreparedMedia> prepared) {}
+
+    public ProductDTOs.ProductResponse createProduct(
+            UUID sellerId, ProductDTOs.CreateProductRequest request, String imageUrl) {
+        return executeWithPreparedMedia(sellerId, null, request.media(),
+                prepared -> writeProduct(new ProductCreateCommand(sellerId, request, imageUrl, prepared)));
+    }
+
+    private ProductDTOs.ProductResponse writeProduct(ProductCreateCommand cmd) {
         Product product = new Product();
-        product.setSellerId(sellerId);
-        product.setName(request.name());
-        product.setDescription(request.description());
-        product.setPrice(request.price());
-        product.setCategory(request.category());
-        product.setStockQuantity(request.stockQuantity());
-
-        if (imageUrl != null && !imageUrl.isBlank()) {
-            product.setCoverImageUrl(imageUrl);
+        product.setSellerId(cmd.sellerId());
+        product.setName(cmd.request().name());
+        product.setDescription(cmd.request().description());
+        product.setPrice(cmd.request().price());
+        product.setCategory(cmd.request().category());
+        product.setStockQuantity(cmd.request().stockQuantity());
+        if (cmd.prepared() != null) {
+            product.setCoverImageUrl(ProductMediaService.coverUrl(cmd.prepared()));
         }
 
         Product savedProduct = productRepository.saveAndFlush(product);
-        ProductCreatedEvent snapshot = ProductCreatedEvent.fromEntity(savedProduct);
-        com.smarttijara.ai.AiModels.IngestRequest ingestionRequest = ProductAiIngestionPayload.request(snapshot);
-        Map<String, String> ingestionMetadata = ingestionRequest.metadata().entrySet().stream()
-                .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey,
-                        entry -> String.valueOf(entry.getValue())));
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                redisStreamProducer.publishProductEvent(
-                        snapshot.sellerId(),
-                        snapshot.productId(),
-                        ingestionRequest.content(),
-                        ingestionMetadata
-                );
-            }
-        });
-
-        eventPublisher.publishEvent(snapshot);
-        return ProductDTOs.ProductResponse.fromEntity(savedProduct);
+        List<ProductMedia> persistedMedia = applyMedia(cmd.sellerId(), savedProduct, cmd.prepared(), cmd.imageUrl());
+        if (cmd.prepared() == null && StringUtils.hasText(cmd.imageUrl())) {
+            savedProduct = productRepository.saveAndFlush(savedProduct);
+        }
+        return publishIngestionAndBuildResponse(cmd.sellerId(), savedProduct, persistedMedia);
     }
 
     @Transactional(readOnly = true)
     public Page<ProductDTOs.ProductResponse> getProducts(UUID sellerId, Pageable pageable) {
-        return productRepository.findBySellerId(sellerId, pageable)
-                .map(ProductDTOs.ProductResponse::fromEntity);
+        Page<Product> page = productRepository.findBySellerId(sellerId, pageable);
+        var grouped = productMediaService.grouped(sellerId, page.getContent().stream().map(Product::getId).toList());
+        return page.map(product -> ProductDTOs.ProductResponse.from(
+                product, grouped.getOrDefault(product.getId(), List.of())));
     }
 
-    @Transactional
-    public ProductDTOs.ProductResponse updateProduct(UUID sellerId, UUID productId, ProductDTOs.UpdateProductRequest request, String imageUrl) {
-        Product product = productRepository.findBySellerIdAndId(sellerId, productId)
-                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
+    public ProductDTOs.ProductResponse updateProduct(
+            UUID sellerId, UUID productId, ProductDTOs.UpdateProductRequest request, String imageUrl) {
+        return executeWithPreparedMedia(sellerId, productId, request.media(),
+                prepared -> writeProductUpdate(new ProductUpdateCommand(sellerId, productId, request, imageUrl, prepared)));
+    }
 
-        product.setName(request.name());
-        product.setDescription(request.description());
-        product.setPrice(request.price());
-        product.setCategory(request.category());
-        product.setStockQuantity(request.stockQuantity());
+    private ProductDTOs.ProductResponse writeProductUpdate(ProductUpdateCommand cmd) {
+        Product product = productRepository.findBySellerIdAndId(cmd.sellerId(), cmd.productId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
+
+        product.setName(cmd.request().name());
+        product.setDescription(cmd.request().description());
+        product.setPrice(cmd.request().price());
+        product.setCategory(cmd.request().category());
+        product.setStockQuantity(cmd.request().stockQuantity());
         resetIngestion(product);
 
-        String previousCoverImageUrl = product.getCoverImageUrl();
-        if (imageUrl != null && !imageUrl.isBlank()) {
-            product.setCoverImageUrl(imageUrl);
+        List<ProductMedia> persistedMedia = null;
+        if (hasMediaPayload(cmd.prepared(), cmd.imageUrl())) {
+            persistedMedia = applyMedia(cmd.sellerId(), product, cmd.prepared(), cmd.imageUrl());
+            if (cmd.prepared() != null) {
+                product.setCoverImageUrl(ProductMediaService.coverUrl(cmd.prepared()));
+            }
         }
 
         Product savedProduct = productRepository.saveAndFlush(product);
+        return publishIngestionAndBuildResponse(cmd.sellerId(), savedProduct, persistedMedia);
+    }
+
+    private ProductDTOs.ProductResponse executeWithPreparedMedia(
+            UUID sellerId,
+            UUID productId,
+            List<ProductDTOs.ProductMediaInput> mediaInputs,
+            Function<List<ProductMediaService.PreparedMedia>, ProductDTOs.ProductResponse> txWriter) {
+        List<ProductMediaService.PreparedMedia> prepared = mediaInputs == null
+                ? null
+                : productMediaService.inspectAll(sellerId, productId, mediaInputs);
+        ProductDTOs.ProductResponse response = new TransactionTemplate(transactionManager)
+                .execute(status -> txWriter.apply(prepared));
+        if (response == null) {
+            throw new IllegalStateException("PRODUCT_SAVE_FAILED");
+        }
+        return response;
+    }
+
+    private ProductDTOs.ProductResponse publishIngestionAndBuildResponse(
+            UUID sellerId, Product savedProduct, List<ProductMedia> persistedMedia) {
         ProductCreatedEvent snapshot = ProductCreatedEvent.fromEntity(savedProduct);
         com.smarttijara.ai.AiModels.IngestRequest ingestionRequest = ProductAiIngestionPayload.request(snapshot);
         Map<String, String> ingestionMetadata = ingestionRequest.metadata().entrySet().stream()
-                .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey,
-                        entry -> String.valueOf(entry.getValue())));
-
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> String.valueOf(entry.getValue())));
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                if (imageUrl != null && !imageUrl.isBlank()
-                        && previousCoverImageUrl != null && !previousCoverImageUrl.equals(imageUrl)) {
-                    imageStorageService.deleteImageByUrl(sellerId, previousCoverImageUrl);
-                }
                 redisStreamProducer.publishProductEvent(
                         snapshot.sellerId(),
                         snapshot.productId(),
                         ingestionRequest.content(),
-                        ingestionMetadata
-                );
+                        ingestionMetadata);
             }
         });
-
         eventPublisher.publishEvent(snapshot);
+        return persistedMedia != null
+                ? ProductDTOs.ProductResponse.from(savedProduct, persistedMedia)
+                : toResponse(sellerId, savedProduct);
+    }
 
-        return ProductDTOs.ProductResponse.fromEntity(savedProduct);
+    private static boolean hasMediaPayload(List<ProductMediaService.PreparedMedia> prepared, String imageUrl) {
+        return prepared != null || StringUtils.hasText(imageUrl);
     }
 
     @Transactional
     public void deleteProduct(UUID sellerId, UUID productId) {
         Product product = productRepository.findBySellerIdAndId(sellerId, productId)
-                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
 
         String coverImageUrl = product.getCoverImageUrl();
         productRepository.delete(product);
-        if (coverImageUrl != null && !coverImageUrl.isBlank()) {
+        if (StringUtils.hasText(coverImageUrl)) {
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override
@@ -228,6 +267,21 @@ public class ProductService {
                 imported, analysis.rowCount(), analysis.invalidRows(), analysis.rowErrors(), analysis.warnings());
     }
 
+    private List<ProductMedia> applyMedia(
+            UUID sellerId, Product product, List<ProductMediaService.PreparedMedia> prepared, String imageUrl) {
+        if (prepared != null) {
+            return productMediaService.persist(sellerId, product, prepared);
+        }
+        if (StringUtils.hasText(imageUrl)) {
+            return productMediaService.attachLegacy(sellerId, product, imageUrl);
+        }
+        return null;
+    }
+
+    private ProductDTOs.ProductResponse toResponse(UUID sellerId, Product product) {
+        return ProductDTOs.ProductResponse.from(product, productMediaService.forProduct(sellerId, product.getId()));
+    }
+
     private static void resetIngestion(Product product) {
         product.setAiIngestionStatus(Product.AiIngestionStatus.PENDING);
         product.setAiIngestionAttempts(0);
@@ -235,8 +289,8 @@ public class ProductService {
         product.setAiIngestionUpdatedAt(null);
     }
 
-    private static ProductCsvImportException importFailure(HttpStatus status, String code, String message,
-                                                           ProductCsvImportDTOs.AnalysisResponse analysis) {
+    private static ProductCsvImportException importFailure(
+            HttpStatus status, String code, String message, ProductCsvImportDTOs.AnalysisResponse analysis) {
         return new ProductCsvImportException(status, new ProductCsvImportDTOs.ImportResponse(
                 "ERROR", code, message, 0, analysis.rowCount(), analysis.invalidRows(),
                 analysis.rowErrors(), analysis.warnings()));
@@ -260,5 +314,4 @@ public class ProductService {
             throw new IllegalStateException("SHA-256 is required for CSV import idempotency", exception);
         }
     }
-
 }

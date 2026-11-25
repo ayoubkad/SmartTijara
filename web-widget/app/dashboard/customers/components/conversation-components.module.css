@@ -365,6 +365,11 @@
 }
 .messageContent { unicode-bidi: plaintext; min-width: 0; overflow-wrap: anywhere; word-break: break-word; text-align: start; }
 .messageAttachments { display: grid; gap: 8px; margin: 4px 0; max-width: 100%; }
+.mediaCarouselWrap { display: grid; gap: 6px; }
+.mediaCarousel { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; }
+.mediaCarouselSlide { flex: 0 0 100%; scroll-snap-align: start; }
+.mediaCarouselControls { display: flex; justify-content: space-between; gap: 8px; }
+.attachmentVideo { width: 100%; max-height: 240px; border-radius: 12px; background: #0f172a; }
 .attachmentSkeleton { display: grid; place-items: center; width: min(260px, 60vw); min-height: 150px; border-radius: 12px; background: var(--conversation-surface-muted, #E4EFEF); color: var(--conversation-muted, #526E6E); font-size: 13px; }
 .attachmentNotice { display: grid; gap: 8px; max-width: 280px; padding: 10px 0; color: var(--conversation-muted, #526E6E); font-size: 13px; line-height: 19px; }
 .attachmentRetry { justify-self: start; min-height: 44px; padding: 8px 12px; border: 1px solid var(--conversation-border, #DCE7E7); border-radius: 10px; background: var(--conversation-surface, #FFFFFF); color: var(--conversation-ink, #0B292A); font-weight: 600; }

@@ -9,10 +9,12 @@ import com.smarttijara.testsupport.PgVectorPostgresContainer;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -51,8 +53,9 @@ class InstagramEnabledApplicationTest {
     }
     @Autowired StringRedisTemplate redis;
     @MockBean InstagramApiClient api;
-    // Explicit imports in the lifecycle regression remain deterministic; provider calls stay synthetic.
+    // Explicit imports and background profile enrichment stay deterministic; disconnect avatar cleanup still runs against PostgreSQL.
     @MockBean InstagramInitialImportListener initialImport;
+    @SpyBean InstagramCustomerProfileService customerProfileService;
     @Autowired InstagramProperties properties;
     @Autowired InstagramWebhookInbox inbox;
     @Autowired SellerIntegrationStore store;
@@ -63,6 +66,10 @@ class InstagramEnabledApplicationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
     @Autowired PlatformTransactionManager txManager;
+
+    @BeforeEach void suppressBackgroundProfileEnrichment() {
+        doNothing().when(customerProfileService).enrichCustomerProfileAsync(any(), any(), any());
+    }
 
     @Test void enabledBootPreservesTenantIsolationReplayAndHistoryAfterDisconnect() throws Exception {
         assertThat(properties.isEnabled()).isTrue();

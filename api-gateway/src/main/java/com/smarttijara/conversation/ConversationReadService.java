@@ -98,6 +98,12 @@ class ConversationReadService {
                 ? readProviderHistory(conversation, query)
                 : readHistory(conversation, query);
         List<ConversationDTOs.ChatMessage> messages = new ArrayList<>(history.messages());
+        if (!conversation.isInstagram()) {
+            var media = persistence.adapters().media;
+            if (media != null && !messages.isEmpty()) {
+                messages = new ArrayList<>(media.enrichAll(conversation.getSellerId(), conversation.getId(), messages));
+            }
+        }
         if (shouldSynthesizeLastMessage(messages, conversation, query)) {
             messages.add(buildSyntheticLastMessage(conversation));
         }
@@ -178,10 +184,13 @@ class ConversationReadService {
         List<ConversationMessage> page = rows.subList(0, Math.min(rows.size(), limit));
         String nextCursor = hasMore ? Long.toString(page.get(page.size() - 1).getId()) : null;
         var media = persistence.adapters().media;
-        List<ConversationDTOs.ChatMessage> messages = new ArrayList<>(page.stream()
-                .map(message -> media == null ? message.toChatMessage()
-                        : media.enrich(conversation.getSellerId(), conversation.getId(), message.toChatMessage()))
-                .toList());
+        List<ConversationDTOs.ChatMessage> rawMessages = page.stream()
+                .map(ConversationMessage::toChatMessage)
+                .toList();
+        List<ConversationDTOs.ChatMessage> messages = new ArrayList<>(
+                media == null || rawMessages.isEmpty()
+                        ? rawMessages
+                        : media.enrichAll(conversation.getSellerId(), conversation.getId(), rawMessages));
         Collections.reverse(messages);
         return new HistoryPage(messages, nextCursor);
     }

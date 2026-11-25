@@ -2,6 +2,7 @@ package com.smarttijara.conversation;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.auth.SellerRepository;
+import com.smarttijara.conversation.ConversationCommands.AiReplyHistoryEntry;
 import com.smarttijara.conversation.ConversationCommands.ConversationCountsQuery;
 import com.smarttijara.conversation.ConversationCommands.ConversationDetailQuery;
 import com.smarttijara.conversation.ConversationCommands.ConversationListQuery;
@@ -187,8 +188,19 @@ public class ConversationService {
     @Transactional
     public ConversationDTOs.ConversationSummary recordAiReply(
             UUID sellerId, String customerPhone, String agentReply, AiReplyMetadata metadata) {
-        return historySync.recordAiReply(sellerId, customerPhone, agentReply, metadata);
+        return historySync.recordAiReply(new AiReplyHistoryEntry(sellerId, customerPhone, agentReply, metadata, null));
     }
+
+    public record WhatsAppMediaReplyRequest(
+            UUID sellerId,
+            String customerPhone,
+            String reply,
+            boolean escalationNotice,
+            @Nullable UUID expectedConversationId,
+            @Nullable Long expectedAiEpoch,
+            AiReplyMetadata metadata,
+            @Nullable String sourceMessageId,
+            java.util.List<com.smarttijara.product.OutboundProductMedia> attachments) {}
 
     /** Serialize the send boundary with human takeover; only provider-accepted replies become AI history. */
     public boolean dispatchWhatsAppAiReply(UUID sellerId, String customerPhone, String reply,
@@ -216,7 +228,14 @@ public class ConversationService {
             @Nullable String sourceMessageId) {
         return outboundDispatcher.dispatchWhatsAppAiReply(new WhatsAppReplyCommand(
                 sellerId, customerPhone, reply, mediaUrl, mediaType, escalationNotice,
-                expectedConversationId, expectedAiEpoch, metadata, sourceMessageId));
+                expectedConversationId, expectedAiEpoch, metadata, sourceMessageId, java.util.List.of()));
+    }
+
+    public boolean dispatchWhatsAppAiReply(WhatsAppMediaReplyRequest request) {
+        return outboundDispatcher.dispatchWhatsAppAiReply(new WhatsAppReplyCommand(
+                request.sellerId(), request.customerPhone(), request.reply(), null, null, request.escalationNotice(),
+                request.expectedConversationId(), request.expectedAiEpoch(), request.metadata(),
+                request.sourceMessageId(), request.attachments()));
     }
 
     @Transactional

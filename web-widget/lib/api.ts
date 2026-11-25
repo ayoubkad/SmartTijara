@@ -368,6 +368,9 @@ export interface MessageAttachmentDTO {
   failureReason?: string | null;
   revision: number;
   productId?: string | null;
+  thumbnailUrl?: string | null;
+  durationSeconds?: number | null;
+  deliveryUrl?: string | null;
 }
 
 export interface MessageAttachmentAccess {

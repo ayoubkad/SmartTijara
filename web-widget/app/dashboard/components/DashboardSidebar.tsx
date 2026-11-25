@@ -12,13 +12,26 @@ interface SidebarItemProps extends DashboardNavItem {
   onNavigate?: () => void;
 }
 
-function SidebarBadge({ isCollapsed, badgeCount }: { isCollapsed: boolean; badgeCount: number | undefined }) {
-  if (typeof badgeCount !== 'number' || badgeCount <= 0) return null;
+export function hasActiveBadgeCount(badgeCount: number | undefined): badgeCount is number {
+  return typeof badgeCount === 'number' && Number.isFinite(badgeCount) && badgeCount > 0;
+}
+
+export function SidebarBadge({ isCollapsed, badgeCount }: { isCollapsed: boolean; badgeCount: number | undefined }) {
+  if (!hasActiveBadgeCount(badgeCount)) return null;
   if (isCollapsed) {
-    return <span aria-hidden="true" className="absolute end-2 top-2 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-sidebar" />;
+    return (
+      <span
+        data-testid="sidebar-customer-dot"
+        aria-hidden="true"
+        className="pointer-events-none absolute end-2 top-2 z-10 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-sidebar"
+      />
+    );
   }
   return (
-    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-emerald-400/20 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-300">
+    <span
+      data-testid="sidebar-customer-badge"
+      className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-emerald-400/20 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-300"
+    >
       {badgeCount > 99 ? '99+' : badgeCount}
     </span>
   );
@@ -190,7 +203,16 @@ export function MobileBottomNav(props: {
               active ? 'text-primary font-semibold' : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            <Icon className="h-4 w-4 sm:h-4.5 sm:w-4.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+            <div className="relative">
+              <Icon className="h-4 w-4 sm:h-4.5 sm:w-4.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              {hasActiveBadgeCount(item.badgeCount) && (
+                <span
+                  data-testid="mobile-bottom-nav-dot"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -end-1 -top-1 z-10 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-card"
+                />
+              )}
+            </div>
             <span className="max-w-full truncate px-0.5">{item.label}</span>
           </Link>
         );

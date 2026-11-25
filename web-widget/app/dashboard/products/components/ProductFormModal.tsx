@@ -1,10 +1,13 @@
 'use client';
 
 import React from 'react';
-import { AlertCircle, Banknote, ChevronDown, Loader2, UploadCloud, X } from 'lucide-react';
+import { AlertCircle, Banknote, ChevronDown, Loader2, X } from 'lucide-react';
 import { GlassSurface } from '@/components/ui/commerce';
 import { useI18n } from '@/lib/i18n';
 import type { ProductFormValues } from '../hooks/useProductsCatalog';
+import type { Product } from '../types';
+import type { MediaSnapshot } from '../productMedia';
+import { ProductMediaHandle, ProductMediaManager } from './ProductMediaManager';
 
 interface ProductFormModalProps {
   isOpen: boolean;
@@ -13,49 +16,35 @@ interface ProductFormModalProps {
   modalError: string | null;
   formData: ProductFormValues;
   imagePreview: string | null;
+  editingProduct?: Product | null;
   onClose: () => void;
   onDismissError: () => void;
   onImageChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onInputChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => void;
-  onSubmit: () => void;
+  onSubmit: (media: MediaSnapshot | null, onProgress: (key: string, ratio: number | null) => void) => void;
 }
 
-function ProductImageUploader({
-  imagePreview,
-  onImageChange,
-}: {
-  imagePreview: string | null;
-  onImageChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="flex flex-col">
-      <span className="mb-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">{t('products.field.visual')}</span>
-      <label htmlFor="product-image" className="group relative block flex-1 cursor-pointer">
-        <input id="product-image" type="file" className="sr-only" accept="image/*" onChange={onImageChange} aria-label={t('products.image.add')} />
-        <div className="relative flex h-full min-h-[160px] w-full flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-dashed border-border bg-muted/40 dark:bg-[var(--surface-2)] p-3 text-center transition-[background-color,border-color,color,box-shadow,opacity] group-hover:border-primary">
-          {imagePreview ? (
-            <>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={imagePreview} className="absolute inset-0 h-full w-full object-cover" alt={t('products.image.preview')} />
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 p-2 opacity-0 transition-opacity group-hover:opacity-100">
-                <UploadCloud className="h-6 w-6 text-primary" />
-                <span className="rounded-full bg-card px-2.5 py-1 text-xs font-bold text-foreground shadow-sm">{t('products.image.change')}</span>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card/60 text-muted-foreground opacity-60 transition-[color,opacity,border-color] group-hover:border-primary/40 group-hover:text-primary group-hover:opacity-100">
-                <UploadCloud className="h-5 w-5" />
-              </div>
-              <p className="text-xs font-semibold text-foreground">{t('products.image.add')}</p>
-              <p className="text-xs font-medium text-muted-foreground">{t('products.image.format')}</p>
-            </>
-          )}
-        </div>
-      </label>
-    </div>
-  );
+function canInjectDocumentHeadLinks(): boolean {
+  if (typeof document === 'undefined' || !document.head) return false;
+  return typeof document.head.appendChild === 'function';
+}
+
+function ensureHeadLink(rel: string, href: string, crossOrigin?: string) {
+  if (document.head.querySelector?.(`link[rel="${rel}"][href="${href}"]`)) return;
+  const link = document.createElement('link');
+  link.rel = rel;
+  link.href = href;
+  if (crossOrigin) link.crossOrigin = crossOrigin;
+  document.head.appendChild(link);
+}
+
+function useCloudinaryPreconnectLinks(isOpen: boolean) {
+  React.useEffect(() => {
+    if (!isOpen || !canInjectDocumentHeadLinks()) return;
+    ensureHeadLink('dns-prefetch', 'https://api.cloudinary.com');
+    ensureHeadLink('preconnect', 'https://api.cloudinary.com', 'anonymous');
+    ensureHeadLink('preconnect', 'https://res.cloudinary.com', 'anonymous');
+  }, [isOpen]);
 }
 
 function ProductCoreFields({
@@ -139,18 +128,68 @@ function ProductCoreFields({
   );
 }
 
+function ProductModalErrorAlert({
+  modalError,
+  onDismissError,
+}: {
+  modalError: string;
+  onDismissError: () => void;
+}) {
+  const { t } = useI18n();
+  const displayError = modalError.startsWith('products.') ? t(modalError) : modalError;
+  return (
+    <div role="alert" className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-[hsl(var(--dash-red-soft))] px-4 py-3">
+      <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-bold text-destructive">{t('products.errors.saveTitle')}</p>
+        <p className="mt-1 text-xs text-destructive">{displayError}</p>
+      </div>
+      <button type="button" onClick={onDismissError} aria-label={t('products.errors.dismissProduct')} className="shrink-0 text-destructive transition-colors hover:text-destructive">
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
+function ProductModalFooter({
+  editingProductId,
+  isSubmitting,
+  onClose,
+  onConfirm,
+}: {
+  editingProductId: string | null;
+  isSubmitting: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useI18n();
+  const submitLabel = editingProductId ? t('products.actions.save') : t('products.actions.create');
+  return (
+    <div className="flex shrink-0 items-center justify-end gap-3 border-t border-border bg-muted px-5 py-4">
+      <button type="button" onClick={onClose} className="btn-ghost">{t('products.actions.cancel')}</button>
+      <button type="button" onClick={onConfirm} disabled={isSubmitting} className="btn-brand min-w-[140px]">
+        {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : submitLabel}
+      </button>
+    </div>
+  );
+}
+
 export function ProductFormModal(props: ProductFormModalProps) {
   const { t } = useI18n();
+  const mediaRef = React.useRef<ProductMediaHandle>(null);
+
+  useCloudinaryPreconnectLinks(props.isOpen);
+
   if (!props.isOpen) return null;
 
+  const heading = props.editingProductId ? t('products.actions.editProduct') : t('products.actions.add');
+
   return (
-    <div className="product-edit-dialog fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
-      <button type="button" className="ui-dialog-backdrop absolute inset-0" onClick={props.onClose} aria-label={t('products.modal.close')} />
-      <GlassSurface variant="dialog" className="animate-scale-in relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden">
+    <div className="product-edit-dialog fixed inset-0 z-[100] flex overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="product-modal-title">
+      <button type="button" className="ui-dialog-backdrop fixed inset-0" onClick={props.onClose} aria-label={t('products.modal.close')} />
+      <GlassSurface variant="dialog" className="animate-scale-in relative z-10 m-auto flex max-h-[90vh] w-[min(100%-1.5rem,48rem)] flex-col overflow-hidden">
         <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-4">
-          <h2 id="product-modal-title" className="text-xl font-semibold tracking-tight text-foreground">
-            {props.editingProductId ? t('products.actions.editProduct') : t('products.actions.add')}
-          </h2>
+          <h2 id="product-modal-title" className="text-xl font-semibold tracking-tight text-foreground">{heading}</h2>
           <button type="button" onClick={props.onClose} className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={t('products.actions.close')}>
             <X className="h-6 w-6" />
           </button>
@@ -158,20 +197,11 @@ export function ProductFormModal(props: ProductFormModalProps) {
 
         <div className="custom-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5 sm:p-7">
           {props.modalError && (
-            <div role="alert" className="animate-fade-in-up flex items-start gap-3 rounded-lg border border-destructive/20 bg-[hsl(var(--dash-red-soft))] px-4 py-3">
-              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-bold text-destructive">{t('products.errors.saveTitle')}</p>
-                <p className="mt-1 text-xs text-destructive">{t(props.modalError)}</p>
-              </div>
-              <button type="button" onClick={props.onDismissError} aria-label={t('products.errors.dismissProduct')} className="shrink-0 text-destructive transition-colors hover:text-destructive">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+            <ProductModalErrorAlert modalError={props.modalError} onDismissError={props.onDismissError} />
           )}
 
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-[190px_minmax(0,1fr)]">
-            <ProductImageUploader imagePreview={props.imagePreview} onImageChange={props.onImageChange} />
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-[minmax(240px,300px)_minmax(0,1fr)]">
+            <ProductMediaManager ref={mediaRef} key={props.editingProductId ?? 'new'} product={props.editingProduct ?? null} />
             <ProductCoreFields formData={props.formData} onInputChange={props.onInputChange} />
           </div>
 
@@ -190,12 +220,15 @@ export function ProductFormModal(props: ProductFormModalProps) {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-3 border-t border-border bg-muted px-5 py-4">
-          <button type="button" onClick={props.onClose} className="btn-ghost">{t('products.actions.cancel')}</button>
-          <button type="button" onClick={props.onSubmit} disabled={props.isSubmitting} className="btn-brand min-w-[140px]">
-            {props.isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : (props.editingProductId ? t('products.actions.save') : t('products.actions.create'))}
-          </button>
-        </div>
+        <ProductModalFooter
+          editingProductId={props.editingProductId}
+          isSubmitting={props.isSubmitting}
+          onClose={props.onClose}
+          onConfirm={() => props.onSubmit(
+            mediaRef.current?.snapshot() ?? null,
+            (key, ratio) => mediaRef.current?.setProgress(key, ratio),
+          )}
+        />
       </GlassSurface>
     </div>
   );

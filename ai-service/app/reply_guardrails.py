@@ -160,6 +160,8 @@ def _format_catalog_product_line(product: Dict[str, Any]) -> str:
         f"الاسم: {name} (ID: {product.get('id', '')}) | الثمن: {price}MAD | الصنف: {product.get('category', '')} "
         f"| الحالة: {availability} | stock: {stock_text} "
         f"| التفاصيل: {details_text} | صورة_المنتج: {image_text} "
+        f"| gallery_images: {product.get('image_count', 1 if image_url else 0)} "
+        f"| has_video: {str(bool(product.get('has_video') or product.get('video'))).lower()} "
         f"| match_scope: {product.get('matched_by', 'search')}"
     )
 

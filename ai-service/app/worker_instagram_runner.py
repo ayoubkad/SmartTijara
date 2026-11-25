@@ -297,9 +297,21 @@ def _build_instagram_reply_payload(ctx: InstagramReplyContext) -> Dict[str, Any]
     }
     if not degraded and ctx.receipt is not None:
         payload["orderId"] = ctx.receipt["id"]
+    elif _gateway_media_fanout(ctx.result):
+        payload["mediaMode"] = ctx.result.get("media_mode")
+        if ctx.result.get("focused_product_id"):
+            payload["productId"] = ctx.result.get("focused_product_id")
+        browse_ids = ctx.result.get("browse_product_ids") or []
+        if browse_ids:
+            payload["browseProductIds"] = browse_ids
     elif ctx.product_image is not None:
         payload.update(ctx.product_image)
     return payload
+
+
+def _gateway_media_fanout(result: Dict[str, Any]) -> bool:
+    from app.product_media_policy import uses_gateway_media_fanout
+    return uses_gateway_media_fanout(result)
 
 
 async def _remember_presented_if_sent(
@@ -370,8 +382,9 @@ async def _finalize_instagram_turn(worker: Any, state: InstagramTurnState, outpu
         await worker._fail_instagram_turn(state.message, state.request_id, "AI_HANDOFF")
         return
     receipt = instagram_order_receipt(output.result, state.message.seller_id, str(state.message.conversation_id))
-    product_image = instagram_product_image(output.result) if receipt is None else None
-    media_proposed = _has_media_proposal(output.result)
+    gateway_media = _gateway_media_fanout(output.result)
+    product_image = None if gateway_media or receipt is not None else instagram_product_image(output.result)
+    media_proposed = _has_media_proposal(output.result) and not gateway_media
     if media_proposed:
         reply = image_unavailable_reply(output.semantic_text)
     bounded_reply, presentation_truncated = _bound_reply_text(reply)

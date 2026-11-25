@@ -102,7 +102,8 @@ class InternalChatControllerTest {
                 failedAgentReplyService,
                 liveChatDebouncer,
                 redisTemplate,
-                aiCallExecutor
+                aiCallExecutor,
+                null
         );
         internalChatController.setProviderAiTurns(providerAiTurns);
     }

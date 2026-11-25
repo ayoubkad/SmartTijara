@@ -385,11 +385,17 @@ async def _finalize_turn_reply(req: FinalReplyRequest) -> dict[str, Any]:
         if req.channel == "WHATSAPP"
         else False
     )
+    from app.product_media_policy import hybrid_media_directive
+    model_text = getattr(getattr(req.response, "text", None), "strip", lambda: None)()
+    if model_text is None:
+        model_text = getattr(req.response, "text", None)
+    directive = hybrid_media_directive(req.message_text, product_id, req.available_products, model_text)
     return {
         "agent_reply": reply_text,
         "media_url": media_url,
         "media_type": media_type,
         "session_key": req.session_key,
+        **directive,
         **_build_product_reference_extra(req, product_id),
         **({"escalation_notice": True} if handoff_notice else {}),
     }

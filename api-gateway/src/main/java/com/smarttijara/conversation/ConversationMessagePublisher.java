@@ -118,9 +118,9 @@ class ConversationMessagePublisher {
 
     private Map<String, String> buildMessageEventPayload(MessagePublishCommand cmd) throws Exception {
         ConversationDTOs.ChatMessage chatMessage = buildChatMessageDto(cmd);
-        ConversationDTOs.ChatMessage enriched = cmd.phone() == null
-                ? enrichProviderMedia(cmd.sellerId(), cmd.conversationId(), chatMessage)
-                : chatMessage;
+        ConversationDTOs.ChatMessage enriched = cmd.conversationId() == null
+                ? chatMessage
+                : enrichProviderMedia(cmd.sellerId(), cmd.conversationId(), chatMessage);
         String json = objectMapper.writeValueAsString(Map.of("conversationId", cmd.conversationId(), "message", enriched));
         Map<String, String> event = new HashMap<>();
         event.put("event", "message");
@@ -167,7 +167,11 @@ class ConversationMessagePublisher {
     private ConversationDTOs.ChatMessage enrichProviderMedia(
             UUID sellerId, UUID conversationId, ConversationDTOs.ChatMessage message) {
         var media = persistence.adapters().media;
-        return media == null ? message : media.enrich(sellerId, conversationId, message);
+        if (media == null) {
+            return message;
+        }
+        ConversationDTOs.ChatMessage enriched = media.enrich(sellerId, conversationId, message);
+        return enriched != null ? enriched : message;
     }
 
     private void doPublish(Conversation conversation) {

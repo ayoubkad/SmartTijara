@@ -417,7 +417,14 @@ class ConversationAiTurnServiceTest {
         assertThat(service.sendProductImage(seller, conversationId, SOURCE, requestId, productId, imageUrl, AiReplyMetadata.LEGACY))
                 .isEqualTo("SKIPPED");
         verify(images).verifyCurrent(seller, image);
-        verify(media).attachProduct(eq(seller), eq(conversationId), startsWith("ai."), eq(productId), eq(imageUrl), eq("image/png"), eq(128L));
+        verify(media).attachProduct(argThat(spec ->
+                seller.equals(spec.sellerId())
+                        && conversationId.equals(spec.conversationId())
+                        && spec.providerMessageId().startsWith("ai.")
+                        && productId.equals(spec.productId())
+                        && imageUrl.equals(spec.url())
+                        && "image/png".equals(spec.mimeType())
+                        && spec.sizeBytes() == 128L));
         verify(sender, times(1)).sendImage(seller, integration, conversation.getProviderExternalId(), imageUrl, conversation.getLastCustomerMessageAt());
         verify(sender, never()).sendText(any(), any(), anyString(), anyString(), any());
         verify(conversations).publishProviderAiUpdate(conversation, "mid.catalog-image", descriptor, "SENT", NOW, requestId.toString());

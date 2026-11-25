@@ -4,10 +4,12 @@ import com.smarttijara.conversation.AiTurnModels.OrderReceiptCommand;
 import com.smarttijara.conversation.AiTurnModels.ProductImageReplyCommand;
 import com.smarttijara.conversation.AiTurnModels.ReplyDeliveryCommand;
 import com.smarttijara.conversation.AiTurnModels.RuntimeAdapters;
+import com.smarttijara.instagram.InstagramMediaUrlPolicy;
 import com.smarttijara.instagram.InstagramMessageAttachment;
 import com.smarttijara.instagram.InstagramProductImageDelivery;
 import com.smarttijara.instagram.InstagramProperties;
 import com.smarttijara.order.CheckoutContextService;
+import com.smarttijara.product.OutboundProductMedia;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -52,6 +54,11 @@ public class ConversationAiTurnService {
     }
 
     @Autowired(required = false)
+    public void setOutboundMediaPolicy(InstagramMediaUrlPolicy outboundMedia) {
+        adapters.outboundMedia = outboundMedia;
+    }
+
+    @Autowired(required = false)
     public void setCheckoutContext(CheckoutContextService checkoutContext) { adapters.checkoutContext = checkoutContext; }
 
     @Autowired(required = false)
@@ -85,12 +92,20 @@ public class ConversationAiTurnService {
 
     public String sendReply(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId, String text,
             AiReplyMetadata metadata) {
-        return deliveryService.sendReply(new ReplyDeliveryCommand(sellerId, conversationId, sourceMessageId, requestId, text, metadata, null, false));
+        return deliveryService.sendReply(new ReplyDeliveryCommand(
+                sellerId, conversationId, sourceMessageId, requestId, text, metadata, null, false, List.of()));
     }
 
     public String sendProductImage(UUID sellerId, UUID conversationId, String sourceMessageId, UUID requestId,
             UUID productId, String imageUrl, AiReplyMetadata metadata) {
         return deliveryService.sendProductImage(new ProductImageReplyCommand(sellerId, conversationId, sourceMessageId, requestId, productId, imageUrl, metadata));
+    }
+
+    public String sendProductGallery(ProductGalleryReplyRequest request) {
+        return deliveryService.sendReply(new ReplyDeliveryCommand(
+                request.sellerId(), request.conversationId(), request.sourceMessageId(), request.requestId(),
+                request.text(), request.metadata(), null, false,
+                request.gallery() == null ? List.of() : request.gallery()));
     }
 
     /** Prove non-attempt only while excluding every competing reservation for this owned source. */
@@ -114,6 +129,15 @@ public class ConversationAiTurnService {
 
     /** Terminal recovery only: a lost claim/send response never restarts inference or resends a reply. */
     public void expireStaleTurns() { store.expireStaleTurns(); }
+
+    public record ProductGalleryReplyRequest(
+            UUID sellerId,
+            UUID conversationId,
+            String sourceMessageId,
+            UUID requestId,
+            String text,
+            AiReplyMetadata metadata,
+            List<OutboundProductMedia> gallery) {}
 
     public record ClaimRequest(@NotNull UUID sellerId, @NotNull UUID conversationId,
             @NotBlank @Size(max = 512) String sourceMessageId, @NotBlank @Size(max = 32) String classification) {}

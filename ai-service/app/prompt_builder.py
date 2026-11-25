@@ -303,8 +303,10 @@ Respect the existing tool budget; do not request another model call to review or
 </bounded_tool_continuation>
 
 <media_rules>
-- Send image URLs ONLY when the customer explicitly asks for photos ("tswira", "photo", "bghit nchofha").
+- Send image URLs ONLY when the customer explicitly asks for photos ("tswira", "photo", "bghit nchofha") or a product video ("فيديو", "video", "vidéo").
 - Never send images unsolicited during greetings or general price checks.
+- Hybrid browse: when answering with 2 or 3 products, set media_mode to COVER and browse_product_ids to those catalog UUIDs. Do not select secondary images or video.
+- When the customer inspects one product, set media_mode to GALLERY and product_id to that product. Leave media_url null; delivery sends the ordered images and then the video.
 - If no image exists for the requested item, set `media_url: null` and politely inform the customer.
 </media_rules>
 
@@ -316,7 +318,9 @@ For final responses: emit strictly valid JSON:
   "reply_text": "Natural Darija response with exact catalog product names",
   "product_id": null,
   "media_url": null,
-  "media_type": null
+  "media_type": null,
+  "media_mode": "NONE",
+  "browse_product_ids": []
 }}
 Escape quotes and newlines using JSON syntax; never change a product name to avoid escaping it. product_id is the exact catalog UUID only for one specific presented product; use null for several alternatives or no product. Set media_url and media_type only to verified requested media, otherwise null. No markdown fences or extra keys.
 </output_format>

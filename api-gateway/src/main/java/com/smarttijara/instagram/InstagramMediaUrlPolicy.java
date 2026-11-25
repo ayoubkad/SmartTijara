@@ -81,56 +81,84 @@ public class InstagramMediaUrlPolicy {
 
     record Downloaded(byte[] bytes, String contentType) {}
 
+    private record UriSpec(String url, boolean inbound) {}
+
+    private record DownloadPlan(URI uri, HttpGet request, int timeoutSeconds, String kind) {}
+
+    private record RawMedia(byte[] bytes, String contentType) {}
+
+    private record DetectedImage(String mime, String extension) {}
+
+    private record ImageDimensions(int width, int height) {}
+
+    private record ResponseStatus(int code) {
+        boolean isRedirect() {
+            return code >= 300 && code < 400;
+        }
+
+        boolean isRetryableError() {
+            return code == 429 || code >= 500;
+        }
+    }
+
     @FunctionalInterface
     interface Transport {
         Downloaded fetch(HttpGet request, InetAddress[] addresses, int maxBytes, int timeoutMillis) throws IOException;
     }
 
     public Media download(String url, boolean inbound) {
-        if (!properties.isMediaEnabled()) throw failure(FailureReason.MEDIA_DISABLED, false);
-        URI uri = validatedUri(url, inbound);
-        HttpGet request = new HttpGet(uri);
-        int timeoutSeconds = Math.max(1, Math.min(properties.getMediaTimeoutSeconds(), 60));
-        Future<Media> task = submitDownloadTask(uri, request, timeoutSeconds);
-        return awaitDownloadTask(request, task, timeoutSeconds);
+        return download(url, inbound, "image");
     }
 
-    private Future<Media> submitDownloadTask(URI uri, HttpGet request, int timeoutSeconds) {
+    public Media downloadOutbound(String url, String kind) {
+        return download(url, false, kind == null || kind.isBlank() ? "image" : kind);
+    }
+
+    public Media download(String url, boolean inbound, String kind) {
+        if (!properties.isMediaEnabled()) throw terminalFailure(FailureReason.MEDIA_DISABLED);
+        URI uri = validatedUri(new UriSpec(url, inbound));
+        int timeoutSeconds = Math.max(1, Math.min(properties.getMediaTimeoutSeconds(), 60));
+        DownloadPlan plan = new DownloadPlan(uri, new HttpGet(uri), timeoutSeconds, kind);
+        Future<Media> task = submitDownloadTask(plan);
+        return awaitDownloadTask(plan, task);
+    }
+
+    private Future<Media> submitDownloadTask(DownloadPlan plan) {
         try {
-            return downloads.submit(() -> executePinnedDownload(uri, request, timeoutSeconds));
+            return downloads.submit(() -> executePinnedDownload(plan));
         } catch (RejectedExecutionException unavailable) {
-            throw failure(FailureReason.MEDIA_BUSY, true);
+            throw retryableFailure(FailureReason.MEDIA_BUSY);
         }
     }
 
-    private Media executePinnedDownload(URI uri, HttpGet request, int timeoutSeconds) throws IOException {
-        InetAddress[] addresses = resolvePublicAddresses(uri.getHost());
-        Downloaded downloaded = transport.fetch(
-                request, addresses.clone(), properties.getMediaMaxBytes(), timeoutSeconds * 1000);
-        return validate(downloaded);
+    private Media executePinnedDownload(DownloadPlan plan) throws IOException {
+        InetAddress[] addresses = resolvePublicAddresses(plan.uri());
+        int maxBytes = "video".equals(plan.kind()) ? 25_000_000 : properties.getMediaMaxBytes();
+        Downloaded downloaded = transport.fetch(plan.request(), addresses.clone(), maxBytes, plan.timeoutSeconds() * 1000);
+        return validate(downloaded, plan);
     }
 
-    private InetAddress[] resolvePublicAddresses(String host) throws UnknownHostException {
-        InetAddress[] addresses = resolver.resolve(host);
+    private InetAddress[] resolvePublicAddresses(URI uri) throws UnknownHostException {
+        InetAddress[] addresses = resolver.resolve(uri.getHost());
         if (addresses == null || addresses.length == 0) {
-            throw failure(FailureReason.MEDIA_DNS_FAILED, true);
+            throw retryableFailure(FailureReason.MEDIA_DNS_FAILED);
         }
         if (Arrays.stream(addresses).anyMatch(address -> !publicAddress(address))) {
-            throw failure(FailureReason.MEDIA_ADDRESS_REJECTED, false);
+            throw terminalFailure(FailureReason.MEDIA_ADDRESS_REJECTED);
         }
         return addresses;
     }
 
-    private static Media awaitDownloadTask(HttpGet request, Future<Media> task, int timeoutSeconds) {
+    private static Media awaitDownloadTask(DownloadPlan plan, Future<Media> task) {
         try {
-            return task.get(timeoutSeconds, TimeUnit.SECONDS);
+            return task.get(plan.timeoutSeconds(), TimeUnit.SECONDS);
         } catch (TimeoutException timeout) {
-            cancelRequest(request, task);
-            throw failure(FailureReason.MEDIA_TIMEOUT, true);
+            cancelRequest(plan, task);
+            throw retryableFailure(FailureReason.MEDIA_TIMEOUT);
         } catch (InterruptedException interrupted) {
-            cancelRequest(request, task);
+            cancelRequest(plan, task);
             Thread.currentThread().interrupt();
-            throw failure(FailureReason.MEDIA_DOWNLOAD_FAILED, true);
+            throw retryableFailure(FailureReason.MEDIA_DOWNLOAD_FAILED);
         } catch (ExecutionException failed) {
             throw mapDownloadExecutionFailure(failed);
         }
@@ -138,30 +166,31 @@ public class InstagramMediaUrlPolicy {
 
     private static MediaFailure mapDownloadExecutionFailure(ExecutionException failed) {
         if (failed.getCause() instanceof MediaFailure mediaFailure) return mediaFailure;
-        if (failed.getCause() instanceof UnknownHostException) return failure(FailureReason.MEDIA_DNS_FAILED, true);
-        return failure(FailureReason.MEDIA_DOWNLOAD_FAILED, true);
+        if (failed.getCause() instanceof UnknownHostException) return retryableFailure(FailureReason.MEDIA_DNS_FAILED);
+        return retryableFailure(FailureReason.MEDIA_DOWNLOAD_FAILED);
     }
 
-    private static void cancelRequest(HttpGet request, Future<Media> task) {
-        request.abort();
+    private static void cancelRequest(DownloadPlan plan, Future<Media> task) {
+        plan.request().abort();
         task.cancel(true);
     }
 
-    private static URI validatedUri(String value, boolean inbound) {
-        if (value == null || value.isBlank()) throw failure(FailureReason.MEDIA_URL_REJECTED, false);
-        if (value.length() > 8192) throw failure(FailureReason.MEDIA_URL_REJECTED, false);
-        return parseAndCheckAllowedUri(value, inbound);
+    private static URI validatedUri(UriSpec spec) {
+        String value = spec.url();
+        if (value == null || value.isBlank()) throw terminalFailure(FailureReason.MEDIA_URL_REJECTED);
+        if (value.length() > 8192) throw terminalFailure(FailureReason.MEDIA_URL_REJECTED);
+        return parseAndCheckAllowedUri(spec);
     }
 
-    private static URI parseAndCheckAllowedUri(String value, boolean inbound) {
+    private static URI parseAndCheckAllowedUri(UriSpec spec) {
         try {
-            URI uri = URI.create(value);
-            if (!isValidHttpsEndpoint(uri) || !isAllowedMediaHost(uri.getHost(), inbound)) {
-                throw failure(FailureReason.MEDIA_URL_REJECTED, false);
+            URI uri = URI.create(spec.url());
+            if (!isValidHttpsEndpoint(uri) || !isAllowedMediaHost(uri, spec)) {
+                throw terminalFailure(FailureReason.MEDIA_URL_REJECTED);
             }
             return uri;
         } catch (IllegalArgumentException invalid) {
-            throw failure(FailureReason.MEDIA_URL_REJECTED, false);
+            throw terminalFailure(FailureReason.MEDIA_URL_REJECTED);
         }
     }
 
@@ -171,9 +200,9 @@ public class InstagramMediaUrlPolicy {
         return uri.getPort() == -1 || uri.getPort() == 443;
     }
 
-    private static boolean isAllowedMediaHost(String rawHost, boolean inbound) {
-        String host = rawHost.toLowerCase(Locale.ROOT);
-        if (!inbound) return host.equals("res.cloudinary.com");
+    private static boolean isAllowedMediaHost(URI uri, UriSpec spec) {
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (!spec.inbound()) return host.equals("res.cloudinary.com");
         if (host.equals("lookaside.fbsbx.com")) return true;
         return host.endsWith(".fbcdn.net") || host.endsWith(".cdninstagram.com");
     }
@@ -206,24 +235,25 @@ public class InstagramMediaUrlPolicy {
     }
 
     static Downloaded readResponse(CloseableHttpResponse response, int maxBytes) throws IOException {
-        assertSuccessHttpStatus(response.getStatusLine().getStatusCode());
+        assertSuccessHttpStatus(response);
         HttpEntity entity = response.getEntity();
-        if (entity == null) throw failure(FailureReason.MEDIA_INVALID_IMAGE, false);
-        if (entity.getContentLength() > maxBytes) throw failure(FailureReason.MEDIA_TOO_LARGE, false);
+        if (entity == null) throw terminalFailure(FailureReason.MEDIA_INVALID_IMAGE);
+        if (entity.getContentLength() > maxBytes) throw terminalFailure(FailureReason.MEDIA_TOO_LARGE);
         String type = entity.getContentType() == null ? "" : entity.getContentType().getValue();
         try (var input = entity.getContent()) {
             return new Downloaded(readBoundedBytes(input, maxBytes), type);
         }
     }
 
-    private static void assertSuccessHttpStatus(int status) {
-        if (isRedirectStatus(status)) throw failure(FailureReason.MEDIA_REDIRECT_REJECTED, false);
-        if (EXPIRED_HTTP_STATUSES.contains(status)) throw failure(FailureReason.MEDIA_EXPIRED, false);
-        if (status != 200) throw failure(FailureReason.MEDIA_HTTP_REJECTED, status == 429 || status >= 500);
-    }
-
-    private static boolean isRedirectStatus(int status) {
-        return status >= 300 && status < 400;
+    private static void assertSuccessHttpStatus(CloseableHttpResponse response) {
+        ResponseStatus status = new ResponseStatus(response.getStatusLine().getStatusCode());
+        if (status.isRedirect()) throw terminalFailure(FailureReason.MEDIA_REDIRECT_REJECTED);
+        if (EXPIRED_HTTP_STATUSES.contains(status.code())) throw terminalFailure(FailureReason.MEDIA_EXPIRED);
+        if (status.code() != 200) {
+            throw status.isRetryableError()
+                    ? retryableFailure(FailureReason.MEDIA_HTTP_REJECTED)
+                    : terminalFailure(FailureReason.MEDIA_HTTP_REJECTED);
+        }
     }
 
     private static byte[] readBoundedBytes(InputStream input, int maxBytes) throws IOException {
@@ -231,49 +261,78 @@ public class InstagramMediaUrlPolicy {
             byte[] buffer = new byte[8192];
             int count;
             while ((count = input.read(buffer)) != -1) {
-                if (Thread.currentThread().isInterrupted()) throw failure(FailureReason.MEDIA_TIMEOUT, true);
-                if (output.size() > maxBytes - count) throw failure(FailureReason.MEDIA_TOO_LARGE, false);
+                if (Thread.currentThread().isInterrupted()) throw retryableFailure(FailureReason.MEDIA_TIMEOUT);
+                if (output.size() > maxBytes - count) throw terminalFailure(FailureReason.MEDIA_TOO_LARGE);
                 output.write(buffer, 0, count);
             }
             return output.toByteArray();
         }
     }
 
-    private Media validate(Downloaded downloaded) {
+    private Media validate(Downloaded downloaded, DownloadPlan plan) {
+        RawMedia raw = requireNonEmptyMedia(downloaded);
+        if ("video".equals(plan.kind())) {
+            return validateVideoMedia(raw);
+        }
+        return validateImageMedia(raw);
+    }
+
+    private static RawMedia requireNonEmptyMedia(Downloaded downloaded) {
         byte[] bytes = downloaded.bytes();
-        if (bytes == null || bytes.length == 0) throw failure(FailureReason.MEDIA_INVALID_IMAGE, false);
-        if (bytes.length > properties.getMediaMaxBytes()) throw failure(FailureReason.MEDIA_TOO_LARGE, false);
-        String mime = normalizeMime(downloaded.contentType());
-        String extension = detectImageExtension(bytes, mime);
-        verifyImageDecodable(bytes);
-        return new Media(bytes, mime, extension);
+        if (bytes == null || bytes.length == 0) {
+            throw terminalFailure(FailureReason.MEDIA_INVALID_IMAGE);
+        }
+        return new RawMedia(bytes, downloaded.contentType());
     }
 
-    private static String normalizeMime(String contentType) {
-        if (contentType == null) return "";
-        return contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+    private static Media validateVideoMedia(RawMedia raw) {
+        if (raw.bytes().length > 25_000_000) {
+            throw terminalFailure(FailureReason.MEDIA_TOO_LARGE);
+        }
+        if (!isMp4(raw)) {
+            throw terminalFailure(FailureReason.MEDIA_MIME_REJECTED);
+        }
+        return new Media(raw.bytes(), "video/mp4", "mp4");
     }
 
-    private static String detectImageExtension(byte[] bytes, String mime) {
-        if ("image/png".equals(mime) && isPngSignature(bytes)) return "png";
-        if ("image/jpeg".equals(mime) && isJpegSignature(bytes)) return "jpg";
-        throw failure(FailureReason.MEDIA_MIME_REJECTED, false);
+    private Media validateImageMedia(RawMedia raw) {
+        if (raw.bytes().length > properties.getMediaMaxBytes()) {
+            throw terminalFailure(FailureReason.MEDIA_TOO_LARGE);
+        }
+        DetectedImage detected = detectImageType(raw);
+        verifyImageDecodable(raw);
+        return new Media(raw.bytes(), detected.mime(), detected.extension());
     }
 
-    private static boolean isPngSignature(byte[] bytes) {
+    private static boolean isMp4(RawMedia raw) {
+        byte[] bytes = raw.bytes();
+        return bytes.length >= 12 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p';
+    }
+
+    private static DetectedImage detectImageType(RawMedia raw) {
+        String contentType = raw.contentType();
+        String mime = contentType == null ? "" : contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+        if ("image/png".equals(mime) && isPngSignature(raw)) return new DetectedImage(mime, "png");
+        if ("image/jpeg".equals(mime) && isJpegSignature(raw)) return new DetectedImage(mime, "jpg");
+        throw terminalFailure(FailureReason.MEDIA_MIME_REJECTED);
+    }
+
+    private static boolean isPngSignature(RawMedia raw) {
+        byte[] bytes = raw.bytes();
         if (bytes.length < PNG_SIGNATURE.length) return false;
         return Arrays.equals(Arrays.copyOf(bytes, PNG_SIGNATURE.length), PNG_SIGNATURE);
     }
 
-    private static boolean isJpegSignature(byte[] bytes) {
+    private static boolean isJpegSignature(RawMedia raw) {
+        byte[] bytes = raw.bytes();
         if (bytes.length < 3) return false;
         return (bytes[0] & 255) == 255 && (bytes[1] & 255) == 216 && (bytes[2] & 255) == 255;
     }
 
-    private void verifyImageDecodable(byte[] bytes) {
-        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+    private void verifyImageDecodable(RawMedia raw) {
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(raw.bytes()))) {
             var readers = ImageIO.getImageReaders(input);
-            if (!readers.hasNext()) throw failure(FailureReason.MEDIA_INVALID_IMAGE, false);
+            if (!readers.hasNext()) throw terminalFailure(FailureReason.MEDIA_INVALID_IMAGE);
             ImageReader reader = readers.next();
             try {
                 readAndVerifyDimensions(reader, input);
@@ -281,31 +340,34 @@ public class InstagramMediaUrlPolicy {
                 reader.dispose();
             }
         } catch (IOException | IllegalArgumentException malformed) {
-            throw failure(FailureReason.MEDIA_INVALID_IMAGE, false);
+            throw terminalFailure(FailureReason.MEDIA_INVALID_IMAGE);
         }
     }
 
     private void readAndVerifyDimensions(ImageReader reader, MemoryCacheImageInputStream input) throws IOException {
         reader.setInput(input, true, true);
-        int width = reader.getWidth(0);
-        int height = reader.getHeight(0);
-        if (!withinAllowedDimensions(width, height)) {
-            throw failure(FailureReason.MEDIA_DIMENSIONS_REJECTED, false);
+        ImageDimensions dims = new ImageDimensions(reader.getWidth(0), reader.getHeight(0));
+        if (!withinAllowedDimensions(dims)) {
+            throw terminalFailure(FailureReason.MEDIA_DIMENSIONS_REJECTED);
         }
         var warned = new AtomicBoolean();
         reader.addIIOReadWarningListener((source, warning) -> warned.set(true));
         if (reader.read(0) == null || warned.get()) {
-            throw failure(FailureReason.MEDIA_INVALID_IMAGE, false);
+            throw terminalFailure(FailureReason.MEDIA_INVALID_IMAGE);
         }
     }
 
-    private boolean withinAllowedDimensions(int width, int height) {
-        if (width < 1 || height < 1) return false;
-        return (long) width * height <= properties.getMediaMaxPixels();
+    private boolean withinAllowedDimensions(ImageDimensions dims) {
+        if (dims.width() < 1 || dims.height() < 1) return false;
+        return (long) dims.width() * dims.height() <= properties.getMediaMaxPixels();
     }
 
-    private static MediaFailure failure(FailureReason reason, boolean retryable) {
-        return new MediaFailure(reason, retryable);
+    private static MediaFailure retryableFailure(FailureReason reason) {
+        return new MediaFailure(reason, true);
+    }
+
+    private static MediaFailure terminalFailure(FailureReason reason) {
+        return new MediaFailure(reason, false);
     }
 
     @PreDestroy

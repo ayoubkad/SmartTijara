@@ -1,6 +1,7 @@
 package com.smarttijara.conversation;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.conversation.ConversationCommands.AiReplyHistoryEntry;
 import com.smarttijara.conversation.ConversationCommands.ConversationUpsertCommand;
 import com.smarttijara.conversation.ConversationCommands.HistoryAppendCommand;
 import com.smarttijara.conversation.ConversationCommands.MessagePublishCommand;
@@ -231,16 +232,17 @@ class ProviderHistorySyncService {
         return isAiEligibleStatus(status) || MessageClassifier.HUMAN_TAKEN.equals(status);
     }
 
-    ConversationDTOs.ConversationSummary recordAiReply(UUID sellerId, String customerPhone, String agentReply, AiReplyMetadata metadata) {
-        String phone = ConversationCommands.normalizePhone(customerPhone);
+    ConversationDTOs.ConversationSummary recordAiReply(AiReplyHistoryEntry entry) {
+        String phone = ConversationCommands.normalizePhone(entry.customerPhone());
         Conversation conversation = persistence.conversations()
-                .findBySellerIdAndCustomerPhone(sellerId, phone)
+                .findBySellerIdAndCustomerPhone(entry.sellerId(), phone)
                 .orElseThrow(() -> new IllegalArgumentException("Conversation not found for AI reply."));
-        String messageId = appendHistory(new HistoryAppendCommand(
-                conversation.getSellerId(), phone, "AI", agentReply, null, null, conversation.getId(), null, metadata));
-        conversation.setLastMessage(agentReply);
+        String storedId = appendHistory(new HistoryAppendCommand(
+                conversation.getSellerId(), phone, "AI", entry.agentReply(), entry.messageId(),
+                null, conversation.getId(), null, entry.metadata()));
+        conversation.setLastMessage(entry.agentReply());
         conversation.setLastMessageRole("AI");
-        conversation.setLastMessageId(messageId);
+        conversation.setLastMessageId(storedId);
         conversation.setLastActivity(Instant.now());
         Conversation saved = persistence.conversations().save(conversation);
         publisher.publish(saved);

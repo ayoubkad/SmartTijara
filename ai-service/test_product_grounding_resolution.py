@@ -82,7 +82,7 @@ async def test_uuid_normalization_is_identical_for_lookup_and_match(production, 
     result = await production["resolve_and_anchor_order_items"](SELLER, [source])
     assert result["outcome"] == "SUCCESS"
     assert result["items"][0]["productId"] == PRODUCT
-    assert result["items"][0]["quantity"] == 2 and result["items"][0]["agreedUnitPrice"] == 125
+    assert result["items"][0]["quantity"] == 2 and result["items"][0]["agreedUnitPrice"] == "125.00"
     database.get_products_by_ids.assert_awaited_once_with([PRODUCT], SELLER, strict=True)
     database.get_seller_products.assert_not_awaited()
     assert source["product_id"] == raw_id  # The model's candidate is not mutated.
@@ -179,6 +179,7 @@ async def test_genuine_empty_catalog_remains_business_not_found(production):
 def database_stub(production, *, available=True, failure=None):
     database = production["PostgresDB"]()
     database._ensure_pool = AsyncMock()
+    database.attach_product_media = AsyncMock()
     connection = NS(fetch=AsyncMock(return_value=[dict(ITEM)], side_effect=failure))
     lease = MagicMock()
     lease.__aenter__ = AsyncMock(return_value=connection)

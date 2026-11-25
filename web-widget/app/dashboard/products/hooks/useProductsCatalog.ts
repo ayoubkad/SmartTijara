@@ -4,7 +4,8 @@ import type React from 'react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { CanceledError } from 'axios';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import api, { authStorage, type SessionSnapshot } from '@/lib/api';
+import api, { authStorage, longRunningApi, type SessionSnapshot } from '@/lib/api';
+import { discardStagedMedia, MediaSnapshot, StagedUploadError, uploadProductMediaDraft } from '../productMedia';
 import { buildProductsExportCsv, downloadCsvBlob } from '@/lib/productImport';
 import { useAuthSession } from '@/hooks/useAuthSession';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
@@ -137,19 +138,95 @@ function useModalEscapeListener(opts: { isModalOpen: boolean; isSubmitting: bool
   }, [opts]);
 }
 
+function readableMediaMessage(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('MEDIA_')) return null;
+  return trimmed;
+}
+
+function extractHttpResponse(error: unknown): { status?: number; data?: { message?: unknown; detail?: unknown } } | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  return (error as { response?: { status?: number; data?: { message?: unknown; detail?: unknown } } }).response;
+}
+
+function productSaveError(error: unknown) {
+  const response = extractHttpResponse(error);
+  if (response?.status !== 400) return 'products.errors.save';
+  return readableMediaMessage(response.data?.message)
+    ?? readableMediaMessage(response.data?.detail)
+    ?? 'products.errors.save';
+}
+
+function upsertCachedProductPage(opts: {
+  queryClient: QueryClient;
+  session: SessionSnapshot;
+  page: number;
+  product: Product;
+  isEdit: boolean;
+}) {
+  if (typeof opts.queryClient.setQueryData !== 'function') return;
+  const targetPage = opts.isEdit ? opts.page : 0;
+  opts.queryClient.setQueryData<PageResponse<Product>>(
+    [...PRODUCT_QUERY_KEY, opts.session.sellerId, opts.session.generation, targetPage],
+    (current) => {
+      if (!current) return current;
+      if (opts.isEdit) {
+        return {
+          ...current,
+          content: current.content.map((item) => (item.id === opts.product.id ? opts.product : item)),
+        };
+      }
+      const deduped = current.content.filter((item) => item.id !== opts.product.id);
+      return {
+        ...current,
+        content: [opts.product, ...deduped].slice(0, current.size || PRODUCTS_PAGE_SIZE),
+        totalElements: current.totalElements + 1,
+      };
+    },
+  );
+}
+
+type ParsedProductPayload = NonNullable<ReturnType<typeof parseProductFormValues>>;
+
+async function submitMultipartProduct(
+  editingProductId: string | null,
+  formData: FormData,
+): Promise<Product | null> {
+  const config = { headers: { 'Content-Type': 'multipart/form-data' } };
+  const res = editingProductId
+    ? await api.put<Product>(`/api/products/${editingProductId}`, formData, config)
+    : await api.post<Product>('/api/products', formData, config);
+  return res?.data ?? null;
+}
+
+async function submitJsonProduct(
+  editingProductId: string | null,
+  payload: ParsedProductPayload,
+): Promise<Product | null> {
+  const res = editingProductId
+    ? await api.put<Product>(`/api/products/${editingProductId}`, payload)
+    : await api.post<Product>('/api/products', payload);
+  return res?.data ?? null;
+}
+
 async function saveProductRequest(opts: {
   editingProductId: string | null;
-  formData: FormData;
+  payload: ParsedProductPayload;
+  selectedImage: File | null;
   session: SessionSnapshot;
   setProductPage: (page: number) => void;
-}) {
-  const config = { headers: { 'Content-Type': 'multipart/form-data' } };
-  if (opts.editingProductId) {
-    await api.put(`/api/products/${opts.editingProductId}`, opts.formData, config);
-    return;
+}): Promise<Product | null> {
+  const data = opts.selectedImage
+    ? await submitMultipartProduct(
+      opts.editingProductId,
+      buildProductFormData({ payload: opts.payload, selectedImage: opts.selectedImage }),
+    )
+    : await submitJsonProduct(opts.editingProductId, opts.payload);
+  if (!opts.editingProductId && authStorage.isCurrentSession(opts.session)) {
+    opts.setProductPage(0);
   }
-  await api.post('/api/products', opts.formData, config);
-  if (authStorage.isCurrentSession(opts.session)) opts.setProductPage(0);
+  return data;
 }
 
 function readImagePreviewDataUrl(file: File, onLoaded: (url: string) => void) {
@@ -175,30 +252,85 @@ function useProductImagePicker(session: SessionSnapshot) {
   return { selectedImage, setSelectedImage, imagePreview, setImagePreview, handleImageChange };
 }
 
+async function submitProductWithMediaDraft(opts: {
+  editingProductId: string | null;
+  payload: ParsedProductPayload;
+  media: MediaSnapshot;
+  onProgress: (key: string, ratio: number | null) => void;
+  session: SessionSnapshot;
+  setProductPage: (page: number) => void;
+  onStagedIds: (ids: string[]) => void;
+}): Promise<Product | null> {
+  const prepared = await uploadProductMediaDraft(opts.media, opts.onProgress);
+  opts.onStagedIds(prepared.uploadedPublicIds);
+  const body = { ...opts.payload, media: prepared.media };
+  const res = opts.editingProductId
+    ? await longRunningApi.put<Product>(`/api/products/${opts.editingProductId}`, body)
+    : await longRunningApi.post<Product>('/api/products', body);
+  if (!opts.editingProductId && authStorage.isCurrentSession(opts.session)) {
+    opts.setProductPage(0);
+  }
+  return res?.data ?? null;
+}
+
+async function handleFailedProductSave(
+  error: unknown,
+  uploadedPublicIds: string[],
+  session: SessionSnapshot,
+  setModalError: (error: string | null) => void,
+) {
+  const staged = error instanceof StagedUploadError ? error.uploadedPublicIds : uploadedPublicIds;
+  if (staged.length > 0) {
+    await discardStagedMedia(staged);
+  }
+  if (authStorage.isCurrentSession(session)) {
+    setModalError(productSaveError(error));
+  }
+}
+
 async function executeProductSave(opts: {
   session: SessionSnapshot;
   editingProductId: string | null;
-  formData: FormData;
+  selectedImage: File | null;
+  media: MediaSnapshot | null;
+  onProgress: (key: string, ratio: number | null) => void;
+  payload: ParsedProductPayload;
   setModalError: (error: string | null) => void;
   setIsSubmitting: (submitting: boolean) => void;
   setProductPage: (page: number) => void;
+  upsertCachedProduct: (product: Product, isEdit: boolean) => void;
   invalidateProducts: () => Promise<void>;
   closeModal: () => void;
 }) {
   opts.setIsSubmitting(true);
   opts.setModalError(null);
+  let uploadedPublicIds: string[] = [];
   try {
-    await saveProductRequest({
-      editingProductId: opts.editingProductId,
-      formData: opts.formData,
-      session: opts.session,
-      setProductPage: opts.setProductPage,
-    });
+    const savedProduct = opts.media
+      ? await submitProductWithMediaDraft({
+        editingProductId: opts.editingProductId,
+        payload: opts.payload,
+        media: opts.media,
+        onProgress: opts.onProgress,
+        session: opts.session,
+        setProductPage: opts.setProductPage,
+        onStagedIds: (ids) => { uploadedPublicIds = ids; },
+      })
+      : await saveProductRequest({
+        editingProductId: opts.editingProductId,
+        payload: opts.payload,
+        selectedImage: opts.selectedImage,
+        session: opts.session,
+        setProductPage: opts.setProductPage,
+      });
     if (!authStorage.isCurrentSession(opts.session)) return;
-    await opts.invalidateProducts();
-    if (authStorage.isCurrentSession(opts.session)) opts.closeModal();
-  } catch {
-    if (authStorage.isCurrentSession(opts.session)) opts.setModalError('products.errors.save');
+    if (savedProduct?.id) {
+      opts.upsertCachedProduct(savedProduct, Boolean(opts.editingProductId));
+    }
+    opts.closeModal();
+    void opts.invalidateProducts();
+  } catch (error) {
+    await handleFailedProductSave(error, uploadedPublicIds, opts.session, opts.setModalError);
   } finally {
     if (authStorage.isCurrentSession(opts.session)) opts.setIsSubmitting(false);
   }
@@ -212,10 +344,11 @@ function useProductFormSubmission(opts: {
   setModalError: (error: string | null) => void;
   setIsSubmitting: (submitting: boolean) => void;
   setProductPage: (page: number) => void;
+  upsertCachedProduct: (product: Product, isEdit: boolean) => void;
   invalidateProducts: () => Promise<void>;
   closeModal: () => void;
 }) {
-  return useCallback(async () => {
+  return useCallback(async (media: MediaSnapshot | null = null, onProgress: (key: string, ratio: number | null) => void = () => {}) => {
     if (!authStorage.isCurrentSession(opts.session)) return;
     const payload = parseProductFormValues(opts.formData);
     if (!payload) {
@@ -224,7 +357,9 @@ function useProductFormSubmission(opts: {
     }
     await executeProductSave({
       ...opts,
-      formData: buildProductFormData({ payload, selectedImage: opts.selectedImage }),
+      payload,
+      media,
+      onProgress,
     });
   }, [opts]);
 }
@@ -275,6 +410,7 @@ function useProductModalControls(opts: {
 
 function useProductModalState(
   session: SessionSnapshot,
+  upsertCachedProduct: (product: Product, isEdit: boolean) => void,
   invalidateProducts: () => Promise<void>,
   setProductPage: (page: number) => void,
 ) {
@@ -305,7 +441,7 @@ function useProductModalState(
 
   const handleSubmit = useProductFormSubmission({
     session, editingProductId, formData, selectedImage: imagePicker.selectedImage,
-    setModalError, setIsSubmitting, setProductPage, invalidateProducts, closeModal: controls.closeModal,
+    setModalError, setIsSubmitting, setProductPage, upsertCachedProduct, invalidateProducts, closeModal: controls.closeModal,
   });
 
   return {
@@ -315,30 +451,33 @@ function useProductModalState(
   };
 }
 
+function buildInlineStockBody(product: Product, nextQty: number) {
+  return {
+    name: product.name,
+    description: product.description || '',
+    price: product.price,
+    category: product.category || 'General',
+    stockQuantity: nextQty,
+  };
+}
+
 async function saveInlineProductStock(ctx: {
   session: SessionSnapshot;
   product: Product;
   nextQty: number;
+  upsertCachedProduct: (product: Product, isEdit: boolean) => void;
   invalidateProducts: () => Promise<void>;
   setInlineStockId: (id: string | null) => void;
   setIsSavingInlineStock: (saving: boolean) => void;
 }) {
   ctx.setIsSavingInlineStock(true);
   try {
-    const payload = buildProductFormData({
-      payload: {
-        name: ctx.product.name,
-        description: ctx.product.description || '',
-        price: ctx.product.price,
-        category: ctx.product.category || 'General',
-        stockQuantity: ctx.nextQty,
-      },
-    });
-    await api.put(`/api/products/${ctx.product.id}`, payload, { headers: { 'Content-Type': 'multipart/form-data' } });
+    const res = await api.put<Product>(`/api/products/${ctx.product.id}`, buildInlineStockBody(ctx.product, ctx.nextQty));
     if (!authStorage.isCurrentSession(ctx.session)) return;
+    if (res?.data?.id) ctx.upsertCachedProduct(res.data, true);
     ctx.setInlineStockId(null);
     toastSuccess('products.inlineStock.saved');
-    await ctx.invalidateProducts();
+    void ctx.invalidateProducts();
   } catch {
     if (authStorage.isCurrentSession(ctx.session)) toastError('products.errors.save');
   } finally {
@@ -346,7 +485,11 @@ async function saveInlineProductStock(ctx: {
   }
 }
 
-function useInlineStockEditor(session: SessionSnapshot, invalidateProducts: () => Promise<void>) {
+function useInlineStockEditor(
+  session: SessionSnapshot,
+  upsertCachedProduct: (product: Product, isEdit: boolean) => void,
+  invalidateProducts: () => Promise<void>,
+) {
   const [inlineStockId, setInlineStockId] = useState<string | null>(null);
   const [inlineStockValue, setInlineStockValue] = useState<string>('');
   const [isSavingInlineStock, setIsSavingInlineStock] = useState<boolean>(false);
@@ -366,9 +509,9 @@ function useInlineStockEditor(session: SessionSnapshot, invalidateProducts: () =
       return;
     }
     await saveInlineProductStock({
-      session, product, nextQty, invalidateProducts, setInlineStockId, setIsSavingInlineStock,
+      session, product, nextQty, upsertCachedProduct, invalidateProducts, setInlineStockId, setIsSavingInlineStock,
     });
-  }, [session, isSavingInlineStock, inlineStockValue, invalidateProducts]);
+  }, [session, isSavingInlineStock, inlineStockValue, upsertCachedProduct, invalidateProducts]);
 
   return {
     inlineStockId, inlineStockValue, setInlineStockValue, isSavingInlineStock,
@@ -478,9 +621,14 @@ export function useProductsCatalog() {
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
 
   const query = useProductsQueryState(session, productPage);
+  const upsertCachedProduct = useCallback(
+    (product: Product, isEdit: boolean) =>
+      upsertCachedProductPage({ queryClient, session, page: productPage, product, isEdit }),
+    [queryClient, session, productPage],
+  );
   const invalidateProducts = useCallback(() => invalidateProductsCache(queryClient, session), [queryClient, session]);
-  const modal = useProductModalState(session, invalidateProducts, setProductPage);
-  const inlineStock = useInlineStockEditor(session, invalidateProducts);
+  const modal = useProductModalState(session, upsertCachedProduct, invalidateProducts, setProductPage);
+  const inlineStock = useInlineStockEditor(session, upsertCachedProduct, invalidateProducts);
   const filters = useCatalogFilterState(query.products, session);
   const handleDelete = useProductDeleteAction({
     session, confirmLabel: t('products.actions.deleteConfirm'), invalidateProducts, setError,

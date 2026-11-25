@@ -351,10 +351,10 @@ function useSellerSessionVerification(
   return { sellerName, sellerPlan, onboardingChecked };
 }
 
-function buildNavGroups(t: ReturnType<typeof useI18n>['t'], attentionCount: number) {
+function buildNavGroups(t: ReturnType<typeof useI18n>['t'], customerBadgeCount: number) {
   const workspaceGroup: DashboardNavItem[] = [
     { icon: LayoutDashboard, label: t('navigation.dashboard'), href: '/dashboard' },
-    { icon: MessageSquare, label: t('navigation.customers'), href: '/dashboard/customers', badgeCount: attentionCount > 0 ? attentionCount : undefined },
+    { icon: MessageSquare, label: t('navigation.customers'), href: '/dashboard/customers', badgeCount: customerBadgeCount > 0 ? customerBadgeCount : undefined },
     { icon: ShoppingBag, label: t('navigation.orders'), href: '/dashboard/orders' },
     { icon: Package, label: t('navigation.products'), href: '/dashboard/products' },
   ];
@@ -442,12 +442,20 @@ export function useDashboardShell() {
     navigateToTarget(resolveNotificationTargetUrl(item));
   }, [dropdowns, sellerNotifications, navigateToTarget]);
   const metrics = extractAttentionMetrics(dashboardOverview);
-  const navGroups = buildNavGroups(t, metrics.attentionCount);
+  const unreadEscalations = sellerNotifications.notifications.filter(
+    (n) => !n.isRead && n.type === 'URGENT_ESCALATION',
+  ).length;
+  const customerBadgeCount = Math.max(metrics.attentionCount, unreadEscalations);
+  const totalActiveNotifications = (sellerNotifications.unreadNotificationCount ?? 0) + metrics.attentionCount;
+  const hasActiveNotifications = totalActiveNotifications > 0;
+  const navGroups = buildNavGroups(t, customerBadgeCount);
   const isRouteActive = useRouteActiveMatcher({ mounted, segment });
 
   return {
     t, locale, formatNumber, segment, isConversationWorkspace: segment === 'customers',
-    ...navGroups, ...metrics, ...sellerNotifications, handleSelectNotification,
+    ...navGroups, ...metrics, ...sellerNotifications,
+    customerBadgeCount, totalActiveNotifications, hasActiveNotifications,
+    handleSelectNotification,
     isRouteActive, handleLogout,
     ...sidebar, ...command, ...dropdowns, ...drawer, ...profile,
   };

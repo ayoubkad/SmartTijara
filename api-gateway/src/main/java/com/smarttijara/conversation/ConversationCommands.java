@@ -74,6 +74,13 @@ final class ConversationCommands {
             String requestId,
             AiReplyMetadata metadata) {}
 
+    record AiReplyHistoryEntry(
+            UUID sellerId,
+            String customerPhone,
+            String agentReply,
+            AiReplyMetadata metadata,
+            String messageId) {}
+
     record WhatsAppReplyCommand(
             UUID sellerId,
             String customerPhone,
@@ -84,7 +91,8 @@ final class ConversationCommands {
             UUID expectedConversationId,
             Long expectedAiEpoch,
             AiReplyMetadata metadata,
-            String sourceMessageId) {}
+            String sourceMessageId,
+            java.util.List<com.smarttijara.product.OutboundProductMedia> attachments) {}
 
     record ConversationReopenCommand(
             UUID sellerId,

@@ -69,6 +69,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           hotLeadsCount={shell.hotLeadsCount}
           notifications={shell.notifications}
           unreadNotificationCount={shell.unreadNotificationCount}
+          totalActiveNotifications={shell.totalActiveNotifications}
           isNotificationsLoading={shell.isNotificationsLoading}
           isNotificationsOpen={shell.isNotificationsOpen}
           isAccountOpen={shell.isAccountOpen}

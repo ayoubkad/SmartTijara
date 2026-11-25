@@ -1,11 +1,13 @@
 package com.smarttijara.conversation;
 
 import com.smarttijara.common.CustomerMessageSanitizer;
+import com.smarttijara.conversation.ConversationCommands.AiReplyHistoryEntry;
 import com.smarttijara.conversation.ConversationCommands.HistoryAppendCommand;
 import com.smarttijara.conversation.ConversationCommands.ManualMessageCommand;
 import com.smarttijara.conversation.ConversationCommands.ProviderHistoryCommand;
 import com.smarttijara.conversation.ConversationCommands.RuntimeAdapters;
 import com.smarttijara.conversation.ConversationCommands.WhatsAppReplyCommand;
+import com.smarttijara.conversation.ConversationMediaRepository.PreparedAttachmentSpec;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.time.Instant;
 import java.util.UUID;
@@ -132,7 +134,8 @@ class WhatsAppOutboundDispatcher {
     }
 
     private static boolean hasDisallowedDegradedExtras(WhatsAppReplyCommand cmd) {
-        return cmd.escalationNotice() || StringUtils.hasText(cmd.mediaUrl()) || StringUtils.hasText(cmd.mediaType());
+        return cmd.escalationNotice() || StringUtils.hasText(cmd.mediaUrl()) || StringUtils.hasText(cmd.mediaType())
+                || (cmd.attachments() != null && !cmd.attachments().isEmpty());
     }
 
     private static boolean hasValidSourceBinding(WhatsAppReplyCommand cmd) {
@@ -198,11 +201,52 @@ class WhatsAppOutboundDispatcher {
     private boolean sendToEvolutionProvider(ReservedWhatsAppReply reserved) {
         WhatsAppReplyCommand cmd = reserved.command();
         String remoteJid = reserved.remoteJid();
+        if (cmd.attachments() != null && !cmd.attachments().isEmpty()) {
+            return sendOrderedProductMedia(reserved, remoteJid);
+        }
         if (StringUtils.hasText(cmd.mediaUrl())) {
             return evolutionApiService.sendMediaMessage(
                     reserved.sellerId(), remoteJid, cmd.mediaUrl().trim(), cmd.mediaType(), reserved.customerReply());
         }
         return evolutionApiService.sendTextMessageOnce(reserved.sellerId(), remoteJid, reserved.customerReply());
+    }
+
+    private boolean sendOrderedProductMedia(ReservedWhatsAppReply reserved, String remoteJid) {
+        var result = com.smarttijara.product.ProductChannelMediaFanout.send(reserved.command().attachments(),
+                new com.smarttijara.product.ProductChannelMediaFanout.Transport() {
+                    @Override
+                    public boolean sendText() {
+                        return evolutionApiService.sendTextMessageOnce(
+                                reserved.sellerId(), remoteJid, reserved.customerReply());
+                    }
+
+                    @Override
+                    public boolean sendAsset(com.smarttijara.product.OutboundProductMedia asset) {
+                        if (!com.smarttijara.webhook.CloudinaryDeliveryGuard.permitted(asset.url(), asset.mediaType())) {
+                            return false;
+                        }
+                        String kind = "video".equals(asset.mediaType()) ? "video" : "image";
+                        return evolutionApiService.sendMediaMessage(
+                                reserved.sellerId(), remoteJid, asset.url(), kind, "");
+                    }
+                });
+        persistFanout(reserved, result);
+        return result.textSent();
+    }
+
+    private void persistFanout(ReservedWhatsAppReply reserved, com.smarttijara.product.ProductChannelMediaFanout.Result result) {
+        var media = persistence.adapters().media;
+        if (media == null) {
+            return;
+        }
+        for (var step : result.assets()) {
+            media.attachPrepared(new PreparedAttachmentSpec(
+                    reserved.sellerId(),
+                    reserved.conversationId(),
+                    reserved.messageId(),
+                    step.asset(),
+                    step.sent() ? "READY" : "FAILED"));
+        }
     }
 
     private void recordAcceptedWhatsAppReply(ReservedWhatsAppReply reserved) {
@@ -212,7 +256,8 @@ class WhatsAppOutboundDispatcher {
                     reserved.sellerId(), reserved.conversationId(), reserved.customerReply());
         }
         AiReplyMetadata meta = reserved.classification().legacy() ? AiReplyMetadata.LEGACY : reserved.classification();
-        historySync.recordAiReply(reserved.sellerId(), reserved.phone(), reserved.customerReply(), meta);
+        historySync.recordAiReply(new AiReplyHistoryEntry(
+                reserved.sellerId(), reserved.phone(), reserved.customerReply(), meta, reserved.messageId()));
     }
 
     private WhatsAppDispatchResult handleProviderSendFailure(

@@ -38,6 +38,14 @@ public class EvolutionApiService {
     private static final String GET_MEDIA_PATH = "/chat/getBase64FromMediaMessage/{instanceName}";
     private static final String DELETE_INSTANCE_PATH = "/instance/delete/{instanceName}";
     private static final String RATE_LIMITED_DETAIL = "RATE_LIMITED";
+    private static final java.util.Map<String, String> EXTENSION_MIME_TYPES = java.util.Map.of(
+            ".png", "image/png",
+            ".webp", "image/webp",
+            ".gif", "image/gif",
+            ".mp4", "video/mp4"
+    );
+
+    private record PostTarget(String path, String instanceName) {}
 
     private final EvolutionApiProperties properties;
     private final MeterRegistry meterRegistry;
@@ -78,8 +86,7 @@ public class EvolutionApiService {
     // A transport exception can follow provider acceptance. Every caller gets
     // one attempt; durable intent ownership belongs to the dispatching service.
     public boolean sendTextMessage(UUID sellerId, String userId, String text) {
-        String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
-        if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
+        if (isMockDelivery()) {
             log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp dispatch sellerId={} phone={}",
                     sellerId, LogSanitizer.maskPhone(userId));
             return false;
@@ -129,26 +136,49 @@ public class EvolutionApiService {
         if (response == null) {
             return Optional.empty();
         }
+        return resolveUniqueConnectedOwner(response, instanceName);
+    }
+
+    private static Optional<String> resolveUniqueConnectedOwner(JsonNode response, String instanceName) {
         Iterable<JsonNode> candidates = response.isArray() ? response : java.util.List.of(response);
         String owner = null;
         for (JsonNode candidate : candidates) {
-            JsonNode instance = candidate.has("instance") ? candidate.path("instance") : candidate;
-            String name = instance.path("name").asText(instance.path("instanceName").asText(null));
-            String state = instance.path("connectionStatus").asText(instance.path("status").asText(null));
-            if (!instanceName.equals(name) || !"open".equalsIgnoreCase(state)) {
+            Optional<String> matched = extractMatchingOpenOwnerJid(candidate, instanceName);
+            if (matched.isEmpty()) {
                 continue;
             }
-            String jid = instance.path("ownerJid").asText(null);
-            if (jid == null || !jid.matches("[0-9]{10,15}(:[0-9]+)?@s\\.whatsapp\\.net")) {
-                continue;
-            }
-            String number = PhoneNumberUtils.normalize(jid.substring(0, jid.indexOf('@')).split(":", 2)[0]);
-            if (!PhoneNumberUtils.isValid(number) || (owner != null && !owner.equals(number))) {
+            String number = normalizeOwnerJid(matched.get());
+            if (isConflictingOrInvalidOwner(owner, number)) {
                 return Optional.empty();
             }
             owner = number;
         }
         return Optional.ofNullable(owner);
+    }
+
+    private static Optional<String> extractMatchingOpenOwnerJid(JsonNode candidate, String instanceName) {
+        JsonNode instance = candidate.has("instance") ? candidate.path("instance") : candidate;
+        String name = instance.path("name").asText(instance.path("instanceName").asText(null));
+        String state = instance.path("connectionStatus").asText(instance.path("status").asText(null));
+        if (!instanceName.equals(name) || !"open".equalsIgnoreCase(state)) {
+            return Optional.empty();
+        }
+        String jid = instance.path("ownerJid").asText(null);
+        if (jid == null || !jid.matches("[0-9]{10,15}(:[0-9]+)?@s\\.whatsapp\\.net")) {
+            return Optional.empty();
+        }
+        return Optional.of(jid);
+    }
+
+    private static String normalizeOwnerJid(String jid) {
+        return PhoneNumberUtils.normalize(jid.substring(0, jid.indexOf('@')).split(":", 2)[0]);
+    }
+
+    private static boolean isConflictingOrInvalidOwner(String currentOwner, String candidateNumber) {
+        if (!PhoneNumberUtils.isValid(candidateNumber)) {
+            return true;
+        }
+        return currentOwner != null && !currentOwner.equals(candidateNumber);
     }
 
     public boolean isMockDeliveryMode() {
@@ -161,45 +191,17 @@ public class EvolutionApiService {
     }
 
     private JsonNode sendTextSingleAttempt(String instanceName, String userId, String text) {
-        JsonNode response = restClient.post()
-                .uri(SEND_TEXT_PATH, instanceName)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(new SendTextRequest(userId, text))
-                .retrieve()
-                .onStatus(
-                        status -> status.value() == HttpStatus.BAD_REQUEST.value(),
-                        this::handleBadRequest
-                )
-                .onStatus(
-                        status -> status.value() == HttpStatus.NOT_FOUND.value(),
-                        this::handleInstanceNotFound
-                )
-                .onStatus(
-                        status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
-                        this::handleRateLimited
-                )
-                .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
-                .body(JsonNode.class);
-
-        if (response != null) {
-            // Protect against "Fake HTTP 200 OK" where the Evolution API encapsulates an error inside the JSON body
-            if (response.has("status") && "error".equalsIgnoreCase(response.get("status").asText())) {
-                String errorMsg = response.has("message") ? response.get("message").asText() : "Evolution API returned 200 OK with internal error status.";
-                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
-            }
-            if (response.has("error")) {
-                String errorMsg = response.get("error").isTextual() ? response.get("error").asText() : response.get("error").toString();
-                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
-            }
-            // Some versions of evolution API return an array with key {"key": {"remoteJid": "...", ...}} on success
-            // If it returns {"error": ...}, we catch it above.
-        }
+        JsonNode response = postEvolutionJson(
+                restClient,
+                new PostTarget(SEND_TEXT_PATH, instanceName),
+                new SendTextRequest(userId, text),
+                JsonNode.class);
+        assertNoEmbeddedError(response);
         return response;
     }
 
     public boolean sendMediaMessage(UUID sellerId, String userId, String mediaUrl, String mediaType, String caption) {
-        String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
-        if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
+        if (isMockDelivery()) {
             log.info("[MOCK MODE ACTIVE] Intercepted real-time WhatsApp media dispatch sellerId={} phone={}",
                     sellerId, LogSanitizer.maskPhone(userId));
             return false;
@@ -214,41 +216,53 @@ public class EvolutionApiService {
 
         String resolvedMediaType = StringUtils.hasText(mediaType) ? mediaType.trim().toLowerCase(java.util.Locale.ROOT) : "image";
         String mimeType = resolveMimeType(mediaUrl, resolvedMediaType);
-
         String instanceName = resolveInstanceName(sellerId);
 
-        JsonNode response = mediaRestClient.post()
-                .uri(SEND_MEDIA_PATH, instanceName)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(new SendMediaRequest(userId, resolvedMediaType, mimeType, caption, mediaUrl.trim()))
-                .retrieve()
-                .onStatus(
-                        status -> status.value() == HttpStatus.BAD_REQUEST.value(),
-                        this::handleBadRequest
-                )
-                .onStatus(
-                        status -> status.value() == HttpStatus.NOT_FOUND.value(),
-                        this::handleInstanceNotFound
-                )
-                .onStatus(
-                        status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
-                        this::handleRateLimited
-                )
-                .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
-                .body(JsonNode.class);
-
-        if (response != null) {
-            if (response.has("status") && "error".equalsIgnoreCase(response.get("status").asText())) {
-                String errorMsg = response.has("message") ? response.get("message").asText() : "Evolution API returned 200 OK with internal error status.";
-                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
-            }
-            if (response.has("error")) {
-                String errorMsg = response.get("error").isTextual() ? response.get("error").asText() : response.get("error").toString();
-                throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMsg);
-            }
-        }
+        JsonNode response = postEvolutionJson(
+                mediaRestClient,
+                new PostTarget(SEND_MEDIA_PATH, instanceName),
+                new SendMediaRequest(userId, resolvedMediaType, mimeType, caption, mediaUrl.trim()),
+                JsonNode.class);
+        assertNoEmbeddedError(response);
         requireProviderAcceptance(response);
         return true;
+    }
+
+    private <T> T postEvolutionJson(RestClient client, PostTarget target, Object payload, Class<T> responseType) {
+        return client.post()
+                .uri(target.path(), target.instanceName())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .onStatus(status -> status.value() == HttpStatus.BAD_REQUEST.value(), this::handleBadRequest)
+                .onStatus(status -> status.value() == HttpStatus.NOT_FOUND.value(), this::handleInstanceNotFound)
+                .onStatus(status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(), this::handleRateLimited)
+                .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
+                .body(responseType);
+    }
+
+    private static void assertNoEmbeddedError(JsonNode response) {
+        if (response == null) {
+            return;
+        }
+        // Protect against "Fake HTTP 200 OK" where the Evolution API encapsulates an error inside the JSON body
+        String errorMessage = extractEmbeddedErrorMessage(response);
+        if (errorMessage != null) {
+            throw new EvolutionApiException(HttpStatus.INTERNAL_SERVER_ERROR, errorMessage);
+        }
+    }
+
+    private static String extractEmbeddedErrorMessage(JsonNode response) {
+        if (response.has("status") && "error".equalsIgnoreCase(response.get("status").asText())) {
+            return response.has("message")
+                    ? response.get("message").asText()
+                    : "Evolution API returned 200 OK with internal error status.";
+        }
+        if (response.has("error")) {
+            JsonNode errorNode = response.get("error");
+            return errorNode.isTextual() ? errorNode.asText() : errorNode.toString();
+        }
+        return null;
     }
 
     private static void requireProviderAcceptance(JsonNode response) {
@@ -258,19 +272,16 @@ public class EvolutionApiService {
     }
 
     private static String resolveMimeType(String mediaUrl, String mediaType) {
-        if (mediaUrl != null) {
-            String lower = mediaUrl.toLowerCase(java.util.Locale.ROOT);
-            if (lower.endsWith(".png")) {
-                return "image/png";
-            }
-            if (lower.endsWith(".webp")) {
-                return "image/webp";
-            }
-            if (lower.endsWith(".gif")) {
-                return "image/gif";
-            }
-            if (lower.endsWith(".mp4")) {
-                return "video/mp4";
+        if ("video".equals(mediaType)) {
+            return "video/mp4";
+        }
+        if (mediaUrl == null) {
+            return "image/jpeg";
+        }
+        String lower = mediaUrl.toLowerCase(java.util.Locale.ROOT);
+        for (java.util.Map.Entry<String, String> entry : EXTENSION_MIME_TYPES.entrySet()) {
+            if (lower.endsWith(entry.getKey())) {
+                return entry.getValue();
             }
         }
         return "image/jpeg";
@@ -287,26 +298,11 @@ public class EvolutionApiService {
 
     public GetMediaResponse getBase64FromMediaMessage(UUID sellerId, JsonNode rawMessage) {
         String instanceName = resolveInstanceName(sellerId);
-
-        return mediaRestClient.post()
-                .uri(GET_MEDIA_PATH, instanceName)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(new GetMediaRequest(rawMessage, false))
-                .retrieve()
-                .onStatus(
-                        status -> status.value() == HttpStatus.BAD_REQUEST.value(),
-                        this::handleBadRequest
-                )
-                .onStatus(
-                        status -> status.value() == HttpStatus.NOT_FOUND.value(),
-                        this::handleInstanceNotFound
-                )
-                .onStatus(
-                        status -> status.value() == HttpStatus.TOO_MANY_REQUESTS.value(),
-                        this::handleRateLimited
-                )
-                .onStatus(HttpStatusCode::isError, this::handleUnexpectedError)
-                .body(GetMediaResponse.class);
+        return postEvolutionJson(
+                mediaRestClient,
+                new PostTarget(GET_MEDIA_PATH, instanceName),
+                new GetMediaRequest(rawMessage, false),
+                GetMediaResponse.class);
     }
 
     /**

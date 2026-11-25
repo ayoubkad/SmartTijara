@@ -6,6 +6,7 @@ import json
 import math
 import re
 from typing import Any, Optional
+import uuid
 
 
 _UNSUPPORTED_PART_FIELDS = (
@@ -16,7 +17,10 @@ _UNSUPPORTED_PART_FIELDS = (
     "code_execution_result",
     "video_metadata",
 )
-_ALLOWED_ENVELOPE_KEYS = frozenset({"reply_text", "product_id", "media_url", "media_type"})
+_ALLOWED_ENVELOPE_KEYS = frozenset({
+    "reply_text", "product_id", "media_url", "media_type", "media_mode", "browse_product_ids",
+})
+_MEDIA_MODES = frozenset({"NONE", "COVER", "GALLERY"})
 _OPTIONAL_ENVELOPE_STRINGS = ("product_id", "media_url", "media_type")
 _ENVELOPE_KEY_HINT = re.compile(r'"(?:reply_text|product_id|media_url|media_type)"\s*:')
 
@@ -304,14 +308,48 @@ def _validate_envelope_schema(value: Any) -> Optional[str]:
     return None
 
 
-def _validate_envelope_fields(value: dict[str, Any]) -> Optional[str]:
-    reply_text = value["reply_text"]
-    if not isinstance(reply_text, str) or not reply_text.strip():
-        return "INVALID_REPLY_FIELDS"
+def _is_non_blank_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _has_valid_optional_strings(value: dict[str, Any]) -> bool:
     for name in _OPTIONAL_ENVELOPE_STRINGS:
         field_value = value.get(name)
         if field_value is not None and not isinstance(field_value, str):
-            return "INVALID_REPLY_FIELDS"
+            return False
+    return True
+
+
+def _is_canonical_uuid_str(item: Any) -> bool:
+    if not isinstance(item, str):
+        return False
+    try:
+        return str(uuid.UUID(item)) == item
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _has_valid_browse_ids(browse_ids: Any) -> bool:
+    if browse_ids is None:
+        return True
+    if not isinstance(browse_ids, list) or len(browse_ids) > 3:
+        return False
+    return all(_is_canonical_uuid_str(item) for item in browse_ids)
+
+
+def _has_valid_media_mode(media_mode: Any) -> bool:
+    return media_mode is None or media_mode in _MEDIA_MODES
+
+
+def _validate_envelope_fields(value: dict[str, Any]) -> Optional[str]:
+    if not _is_non_blank_str(value["reply_text"]):
+        return "INVALID_REPLY_FIELDS"
+    if not _has_valid_optional_strings(value):
+        return "INVALID_REPLY_FIELDS"
+    if not _has_valid_media_mode(value.get("media_mode")):
+        return "INVALID_REPLY_FIELDS"
+    if not _has_valid_browse_ids(value.get("browse_product_ids")):
+        return "INVALID_REPLY_FIELDS"
     return None
 
 

@@ -1,12 +1,15 @@
 package com.smarttijara.conversation;
 
+import com.smarttijara.instagram.InstagramMediaUrlPolicy;
 import com.smarttijara.instagram.InstagramProductImageDelivery;
 import com.smarttijara.instagram.InstagramProperties;
 import com.smarttijara.instagram.InstagramSourceMetadata;
 import com.smarttijara.order.CheckoutContextService;
+import com.smarttijara.product.OutboundProductMedia;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -15,6 +18,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.web.server.ResponseStatusException;
 
 /** Internal commands, value records, runtime adapter holder, and stage logging for Instagram AI turns. */
@@ -31,6 +35,7 @@ final class AiTurnModels {
         CheckoutContextService checkoutContext;
         ConversationMediaRepository media;
         InstagramProductImageDelivery productImages;
+        InstagramMediaUrlPolicy outboundMedia;
         int autoReleaseMinutes = 5;
 
         RuntimeAdapters(InstagramProperties properties) {
@@ -51,6 +56,8 @@ final class AiTurnModels {
 
     record Prepared(String messageId, Instant occurredAt, AiReplyMetadata metadata) {}
 
+    record ReceiptSnapshot(long orderNumber, BigDecimal amount, String currency) {}
+
     record ReplyDeliveryCommand(
             UUID sellerId,
             UUID conversationId,
@@ -59,17 +66,19 @@ final class AiTurnModels {
             String text,
             AiReplyMetadata metadata,
             InstagramProductImageDelivery.ProductImage productImage,
-            boolean verifiedReceipt) {
+            boolean verifiedReceipt,
+            List<OutboundProductMedia> gallery) {
+
         ReplyDeliveryCommand withReplyMetadata(AiReplyMetadata normalizedMetadata) {
             return new ReplyDeliveryCommand(
                     sellerId, conversationId, sourceMessageId, requestId,
-                    text, normalizedMetadata, productImage, verifiedReceipt);
+                    text, normalizedMetadata, productImage, verifiedReceipt, gallery);
         }
 
         ReplyDeliveryCommand withProductImage(InstagramProductImageDelivery.ProductImage resolvedImage) {
             return new ReplyDeliveryCommand(
                     sellerId, conversationId, sourceMessageId, requestId,
-                    resolvedImage.content(), metadata, resolvedImage, false);
+                    resolvedImage.content(), metadata, resolvedImage, false, gallery);
         }
     }
 
@@ -84,7 +93,7 @@ final class AiTurnModels {
         ReplyDeliveryCommand toDeliveryCommand(InstagramProductImageDelivery.ProductImage image) {
             return new ReplyDeliveryCommand(
                     sellerId, conversationId, sourceMessageId, requestId,
-                    image.content(), metadata, image, false);
+                    image.content(), metadata, image, false, List.of());
         }
     }
 
@@ -149,11 +158,11 @@ final class AiTurnModels {
         if ("INSTAGRAM_RECONNECT_REQUIRED".equals(reason)) {
             return "TOKEN_UNAVAILABLE";
         }
-        return mapStatusReason(response.getStatusCode().value());
+        return mapStatusReason(response.getStatusCode());
     }
 
-    private static String mapStatusReason(int statusCode) {
-        return switch (statusCode) {
+    private static String mapStatusReason(HttpStatusCode statusCode) {
+        return switch (statusCode.value()) {
             case 409 -> "TOKEN_OR_WINDOW_UNAVAILABLE";
             case 429 -> "RATE_LIMITED";
             case 400 -> "INVALID_OUTBOUND_TEXT";
@@ -162,10 +171,11 @@ final class AiTurnModels {
         };
     }
 
-    static String formatOrderReceipt(long orderNumber, BigDecimal amount, String currency, String languageHint) {
-        validateReceiptAmountAndCurrency(amount, currency);
-        String number = "#CMD-" + String.format(Locale.ROOT, "%06d", orderNumber);
-        String total = amount.setScale(2, RoundingMode.UNNECESSARY).toPlainString() + " MAD";
+    static String formatOrderReceipt(ReceiptSnapshot receipt, OrderReceiptCommand cmd) {
+        validateReceiptAmountAndCurrency(receipt);
+        String number = "#CMD-" + String.format(Locale.ROOT, "%06d", receipt.orderNumber());
+        String total = receipt.amount().setScale(2, RoundingMode.UNNECESSARY).toPlainString() + " MAD";
+        String languageHint = cmd.languageHint();
         if (languageHint != null && ARABIC_CHARS.matcher(languageHint).matches()) {
             return "تم تسجيل وتأكيد طلبك " + ".\nالمجموع: " + total;
         }
@@ -175,11 +185,11 @@ final class AiTurnModels {
         return "Votre commande " + number + " a été enregistrée et confirmée.\nTotal : " + total;
     }
 
-    private static void validateReceiptAmountAndCurrency(BigDecimal amount, String currency) {
-        if (amount == null || amount.signum() < 0) {
+    private static void validateReceiptAmountAndCurrency(ReceiptSnapshot receipt) {
+        if (receipt.amount() == null || receipt.amount().signum() < 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_ORDER_RECEIPT");
         }
-        if (!"MAD".equals(currency)) {
+        if (!"MAD".equals(receipt.currency())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_ORDER_RECEIPT");
         }
     }

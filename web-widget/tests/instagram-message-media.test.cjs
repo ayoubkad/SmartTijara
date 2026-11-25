@@ -151,8 +151,65 @@ test('an image-only bubble renders attachments in provider order without requiri
   let view;
   act(() => { view = create(React.createElement(ChatBubble, { conversationId: 'synthetic-conversation', message: message({ attachments: [attachment({ id: 'second', position: 1 }), attachment({ id: 'first', position: 0 })] }) })); });
   try {
-    assert.deepEqual(seen.map(item => item.attachment.id), ['first', 'second']);
+    assert.deepEqual([...new Set(seen.map(item => item.attachment.id))], ['first']);
+    act(() => view.root.findByProps({ 'aria-label': 'Média suivant' }).props.onClick());
+    assert.deepEqual([...new Set(seen.map(item => item.attachment.id))], ['first', 'second']);
     assert.ok(seen.every(item => item.conversationId === 'synthetic-conversation'));
     assert.ok(!view.toJSON().children[0].props.className.includes('compactBubble'));
   } finally { act(() => view.unmount()); }
+});
+
+test('catalog product attachments render directly with bubble w_560 and lightbox w_1440 without calling /access', async () => {
+  const catalogUrl = 'https://res.cloudinary.com/demo/image/upload/f_jpg,q_auto:good,w_1080,c_limit/smarttijara/products/s1/item.jpg';
+  const env = setup();
+  try {
+    await env.render({ productId: 'prod-1', deliveryUrl: catalogUrl });
+    assert.equal(env.requests.length, 0);
+    assert.equal(
+      env.view.root.findByType('img').props.src,
+      'https://res.cloudinary.com/demo/image/upload/f_auto,q_auto,w_560,c_limit/smarttijara/products/s1/item.jpg',
+    );
+    act(() => env.view.root.findByProps({ 'aria-label': 'Ouvrir l’image en grand' }).props.onClick());
+    const imgs = env.view.root.findAllByType('img');
+    assert.equal(imgs.length, 2);
+    assert.equal(
+      imgs[1].props.src,
+      'https://res.cloudinary.com/demo/image/upload/f_auto,q_auto,w_1440,c_limit/smarttijara/products/s1/item.jpg',
+    );
+  } finally { env.unmount(); }
+});
+
+test('catalog product video renders directly with f_auto poster without calling /access', async () => {
+  const catalogVideo = 'https://res.cloudinary.com/demo/video/upload/f_mp4,vc_h264,ac_aac,c_limit,w_1280,h_1280,br_2m/smarttijara/products/s1/clip.mp4';
+  const catalogThumb = 'https://res.cloudinary.com/demo/video/upload/so_0,f_jpg,w_640/smarttijara/products/s1/clip.jpg';
+  const env = setup();
+  try {
+    await env.render({
+      mediaType: 'video',
+      providerType: 'video',
+      productId: 'prod-1',
+      deliveryUrl: catalogVideo,
+      thumbnailUrl: catalogThumb,
+    });
+    assert.equal(env.requests.length, 0);
+    const video = env.view.root.findByType('video');
+    assert.equal(video.props.src, catalogVideo);
+    assert.equal(
+      video.props.poster,
+      'https://res.cloudinary.com/demo/video/upload/so_0,f_auto,q_auto,w_640/smarttijara/products/s1/clip.jpg',
+    );
+  } finally { env.unmount(); }
+});
+
+test('private customer attachment ignores any deliveryUrl when productId is null and keeps signed api.cloudinary.com URL intact', async () => {
+  const signedPrivate = 'https://api.cloudinary.com/v1_1/synthetic/image/download?signature=synthetic&expires_at=4070908800';
+  const env = setup(async () => access({ url: signedPrivate }));
+  try {
+    await env.render({
+      productId: null,
+      deliveryUrl: 'https://res.cloudinary.com/demo/image/upload/should-be-ignored.jpg',
+    });
+    assert.equal(env.requests.length, 1);
+    assert.equal(env.view.root.findByType('img').props.src, signedPrivate);
+  } finally { env.unmount(); }
 });

@@ -11,7 +11,10 @@ import com.smarttijara.conversation.ConversationAiTurnService;
 import com.smarttijara.conversation.ConversationHistoryService;
 import com.smarttijara.conversation.ConversationService;
 import com.smarttijara.conversation.FailedAgentReplyService;
+import com.smarttijara.product.OutboundProductMedia;
+import com.smarttijara.product.ProductMediaCatalog;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -31,6 +34,15 @@ final class InternalChatDispatchService {
     private final StringRedisTemplate redisTemplate;
     private final ThreadPoolTaskExecutor aiCallExecutor;
     private final ConversationAiTurnService providerAiTurns;
+    private final ProductMediaCatalog productMediaCatalog;
+
+    record DispatchDependencies(
+            ConversationService conversationService,
+            FailedAgentReplyService failedAgentReplyService,
+            StringRedisTemplate redisTemplate,
+            ThreadPoolTaskExecutor aiCallExecutor,
+            ConversationAiTurnService providerAiTurns,
+            ProductMediaCatalog productMediaCatalog) {}
 
     InternalChatDispatchService(
             ConversationService conversationService,
@@ -38,11 +50,17 @@ final class InternalChatDispatchService {
             StringRedisTemplate redisTemplate,
             ThreadPoolTaskExecutor aiCallExecutor,
             ConversationAiTurnService providerAiTurns) {
-        this.conversationService = conversationService;
-        this.failedAgentReplyService = failedAgentReplyService;
-        this.redisTemplate = redisTemplate;
-        this.aiCallExecutor = aiCallExecutor;
-        this.providerAiTurns = providerAiTurns;
+        this(new DispatchDependencies(
+                conversationService, failedAgentReplyService, redisTemplate, aiCallExecutor, providerAiTurns, null));
+    }
+
+    InternalChatDispatchService(DispatchDependencies deps) {
+        this.conversationService = deps.conversationService();
+        this.failedAgentReplyService = deps.failedAgentReplyService();
+        this.redisTemplate = deps.redisTemplate();
+        this.aiCallExecutor = deps.aiCallExecutor();
+        this.providerAiTurns = deps.providerAiTurns();
+        this.productMediaCatalog = deps.productMediaCatalog();
     }
 
     private record DispatchContext(
@@ -86,17 +104,28 @@ final class InternalChatDispatchService {
     }
 
     private static void assertNoDegradedMediaOrReferences(InternalChatController.SendReplyRequest request) {
-        if (request.productId() != null || request.orderId() != null) {
+        if (hasDisallowedDegradedReferences(request) || hasDisallowedDegradedMedia(request)) {
             throw badRequest("Invalid degraded reply request.");
         }
-        if (StringUtils.hasText(request.mediaUrl()) || StringUtils.hasText(request.mediaType())) {
-            throw badRequest("Invalid degraded reply request.");
+    }
+
+    private static boolean hasDisallowedDegradedReferences(InternalChatController.SendReplyRequest request) {
+        return request.productId() != null || request.orderId() != null;
+    }
+
+    private static boolean hasDisallowedDegradedMedia(InternalChatController.SendReplyRequest request) {
+        if (isHybridMedia(request)) {
+            return true;
         }
+        return StringUtils.hasText(request.mediaUrl()) || StringUtils.hasText(request.mediaType());
     }
 
     private ResponseEntity<?> dispatchInstagramReply(
             InternalChatController.SendReplyRequest request, AiReplyMetadata metadata) {
         validateInstagramReplyRequest(request);
+        if (isHybridMedia(request)) {
+            return dispatchHybridInstagram(request, metadata);
+        }
         boolean image = hasImagePayload(request);
         boolean invalidImage = image && !isValidInstagramImagePayload(request);
         var selection = new InstagramTurnSelection(image, invalidImage);
@@ -226,6 +255,9 @@ final class InternalChatDispatchService {
         assertWhatsAppChannelAndPhone(request);
         assertWhatsAppConversationTarget(ctx);
         assertValidAiEpoch(request);
+        if (isHybridMedia(request)) {
+            return;
+        }
         if (request.productId() != null || request.orderId() != null) {
             throw badRequest("Invalid WhatsApp reply request.");
         }
@@ -307,10 +339,18 @@ final class InternalChatDispatchService {
     private void executeWhatsAppDispatchTask(DispatchContext ctx) {
         var req = ctx.request();
         try {
-            conversationService.dispatchWhatsAppAiReply(
-                    req.sellerId(), req.phone(), ctx.customerReply(),
-                    req.mediaUrl(), req.mediaType(), Boolean.TRUE.equals(req.escalationNotice()),
-                    req.conversationId(), req.aiEpoch(), ctx.metadata(), ctx.sourceMessageId());
+            if (isHybridMedia(req)) {
+                conversationService.dispatchWhatsAppAiReply(new ConversationService.WhatsAppMediaReplyRequest(
+                        req.sellerId(), req.phone(), ctx.customerReply(),
+                        Boolean.TRUE.equals(req.escalationNotice()),
+                        req.conversationId(), req.aiEpoch(), ctx.metadata(), ctx.sourceMessageId(),
+                        resolveHybridMedia(req)));
+            } else {
+                conversationService.dispatchWhatsAppAiReply(
+                        req.sellerId(), req.phone(), ctx.customerReply(),
+                        req.mediaUrl(), req.mediaType(), Boolean.TRUE.equals(req.escalationNotice()),
+                        req.conversationId(), req.aiEpoch(), ctx.metadata(), ctx.sourceMessageId());
+            }
         } catch (Exception dispatchError) {
             handleWhatsAppDispatchFailure(ctx, dispatchError);
         }
@@ -442,6 +482,30 @@ final class InternalChatDispatchService {
                 new RequiredTextCheck(request.content(), "content is required."),
                 new RequiredTextCheck(request.messageId(), "messageId is required for idempotent logging.")
         );
+    }
+
+    private static boolean isHybridMedia(InternalChatController.SendReplyRequest request) {
+        String mode = request.normalizedMediaMode();
+        return "COVER".equals(mode) || "GALLERY".equals(mode);
+    }
+
+    private List<OutboundProductMedia> resolveHybridMedia(InternalChatController.SendReplyRequest request) {
+        if (productMediaCatalog == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MEDIA_CATALOG_UNAVAILABLE");
+        }
+        return productMediaCatalog.resolve(request.sellerId(), request.normalizedMediaMode(),
+                request.productId(), request.browseProductIds());
+    }
+
+    private ResponseEntity<?> dispatchHybridInstagram(
+            InternalChatController.SendReplyRequest request, AiReplyMetadata metadata) {
+        if (providerAiTurns == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI_PROVIDER_UNAVAILABLE");
+        }
+        String outcome = providerAiTurns.sendProductGallery(new ConversationAiTurnService.ProductGalleryReplyRequest(
+                request.sellerId(), request.conversationId(), request.sourceMessageId(), request.requestId(),
+                CustomerMessageSanitizer.forCustomer(request.agentReply()), metadata, resolveHybridMedia(request)));
+        return ResponseEntity.ok().header("X-SmartTijara-Reply-Outcome", outcome).build();
     }
 
     private static ResponseStatusException badRequest(String reason) {

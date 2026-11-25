@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import logging
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -518,7 +519,11 @@ class PgVectorStore:
         if ctx is None:
             return []
         try:
-            return await self._execute_search_stages(ctx)
+            products = await self._execute_search_stages(ctx)
+            attach_media = getattr(self._postgres, "attach_product_media", None)
+            if inspect.iscoroutinefunction(attach_media):
+                await attach_media(criteria.seller_id, products)
+            return products
         except CatalogSearchUnavailable:
             raise
         except Exception as error:

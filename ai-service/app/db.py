@@ -264,7 +264,9 @@ class PostgresDB:
                     valid_uuids,
                     valid_seller_uuid,
                 )
-                return list(map(dict, rows))
+                products = list(map(dict, rows))
+                await self.attach_product_media(valid_seller_uuid, products)
+                return products
         except Exception as exc:
             log.error("product_lookup_failed error_class=%s", type(exc).__name__)
             if strict:
@@ -318,17 +320,94 @@ class PostgresDB:
                     limit,
                     offset,
                 )
-                return list(map(dict, rows))
+                products = list(map(dict, rows))
+                await self.attach_product_media(seller_id, products)
+                return products
         except Exception as exc:
             log.error("seller_product_lookup_failed error_class=%s", type(exc).__name__)
             if strict:
                 raise CatalogSearchUnavailable("Catalog lookup unavailable") from None
             return []
 
+    async def _fetch_grouped_product_media(
+        self, seller_id: str, ids: List[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        if self.pool is None or not ids:
+            return {}
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """SELECT product_id::text AS product_id, media_type, url, delivery_url, thumbnail_url,
+                              is_cover, position, duration_seconds
+                       FROM product_media
+                       WHERE seller_id=$1::uuid AND product_id = ANY($2::uuid[])
+                       ORDER BY is_cover DESC, position ASC""",
+                    seller_id,
+                    ids,
+                )
+            return _group_product_media_rows(rows)
+        except Exception:
+            return {}
+
+    async def attach_product_media(self, seller_id: str, products: List[Dict[str, Any]]) -> None:
+        if not products:
+            return
+        ids = [str(product.get("id")) for product in products if product.get("id")]
+        grouped = await self._fetch_grouped_product_media(seller_id, ids)
+        for product in products:
+            _apply_product_media_views(product, grouped.get(str(product.get("id")), []))
+
     async def close(self):
         if self.pool:
             await self.pool.close()
             log.info("PostgreSQL connection pool closed.")
+
+
+def _group_product_media_rows(rows: Any) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        item = dict(row)
+        if "media_type" not in item:
+            raise KeyError("media_type")
+        grouped.setdefault(str(item.get("product_id")), []).append(item)
+    return grouped
+
+
+def _to_media_asset_view(asset: dict[str, Any]) -> dict[str, Any]:
+    view: dict[str, Any] = {
+        "url": asset.get("url"),
+        "delivery_url": asset.get("delivery_url") or asset.get("url"),
+        "thumbnail_url": asset.get("thumbnail_url"),
+        "is_cover": bool(asset.get("is_cover")),
+        "position": asset.get("position") or 0,
+    }
+    if asset.get("media_type") == "video":
+        view["duration_seconds"] = asset.get("duration_seconds")
+    return view
+
+
+def _fallback_cover_images(product: Dict[str, Any]) -> list[dict[str, Any]]:
+    cover = product.get("cover_image_url") or product.get("image_url") or ""
+    if not cover:
+        return []
+    return [{"url": cover, "delivery_url": cover, "thumbnail_url": None, "is_cover": True, "position": 0}]
+
+
+def _apply_product_media_views(product: Dict[str, Any], assets: list[dict[str, Any]]) -> None:
+    images: list[dict[str, Any]] = []
+    video: Optional[dict[str, Any]] = None
+    for asset in assets:
+        view = _to_media_asset_view(asset)
+        if asset.get("media_type") == "video":
+            video = view
+        else:
+            images.append(view)
+    if not images:
+        images = _fallback_cover_images(product)
+    product["images"] = images
+    product["video"] = video
+    product["image_count"] = len(images)
+    product["has_video"] = video is not None
 
 
 postgres_db = PostgresDB()
@@ -344,6 +423,9 @@ def _compact_catalog_entry(product: Dict[str, Any]) -> Dict[str, Any]:
         "stock": product.get("stock", 0),
         "description": product.get("description", ""),
         "image_url": product.get("cover_image_url") or None,
+        "image_count": product.get("image_count", 1 if product.get("cover_image_url") else 0),
+        "has_video": bool(product.get("has_video")),
+        "video_duration": (product.get("video") or {}).get("duration_seconds") if isinstance(product.get("video"), dict) else None,
     }
 
 

@@ -107,6 +107,43 @@ class InstagramMessageMediaPostgresTest {
         verifyNoInteractions(policy, storage);
     }
 
+    @Test void batchEnrichExposesDeliveryUrlOnlyForReadyCatalogMediaAndPreservesTenantIsolation() throws Exception {
+        String secondMessage = "mid.synthetic.ai";
+        jdbc.update("""
+                INSERT INTO conversation_messages(seller_id,conversation_id,integration_id,provider_message_id,role,content,occurred_at)
+                VALUES (?,?,?,?,'AI','Voici le produit',now())
+                """, seller, conversation, integration, secondMessage);
+        pending();
+        String privateRef = "private/customer/" + UUID.randomUUID();
+        jdbc.update("UPDATE conversation_message_attachments SET status='READY',storage_ref=?,mime_type='image/png',size_bytes=3,source_locator=NULL WHERE id=?",
+                privateRef, attachment);
+
+        UUID productId = UUID.randomUUID();
+        String catalogUrl = "https://res.cloudinary.com/demo/image/upload/f_jpg,q_auto:good,w_1080,c_limit/smarttijara/products/s1/item.jpg";
+        var outbound = new com.smarttijara.product.OutboundProductMedia(
+                productId, "image", catalogUrl, "image/jpeg", 45_000L, catalogUrl, null, 0);
+        media.attachPrepared(new ConversationMediaRepository.PreparedAttachmentSpec(
+                seller, conversation, secondMessage, outbound, "READY"));
+
+        var byMsg = media.attachmentsByMessageIds(seller, conversation, List.of(message, secondMessage));
+        assertThat(byMsg).containsKeys(message, secondMessage);
+        assertThat(byMsg.get(message).get(0).productId()).isNull();
+        assertThat(byMsg.get(message).get(0).deliveryUrl()).isNull();
+        assertThat(byMsg.get(secondMessage).get(0).productId()).isEqualTo(productId);
+        assertThat(byMsg.get(secondMessage).get(0).deliveryUrl()).isEqualTo(catalogUrl);
+        assertThat(media.attachmentsByMessageIds(UUID.randomUUID(), conversation, List.of(message, secondMessage))).isEmpty();
+
+        var input = List.of(
+                new ConversationDTOs.ChatMessage(message, "CUSTOMER", "Image", Instant.now(), null, null, null, null, null, null, null, null, null),
+                new ConversationDTOs.ChatMessage(secondMessage, "AI", "Voici le produit", Instant.now(), null, null, null, null, null, null, null, null, null));
+        var enriched = media.enrichAll(seller, conversation, input);
+        assertThat(enriched).hasSize(2);
+        assertThat(enriched.get(0).attachments().get(0).deliveryUrl()).isNull();
+        assertThat(enriched.get(1).attachments().get(0).deliveryUrl()).isEqualTo(catalogUrl);
+        String json = mapper.writeValueAsString(enriched);
+        assertThat(json).doesNotContain(privateRef, "source_locator", "storage_ref");
+    }
+
     @Test void unsupportedDescriptorsDoNotDownloadOrRetainTheirLocator() {
         String sealed = media.seal(List.of(new InstagramMessageAttachment.Descriptor(attachment, 0, "video", null, locator)));
         media.attachInbound(seller, conversation, message, sealed);

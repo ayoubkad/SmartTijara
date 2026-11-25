@@ -199,7 +199,11 @@ export const fr: Record<string, string> = {
   "customers.messages.unread.two": "Deux messages non lus",
   "customers.messages.unread.few": "{count} messages non lus",
   "customers.messages.unread.many": "{count} messages non lus",
-  "customers.messages.unread.other": "{count} messages non lus"
+  "customers.messages.unread.other": "{count} messages non lus",
+  "customers.media.previous": "Média précédent",
+  "customers.media.next": "Média suivant",
+  "customers.media.video": "Vidéo du produit",
+  "customers.media.gallery": "Galerie du produit"
 };
 
 export const ar: Record<string, string> = {
@@ -402,5 +406,9 @@ export const ar: Record<string, string> = {
   "customers.messages.unread.two": "رسالتان غير مقروءتين",
   "customers.messages.unread.few": "{count} رسائل غير مقروءة",
   "customers.messages.unread.many": "{count} رسالة غير مقروءة",
-  "customers.messages.unread.other": "{count} رسالة غير مقروءة"
+  "customers.messages.unread.other": "{count} رسالة غير مقروءة",
+  "customers.media.previous": "الوسائط السابقة",
+  "customers.media.next": "الوسائط التالية",
+  "customers.media.video": "فيديو المنتج",
+  "customers.media.gallery": "معرض المنتج"
 };

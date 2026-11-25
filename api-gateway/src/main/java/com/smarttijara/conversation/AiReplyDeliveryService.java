@@ -12,7 +12,10 @@ import com.smarttijara.conversation.AiTurnModels.Source;
 import com.smarttijara.conversation.ConversationAiTurnService.CompleteReason;
 import com.smarttijara.conversation.ConversationAiTurnService.CompleteRequest;
 import com.smarttijara.conversation.ConversationAiTurnService.FailRequest;
+import com.smarttijara.instagram.InstagramMediaUrlPolicy;
 import com.smarttijara.instagram.InstagramProductImageDelivery;
+import com.smarttijara.product.OutboundProductMedia;
+import com.smarttijara.product.ProductChannelMediaFanout;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -154,17 +157,18 @@ class AiReplyDeliveryService {
                     AND EXISTS(SELECT 1 FROM seller_integrations i WHERE i.id=c.integration_id
                         AND (c.checkout_context->>'generation')::bigint=i.connection_generation)
                 """, (row, index) -> AiTurnModels.formatOrderReceipt(
-                        row.getLong("order_number"),
-                        row.getBigDecimal("total_amount"),
-                        row.getString("currency"),
-                        cmd.languageHint()),
+                        new AiTurnModels.ReceiptSnapshot(
+                                row.getLong("order_number"),
+                                row.getBigDecimal("total_amount"),
+                                row.getString("currency")),
+                        cmd),
                 cmd.orderId(), cmd.sellerId(), cmd.conversationId(), cmd.orderId().toString());
         if (receipts.size() != 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "INVALID_ORDER_RECEIPT");
         }
         String result = sendReply(new ReplyDeliveryCommand(
                 cmd.sellerId(), cmd.conversationId(), cmd.sourceMessageId(), cmd.requestId(),
-                receipts.get(0), cmd.metadata(), null, true));
+                receipts.get(0), cmd.metadata(), null, true, List.of()));
         if ("SENT".equals(result)) {
             AiTurnModels.stage("INSTAGRAM_ORDER_CONFIRMATION_SENT", cmd.requestId(), result, "PERSISTED_ORDER_RECEIPT");
         }
@@ -253,9 +257,9 @@ class AiReplyDeliveryService {
         if (image == null) {
             return;
         }
-        adapters.media.attachProduct(
+        adapters.media.attachProduct(new ConversationMediaRepository.ProductAttachmentSpec(
                 cmd.sellerId(), cmd.conversationId(), temporaryId,
-                image.productId(), image.url(), image.mimeType(), image.sizeBytes());
+                image.productId(), image.url(), image.mimeType(), image.sizeBytes()));
     }
 
     private String deliverReservedReply(ReplyDeliveryCommand cmd, Prepared prepared, String reply) {
@@ -289,7 +293,7 @@ class AiReplyDeliveryService {
                 AiTurnModels.stage("INSTAGRAM_MEDIA_SEND_STARTED", cmd.requestId(), "STARTED", "CATALOG_IMAGE");
             }
             providerAttempted = true;
-            String providerId = dispatchToProvider(attempt.conversation(), cmd, attempt.reply());
+            String providerId = dispatchToProvider(attempt.conversation(), cmd, attempt.reply(), attempt.prepared().messageId());
             markReplySent(attempt, providerId);
             return "SENT";
         } catch (RuntimeException failure) {
@@ -304,7 +308,10 @@ class AiReplyDeliveryService {
         }
     }
 
-    private String dispatchToProvider(Conversation conversation, ReplyDeliveryCommand cmd, String reply) {
+    private String dispatchToProvider(Conversation conversation, ReplyDeliveryCommand cmd, String reply, String reservedMessageId) {
+        if (cmd.gallery() != null && !cmd.gallery().isEmpty()) {
+            return dispatchGallery(conversation, cmd, reply, reservedMessageId);
+        }
         String providerId = cmd.productImage() == null
                 ? sender.sendText(cmd.sellerId(), conversation.getIntegrationId(),
                         conversation.getProviderExternalId(), reply, conversation.getLastCustomerMessageAt())
@@ -315,6 +322,52 @@ class AiReplyDeliveryService {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "INVALID_PROVIDER_MESSAGE_ID");
         }
         return providerId;
+    }
+
+    private String dispatchGallery(Conversation conversation, ReplyDeliveryCommand cmd, String reply, String reservedMessageId) {
+        String[] providerId = new String[1];
+        ProductChannelMediaFanout.Result result = ProductChannelMediaFanout.send(cmd.gallery(), new ProductChannelMediaFanout.Transport() {
+            @Override
+            public boolean sendText() {
+                providerId[0] = sender.sendText(cmd.sellerId(), conversation.getIntegrationId(),
+                        conversation.getProviderExternalId(), reply, conversation.getLastCustomerMessageAt());
+                return isValidProviderMessageId(providerId[0]);
+            }
+
+            @Override
+            public boolean sendAsset(OutboundProductMedia asset) {
+                verifyOutbound(asset);
+                String sent = "video".equals(asset.mediaType())
+                        ? sender.sendVideo(new InstagramMessagingGateway.VideoSendCommand(
+                                cmd.sellerId(), conversation.getIntegrationId(),
+                                conversation.getProviderExternalId(), asset.url(), conversation.getLastCustomerMessageAt()))
+                        : sender.sendImage(cmd.sellerId(), conversation.getIntegrationId(),
+                                conversation.getProviderExternalId(), asset.url(), conversation.getLastCustomerMessageAt());
+                return isValidProviderMessageId(sent);
+            }
+        });
+        if (!result.textSent()) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "INVALID_PROVIDER_MESSAGE_ID");
+        }
+        if (adapters.media != null) {
+            for (ProductChannelMediaFanout.AssetResult step : result.assets()) {
+                adapters.media.attachPrepared(new ConversationMediaRepository.PreparedAttachmentSpec(
+                        cmd.sellerId(),
+                        cmd.conversationId(),
+                        reservedMessageId,
+                        step.asset(),
+                        step.sent() ? "READY" : "FAILED"));
+            }
+        }
+        return providerId[0];
+    }
+
+    private void verifyOutbound(OutboundProductMedia asset) {
+        InstagramMediaUrlPolicy policy = adapters.outboundMedia;
+        if (policy == null || asset.url() == null) {
+            return;
+        }
+        policy.downloadOutbound(asset.url(), "video".equals(asset.mediaType()) ? "video" : "image");
     }
 
     private static boolean isValidProviderMessageId(String providerId) {

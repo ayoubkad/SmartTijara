@@ -5,7 +5,29 @@ import React, { memo } from 'react';
 import { ChatMessage } from '@/lib/api';
 import { MarkdownText } from './MarkdownText';
 import { MessageAttachment } from './MessageAttachment';
+import { ProductMediaCarousel } from './ProductMediaCarousel';
 import styles from './conversation-components.module.css';
+
+function MessageMedia({ attachments, conversationId }: {
+  attachments: ChatMessage['attachments'];
+  conversationId?: string;
+}) {
+  const items = attachments ?? [];
+  const videos = items.filter((attachment) => attachment.mediaType === 'video');
+  const images = items.filter((attachment) => attachment.mediaType !== 'video');
+  return (
+    <div className={styles.messageAttachments}>
+      {images.length > 1 ? (
+        <ProductMediaCarousel attachments={images} conversationId={conversationId} />
+      ) : images.map((attachment) => (
+        <MessageAttachment key={`${conversationId ?? ''}:${attachment.id}`} attachment={attachment} conversationId={conversationId} />
+      ))}
+      {videos.map((attachment) => (
+        <MessageAttachment key={`${conversationId ?? ''}:${attachment.id}`} attachment={attachment} conversationId={conversationId} />
+      ))}
+    </div>
+  );
+}
 
 export const ChatBubble = memo(function ChatBubble({
   message,
@@ -44,11 +66,7 @@ export const ChatBubble = memo(function ChatBubble({
     >
       <div className={`${styles.bubble} ${tone} ${continuation ? styles.continuationBubble : ''} ${!groupEnd ? styles.groupContinues : ''}`}>
         {message.attachments && message.attachments.length > 0 && (
-          <div className={styles.messageAttachments}>
-            {[...message.attachments].sort((previous, current) => previous.position - current.position).map(attachment => (
-              <MessageAttachment key={`${conversationId ?? ''}:${attachment.id}`} attachment={attachment} conversationId={conversationId} />
-            ))}
-          </div>
+          <MessageMedia attachments={[...message.attachments].sort((previous, current) => previous.position - current.position)} conversationId={conversationId} />
         )}
         <div dir="auto" style={{ unicodeBidi: 'plaintext' }} className={styles.messageContent}>
           <MarkdownText content={message.content} />
