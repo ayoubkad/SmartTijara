@@ -40,34 +40,57 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read
-      security-events: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Audit workflows with zizmor (SARIF)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      - name: Audit workflows with zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           inputs: .github
           persona: regular
-          advanced-security: true
-      - name: Audit workflows with zizmor (fork PR annotations)
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
-        with:
-          inputs: .github
-          persona: regular
-          min-severity: high
           advanced-security: false
           annotations: true
+          color: false
+      - name: Summarize zizmor report
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT_SRC="${RUNNER_TEMP}/zizmor"
+          REPORT_DST="zizmor-report.txt"
+          {
+            echo "### Workflow Security Audit (zizmor)"
+            if [ -f "$REPORT_SRC" ]; then
+              cp "$REPORT_SRC" "$REPORT_DST"
+              if [ -s "$REPORT_DST" ]; then
+                echo ""
+                echo '```text'
+                head -n 120 "$REPORT_DST"
+                echo '```'
+              else
+                echo ""
+                echo "No findings reported by zizmor."
+              fi
+            else
+              echo ""
+              echo "No zizmor output file was generated."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload zizmor report artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zizmor-workflow-security-report
+          path: zizmor-report.txt
+          retention-days: 14
+          if-no-files-found: ignore
 
-  # ── PR Dependency Review (SCA diff gate) ───────────
+  # ── PR Dependency Review (SCA diff gate — requires GHAS on private repos) ──
   dependency-review:
     name: Dependency Review
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && vars.ENABLE_GHAS_CHECKS == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -86,9 +109,6 @@ jobs:
     name: Trivy SCA & IaC Audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      security-events: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -117,18 +137,39 @@ jobs:
           format: sarif
           output: trivy-iac-results.sarif
           exit-code: "0"
-      - name: Upload Trivy filesystem SARIF
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@9418214df1f2c4b8128c770156c409013b07d6b9 # v3
+      - name: Summarize Trivy SARIF findings
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from collections import Counter
+          from pathlib import Path
+
+          print("### Trivy SCA & IaC Audit Summary\n")
+          print("| Scan | Total findings | Error | Warning | Note |")
+          print("| --- | ---: | ---: | ---: | ---: |")
+          for label, filename in [("Filesystem (vuln,secret)", "trivy-fs-results.sarif"), ("IaC / Config", "trivy-iac-results.sarif")]:
+              path = Path(filename)
+              if not path.is_file():
+                  print(f"| {label} | missing | - | - | - |")
+                  continue
+              data = json.loads(path.read_text(encoding="utf-8"))
+              results = [res for run in data.get("runs", []) for res in run.get("results", [])]
+              levels = Counter(res.get("level", "warning") for res in results)
+              print(f"| {label} | {len(results)} | {levels['error']} | {levels['warning']} | {levels['note']} |")
+          PY
+      - name: Upload Trivy SARIF artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          sarif_file: trivy-fs-results.sarif
-          category: trivy-fs
-      - name: Upload Trivy IaC SARIF
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@9418214df1f2c4b8128c770156c409013b07d6b9 # v3
-        with:
-          sarif_file: trivy-iac-results.sarif
-          category: trivy-iac
+          name: trivy-sca-iac-sarif
+          path: |
+            trivy-fs-results.sarif
+            trivy-iac-results.sarif
+          retention-days: 14
+          if-no-files-found: warn
 
   # ── Dockerfile Security & Best Practices (Hadolint) ─
   dockerfile-lint:

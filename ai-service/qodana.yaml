@@ -8,11 +8,30 @@ exclude:
   - name: All
     paths:
       - .qodana-baseline-gen
+      - qodana-results-baseline
+      - qodana-results
       - venv
+      - venv_*
       - .venv
+      - .venv_*
       - __pycache__
       - .pytest_cache
+      - .mypy_cache
+      - .ruff_cache
+      - htmlcov
       - qodana.sarif.json
-      - test_ai.py
-      - test_chat_worker.py
+      - test_*.py
       - conftest.py
+  # Qodana 2026.1 Python community emits false positives on valid Python 3.11 union/generic
+  # annotations (e.g. dict[str, Any] | None, Optional[Dict[str, Any]]) when run outside Docker.
+  - name: PyTypeHintsInspection
+  # Pydantic BaseModel and dataclass subclasses intentionally omit custom __init__ methods.
+  - name: PyClassHasNoInitInspection
+  # Internal app.* collaborator modules share private _helper symbols across module boundaries.
+  - name: PyProtectedMemberInspection
+  # Facade modules intentionally re-export collaborators for runtime patching and backwards compatibility.
+  - name: PyUnusedImportsInspection
+    paths:
+      - app/main.py
+      - app/dashboard_handlers.py
+      - app/chat_worker.py

@@ -3,8 +3,10 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch, MagicMock
 import json
 import pytest
+from app.channel_capabilities import OrderToolOutcome
 from app.main import ChatRequest, BufferedMessage, chat_with_agent, chat_with_agent_batch
 from app.conversation_intent import guard_tool, intent
+from test_wa_purchase_support import install_approved_wa_purchase
 
 SELLER = "c4865f58-17cb-4fb8-a236-8eee3374adef"
 CONV = "44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df"
@@ -20,7 +22,8 @@ def response(name=None, args=None):
 
 def fragment(text, index):
     return BufferedMessage(type="text", content=text, timestamp=1000 + 3 * index,
-                           seller_id=SELLER, sender_phone="212661223344", message_id=f"M{index + 1}")
+                           seller_id=SELLER, sender_phone="212661223344", message_id=f"M{index + 1}",
+                           conversation_id=CONV, ai_epoch=1)
 
 
 async def run_turn(texts, orders, tool, batch, args=None):
@@ -39,14 +42,17 @@ async def run_turn(texts, orders, tool, batch, args=None):
         mock("redis_store.get_history", return_value=[])
         mock("redis_store.get_value", return_value=None)
         mock("redis_store.set_value")
-        mock("postgres_db.get_products_by_ids", return_value=[{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
-        submit = mock("submit_order_to_gateway", return_value="created")
+        catalog = [{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}]
+        mock("postgres_db.get_products_by_ids", return_value=catalog)
+        install_approved_wa_purchase(stack, catalog)
+        submit = mock("submit_order_to_gateway", return_value=OrderToolOutcome("created", outcome="SUCCESS"))
         amend = mock("amend_order_to_gateway", return_value="amended")
         if batch:
             # Entry point itself must restore chronological order, not trust callers.
             result = await chat_with_agent_batch(list(reversed(messages)), SELLER, "212661223344", conversation_id=CONV)
         else:
-            req = ChatRequest(seller_id=SELLER, user_id="212661223344", message=texts[0], conversation_id=CONV, message_id="M1")
+            req = ChatRequest(seller_id=SELLER, user_id="212661223344", message=texts[0],
+                              conversation_id=CONV, message_id="M1", ai_epoch=1, source_timestamp=1000)
             result = await chat_with_agent(req)
         return result, submit, amend, llm
 
@@ -94,8 +100,8 @@ async def test_fragments_override_incorrect_model_quantity_and_preserve_metadata
     _, submit, amend, llm = await run_turn([first, last], "", "submit_order", True)
     amend.assert_not_awaited(); submit.assert_awaited_once()
     assert submit.call_args.kwargs["items"][0]["quantity"] == quantity
-    assert submit.call_args.kwargs["items"][0]["productId"] == PRODUCT
-    assert submit.call_args.kwargs["items"][0]["productName"] == "HP Pavilion 15"
+    assert submit.call_args.kwargs["items"][0]["product_id"] == PRODUCT
+    assert submit.call_args.kwargs["items"][0]["product_name"] == "HP Pavilion 15"
     assert submit.call_args.kwargs["message_id"] == "M2"
     parts = llm.call_args_list[0].kwargs["contents"][-1].parts
     texts = [part.text for part in parts if part.text]

@@ -48,7 +48,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -115,11 +114,38 @@ jobs:
           format: sarif
           output: trivy-image-${{ matrix.service }}.sarif
           exit-code: "0"
-      - name: Upload image vulnerability SARIF
-        uses: github/codeql-action/upload-sarif@9418214df1f2c4b8128c770156c409013b07d6b9 # v3
+      - name: Summarize image Trivy findings
+        if: always()
+        shell: bash
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          service = os.environ["SERVICE"]
+          path = Path(f"trivy-image-{service}.sarif")
+          print(f"### Staging Image Vulnerability Scan ({service})\n")
+          if not path.is_file():
+              print("SARIF report not found.")
+          else:
+              data = json.loads(path.read_text(encoding="utf-8"))
+              results = [res for run in data.get("runs", []) for res in run.get("results", [])]
+              levels = Counter(res.get("level", "warning") for res in results)
+              print(f"- Total HIGH/CRITICAL findings: **{len(results)}** (error: {levels['error']}, warning: {levels['warning']}, note: {levels['note']})")
+          PY
+      - name: Upload image Trivy SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          sarif_file: trivy-image-${{ matrix.service }}.sarif
-          category: staging-image-${{ matrix.service }}
+          name: staging-trivy-${{ matrix.service }}-sarif
+          path: trivy-image-${{ matrix.service }}.sarif
+          retention-days: 14
+          if-no-files-found: warn
 
   deploy:
     needs: [release-check, images]

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -48,6 +49,7 @@ class OrderIdentityTest {
     @Mock private ConversationRepository conversationRepository;
     @Mock private StringRedisTemplate redisTemplate;
     @Mock private EvolutionApiService evolutionApiService;
+    @Mock private WhatsAppPurchaseService whatsAppPurchases;
 
     private OrderService orderService;
     private UUID sellerId;
@@ -71,6 +73,8 @@ class OrderIdentityTest {
                 redisTemplate,
                 evolutionApiService
         );
+        orderService.setWhatsAppPurchases(whatsAppPurchases);
+        lenient().when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
         sellerId = UUID.randomUUID();
         conversationId = UUID.randomUUID();
         productId = UUID.randomUUID();

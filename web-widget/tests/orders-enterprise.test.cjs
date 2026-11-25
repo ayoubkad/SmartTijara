@@ -485,5 +485,3 @@ test('OrdersPage renders only the error alert and retry button when ordersQuery.
   assert.ok(emptyText.includes('Aucune commande pour le moment'));
   assert.equal(emptyText.includes('Impossible de charger les commandes.'), false);
 });
-
-

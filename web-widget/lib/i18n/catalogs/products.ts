@@ -474,4 +474,3 @@ export const ar: Record<string, string> = {
   "products.media.count": "{count} وسائط",
   "products.media.closePreview": "إغلاق المعاينة"
 };
-

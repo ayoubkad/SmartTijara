@@ -6,12 +6,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.smarttijara.conversation.ConversationStreamConstants;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -84,6 +87,9 @@ class OrderIdempotencyPostgresIntegrationTest {
     @MockBean
     private EvolutionApiService evolutionApiService;
 
+    @MockBean
+    private WhatsAppPurchaseService whatsAppPurchases;
+
     private ValueOperations<String, String> valueOperations;
     private UUID sellerId;
     private UUID conversationId;
@@ -96,6 +102,7 @@ class OrderIdempotencyPostgresIntegrationTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
                 .thenThrow(new DataAccessResourceFailureException("Redis intentionally unavailable in DB race test"));
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         sellerId = UUID.randomUUID();
         conversationId = UUID.randomUUID();
@@ -215,8 +222,13 @@ class OrderIdempotencyPostgresIntegrationTest {
         assertThat(stock(productId)).isEqualTo(9);
         assertThat(minimumStock()).isGreaterThanOrEqualTo(0);
 
-        verify(redisTemplate, times(1)).delete(OrderService.DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
-        verify(redisTemplate, times(1)).convertAndSend(anyString(), anyString());
+        verify(redisTemplate, times(2)).delete(OrderService.DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+        verify(redisTemplate, times(1)).convertAndSend(
+                eq(ConversationStreamConstants.PUB_CHANNEL_PREFIX + sellerId),
+                contains("\"order.created\""));
+        verify(redisTemplate, times(1)).convertAndSend(
+                eq(ConversationStreamConstants.PUB_CHANNEL_PREFIX + sellerId),
+                contains("\"notification.created\""));
         verify(evolutionApiService, never()).sendTextMessage(any(), anyString(), anyString());
     }
 

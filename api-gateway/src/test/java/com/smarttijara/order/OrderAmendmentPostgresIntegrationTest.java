@@ -82,6 +82,9 @@ class OrderAmendmentPostgresIntegrationTest {
     @MockBean
     private EvolutionApiService evolutionApiService;
 
+    @MockBean
+    private WhatsAppPurchaseService whatsAppPurchases;
+
     private ValueOperations<String, String> valueOperations;
     private UUID sellerId;
     private UUID conversationId;
@@ -93,6 +96,7 @@ class OrderAmendmentPostgresIntegrationTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
                 .thenThrow(new DataAccessResourceFailureException("Redis intentionally unavailable in DB race test"));
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         sellerId = UUID.randomUUID();
         conversationId = UUID.randomUUID();

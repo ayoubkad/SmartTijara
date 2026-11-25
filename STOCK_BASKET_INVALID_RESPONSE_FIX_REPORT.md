@@ -1,7 +1,7 @@
 # Stock, continuité du panier et INVALID_RESPONSE — rapport d’implémentation
 
-Workspace : `/Users/ayoubkaddioui/IdeaProjects/SmartTijara`  
-HEAD détachée conservée : `ef3633bc98171798a486accf9f05305a59730ce1`.  
+Workspace : `/Users/ayoubkaddioui/IdeaProjects/SmartTijara`
+HEAD détachée conservée : `ef3633bc98171798a486accf9f05305a59730ce1`.
 Périmètre : correctif local de la demande « OUT_OF_STOCK RECOVERY, CART CONTINUITY AND INVALID_RESPONSE ». Aucun commit, changement de branche, push, déploiement ou redémarrage de service métier.
 
 ## A. Root Causes
@@ -425,4 +425,3 @@ M .hippo/hippo.db
 ```
 
 Les résultats restent non commités pour revue. Aucun service ni schéma métier existant n’a été déployé ou modifié pendant les tests.
-

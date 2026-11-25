@@ -72,6 +72,7 @@ class OrderAdapterHttpPostgresCompatibilityTest {
     @MockBean WhatsAppHealthCheckJob healthCheck;
     @MockBean ProductIngestionReconciliationJob reconciliation;
     @MockBean FailedAgentReplyService failedReplyDispatch;
+    @MockBean WhatsAppPurchaseService whatsAppPurchases;
 
     UUID seller, conversation, product;
     static final String PHONE = "0612345678";
@@ -83,6 +84,7 @@ class OrderAdapterHttpPostgresCompatibilityTest {
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
         seller = UUID.randomUUID(); conversation = UUID.randomUUID(); product = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO sellers(id,name,email,password,created_at,updated_at)
@@ -109,7 +111,7 @@ class OrderAdapterHttpPostgresCompatibilityTest {
         assertThat(probe.at("/outcomes/1/receipt/duplicate").asBoolean()).isTrue();
         assertThat(probe.at("/outcomes/0/receipt/id").asText()).isEqualTo(probe.at("/outcomes/1/receipt/id").asText());
         assertThat(probe.at("/wires/0/payload/items/0/quantity").asInt()).isEqualTo(2);
-        assertThat(probe.at("/wires/0/payload/items/0/agreedUnitPrice").decimalValue()).isEqualByComparingTo("90.0");
+        assertThat(new BigDecimal(probe.at("/wires/0/payload/items/0/agreedUnitPrice").asText())).isEqualByComparingTo("90.00");
         assertThat(count("orders")).isEqualTo(2);
         assertThat(count("seller_order_notifications")).isEqualTo(2);
         assertThat(stock()).isEqualTo(16);

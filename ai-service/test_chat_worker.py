@@ -1063,4 +1063,3 @@ async def test_fetch_custom_prompt_preserves_max_discount_percent_from_gateway()
         prompt = await chat_worker._fetch_custom_prompt("a75fb482-5acc-4c21-9086-e093666814d1")
     assert "Livraison gratuite sur Casablanca." in prompt
     assert "[MAX_DISCOUNT_PERCENT: 20%]" in prompt
-

@@ -46,9 +46,9 @@ async def test_submit_order_duplicate_same_quantity():
             message_id="msg-1"
         )
         
-        assert "مسجل ومأكد بالفعل مسبقاً" in reply
+        assert "مسجلة ومأكدة من قبل" in reply
         assert "CMD-000004" not in reply
-        assert "لم يتم تكرار الطلب" in reply
+        assert "ما تسجلات حتى طلبية جديدة" in reply
 
 
 @pytest.mark.asyncio
@@ -114,7 +114,7 @@ async def test_creation_retry_never_claims_amendment():
             message_id="msg-amend"
         )
         
-        assert "لم يتم تكرار الطلب" in reply
+        assert "ما تسجلات حتى طلبية جديدة" in reply
         assert "تم إشعار التاجر" not in reply
 
 
@@ -153,7 +153,7 @@ async def test_submit_order_multi_item_cart():
             message_id="msg-pc-1"
         )
         
-        assert "تم تسجيل طلبك بنجاح." in reply
+        assert "تسجلات الطلبية ديالك بنجاح!" in reply
         assert "CMD-000008" not in reply
         # Verify payload passed to gateway
         called_args, called_kwargs = mock_post.call_args
@@ -166,7 +166,7 @@ async def test_submit_order_multi_item_cart():
         assert "whatsappPhone" not in sent_payload
         assert len(sent_payload["items"]) == 5
         assert sent_payload["items"][0]["productName"] == "AMD Ryzen 5 5600X"
-        assert sent_payload["items"][1]["agreedUnitPrice"] == 3600.0
+        assert sent_payload["items"][1]["agreedUnitPrice"] == "3600.00"
 
 
 @pytest.mark.asyncio

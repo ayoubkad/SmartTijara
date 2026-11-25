@@ -30,4 +30,3 @@ public class CheckoutContextController {
         return ResponseEntity.badRequest().body(Map.of("code", "VALIDATION_REJECTED"));
     }
 }
-

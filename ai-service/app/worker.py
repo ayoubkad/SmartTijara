@@ -89,7 +89,7 @@ class IngestionWorker:
             if self.consecutive_batch_failures >= 3:
                 log.critical("Circuit breaker triggered: >= 3 consecutive batch failures. Backing off for 30 seconds.")
                 await asyncio.sleep(30)
-                
+
             try:
                 # 1. First, check for PENDING messages (from previous crashes)
                 # This handles messages we claimed but didn't ACK.
@@ -319,7 +319,7 @@ class IngestionWorker:
                 # Re-queue to the tail of the stream with incremented retry count
                 log.info(f"Retrying product {product_id} (attempt {retries + 1}/{MAX_RETRIES})")
                 new_payload = {**data, "retries": str(retries + 1)}
-                
+
                 async def _requeue_and_ack():
                     base_delay = min(6.0, 1.5 ** retries)
                     jitter = random.uniform(0.1, 0.5)
@@ -330,7 +330,7 @@ class IngestionWorker:
                     await self.redis.xadd(STREAM_KEY, new_payload, maxlen=100000, approximate=True)
                     await self.redis.xack(STREAM_KEY, GROUP_NAME, msg_id)
                 await asyncio.shield(_requeue_and_ack())
-                
+
         except Exception as e:
             log.error(f"Critical error in failure handler for {msg_id}: {e}")
             traceback.print_exc()

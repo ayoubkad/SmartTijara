@@ -442,7 +442,7 @@ async def get_seller_catalog_context(
     categories_str = ", ".join(all_categories) if all_categories else "General"
     if len(products) <= SMALL_CATALOG_THRESHOLD:
         compact_catalog = [_compact_catalog_entry(p) for p in products]
-        catalog_json = json.dumps(compact_catalog, ensure_ascii=False, indent=2)
+        catalog_json = json.dumps(compact_catalog, ensure_ascii=False, separators=(",", ":"))
         if len(catalog_json) <= max_token_char_budget:
             return catalog_json, categories_str, products
 

@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app import main
+from app.channel_capabilities import order_reply_language
+from test_wa_purchase_support import install_approved_wa_purchase
 
 
 SELLER = "c4865f58-17cb-4fb8-a236-8eee3374adef"
@@ -36,7 +38,8 @@ async def test_whatsapp_order_reply_uses_loaded_customer_history_after_checkout_
         batch, language, prior_customer, merchant_text, fragments, accepted):
     texts = fragments if batch else fragments[-1:]
     messages = [main.BufferedMessage(type="text", content=text, timestamp=1000 + index,
-                seller_id=SELLER, sender_phone=PHONE, message_id="synthetic-source-" + str(index))
+                seller_id=SELLER, sender_phone=PHONE, message_id="synthetic-source-" + str(index),
+                conversation_id=CONVERSATION, ai_epoch=1)
                 for index, text in enumerate(texts)]
     history = [main.types.Content(role="user", parts=[main.types.Part(text=prior_customer)]),
                main.types.Content(role="model", parts=[main.types.Part(text=merchant_text)])] + [
@@ -50,7 +53,7 @@ async def test_whatsapp_order_reply_uses_loaded_customer_history_after_checkout_
     body = {"id": "fd7a6ab1-c754-40c0-aad6-c2c6c3df016f", "orderNumber": "CMD-000069",
             "sellerId": SELLER, "conversationId": CONVERSATION,
             "status": "CONFIRMED", "duplicate": False} if accepted else {"code": "INSUFFICIENT_STOCK"}
-    response = NS(status_code=201 if accepted else 409, json=lambda: body)
+    response = NS(status_code=201 if accepted else 409, json=lambda **_: body)
     product = {"id": PRODUCT, "name": "Synthetic item", "price": 10}
 
     with ExitStack() as stack:
@@ -62,24 +65,25 @@ async def test_whatsapp_order_reply_uses_loaded_customer_history_after_checkout_
         stub("app.main.get_active_orders_context")
         stub("app.main.postgres_db.get_products_by_ids", [product])
         model = stub("app.main.call_gemini_with_retry", model_response)
-        post = stub("app.main.http_post", response)
+        post = AsyncMock(return_value=response)
+        install_approved_wa_purchase(stack, [product], order_post=post)
         invoke = stack.enter_context(patch("app.main.invoke_order_tools_to_gateway",
                                           wraps=main.invoke_order_tools_to_gateway))
         if batch:
             result = await main.chat_with_agent_batch(messages, SELLER, PHONE, conversation_id=CONVERSATION)
         else:
             result = await main.chat_with_agent(main.ChatRequest(seller_id=SELLER, user_id=PHONE,
-                    conversation_id=CONVERSATION, message_id=messages[0].message_id, message=texts[0]))
+                    conversation_id=CONVERSATION, message_id=messages[0].message_id, ai_epoch=1,
+                    source_timestamp=1000, message=texts[0]))
 
-    expected = ("Votre commande a été enregistrée et confirmée." if language == "fr" else
-                "Your order has been recorded and confirmed.") if accepted else (
-                "La commande n’a pas été enregistrée" if language == "fr" else "The order was not recorded")
+    expected = "تسجلات الطلبية ديالك بنجاح!" if accepted else "ما تسجلاتش الطلبية"
     assert expected in result["agent_reply"]
     model.assert_awaited_once()
     post.assert_awaited_once()
     invoke.assert_awaited_once()
     # Seller messages and the current source turn must not become prior customer facts.
     assert invoke.call_args.kwargs["history"] == [{"role": "CUSTOMER", "content": prior_customer}]
+    assert order_reply_language(" ".join(texts), invoke.call_args.kwargs["history"]) == language
     model_texts = [part.text for content in model.call_args.kwargs["contents"] for part in content.parts if part.text]
     for text in texts:
         assert model_texts.count(text) == 1

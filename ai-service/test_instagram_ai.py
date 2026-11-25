@@ -293,7 +293,7 @@ async def test_shared_intelligence_uses_provider_history_and_conversation_order_
     history = [{"role": "CUSTOMER", "content": "prior question"}, {"role": "AI", "content": "prior answer"}]
     model_response = NS(candidates=[NS(content=NS(role="model", parts=[NS(function_call=None, text='{"reply_text":"Bonjour"}')]))])
     caplog.set_level(logging.INFO)
-    with patch("app.main.redis_store.get_history", AsyncMock()) as redis_history, patch("app.main.get_seller_catalog_context", AsyncMock(return_value=("catalog", "category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)) as orders, patch("app.main._call_gemini_with_retry", AsyncMock(return_value=model_response)) as model:
+    with patch("app.main.redis_store.get_history", AsyncMock()) as redis_history, patch("app.main.get_seller_catalog_context", AsyncMock(return_value=("catalog", "category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)) as orders, patch("app.main._call_gemini_with_retry", AsyncMock(return_value=model_response)) as model, patch("app.main.review_informational_reply", AsyncMock(return_value=True)):
         result = await chat_with_agent(ai_request(history=history))
     assert result["agent_reply"] == "Bonjour"
     redis_history.assert_not_awaited()
@@ -313,7 +313,7 @@ async def test_history_keeps_customer_and_seller_sides_after_human_takeover():
                {"role": "HUMAN", "content": "seller answer during takeover"},
                {"role": "AI", "content": "previous sent assistant answer"}]
     model_response = NS(candidates=[NS(content=NS(role="model", parts=[NS(function_call=None, text='{"reply_text":"Bonjour"}')]))])
-    with patch("app.main.get_seller_catalog_context", AsyncMock(return_value=("catalog", "category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)), patch("app.main._call_gemini_with_retry", AsyncMock(return_value=model_response)) as model:
+    with patch("app.main.get_seller_catalog_context", AsyncMock(return_value=("catalog", "category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)), patch("app.main._call_gemini_with_retry", AsyncMock(return_value=model_response)) as model, patch("app.main.review_informational_reply", AsyncMock(return_value=True)):
         await chat_with_agent(ai_request(history=history))
     contents = model.call_args.args[0]
     assert [item.role for item in contents] == ["user", "model", "model", "user"]
@@ -352,7 +352,7 @@ async def test_common_generation_suppresses_private_diagnostics_and_restores_log
 @pytest.mark.asyncio
 async def test_core_handoff_returns_to_worker_without_phone_escalation_or_langfuse_export():
     model_response = NS(candidates=[NS(content=NS(role="model", parts=[NS(function_call=None, text='{"reply_text":"غادي نحولك لواحد من فريقنا"}')]))])
-    with patch("app.main.get_seller_catalog_context", AsyncMock(return_value=("catalog", "category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)), patch("app.main.call_gemini_with_retry", AsyncMock(return_value=model_response)), patch("app.main.alert_human_intervention", AsyncMock()) as alert, patch("app.main.get_langfuse") as export:
+    with patch("app.main.get_seller_catalog_context", AsyncMock(return_value=("catalog", "category", []))), patch("app.main.get_active_orders_context", AsyncMock(return_value=None)), patch("app.main.call_gemini_with_retry", AsyncMock(return_value=model_response)), patch("app.main.review_informational_reply", AsyncMock(return_value=True)), patch("app.main.alert_human_intervention", AsyncMock()) as alert, patch("app.main.get_langfuse") as export:
         result = await chat_with_agent(ai_request())
     assert "غادي نحولك" in result["agent_reply"]
     alert.assert_not_awaited()

@@ -39,7 +39,7 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
       if (state.has(message.id)) return state;
 
       const newMap = new Map(state);
-      
+
       // O(1) Exact ID replacement via clientSideCorrelationId
       if (message.clientSideCorrelationId && newMap.has(message.clientSideCorrelationId)) {
         newMap.delete(message.clientSideCorrelationId);
@@ -47,13 +47,13 @@ function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction
         // Fallback cleanup
         const content = normalizeMessageContent(message.content);
         for (const [id, msg] of newMap.entries()) {
-          if ((id.startsWith('temp-') || id.startsWith('stream-')) && 
+          if ((id.startsWith('temp-') || id.startsWith('stream-')) &&
               normalizeMessageContent(msg.content) === content) {
             newMap.delete(id);
           }
         }
       }
-      
+
       newMap.set(message.id, {
         ...message,
         senderType: message.role === 'HUMAN' ? 'MERCHANT' : message.role,

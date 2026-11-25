@@ -745,4 +745,3 @@ export const ar: Record<string, string> = {
   "auth.metadataTitle": "SmartTijara — الدخول إلى الحساب",
   "auth.metadataDescription": "ادخل إلى مساحتك في SmartTijara."
 };
-

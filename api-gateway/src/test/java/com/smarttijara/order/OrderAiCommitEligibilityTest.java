@@ -47,6 +47,9 @@ class OrderAiCommitEligibilityTest {
     }
     OrderService service(StringRedisTemplate redis) {
         var service = new OrderService(orders,lines,products,mock(SellerRepository.class),conversations,redis,mock(EvolutionApiService.class));
+        WhatsAppPurchaseService whatsAppPurchases = mock(WhatsAppPurchaseService.class);
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        service.setWhatsAppPurchases(whatsAppPurchases);
         service.setSellerOrderNotifications(notifications); return service;
     }
     OrderDTOs.CreateOrderRequest request(String source,Long epoch) {

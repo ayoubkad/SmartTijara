@@ -23,7 +23,6 @@ jobs:
       contents: read
       pull-requests: write
       checks: write
-      security-events: write
       actions: read
 
     strategy:
@@ -79,6 +78,7 @@ jobs:
         uses: JetBrains/qodana-action@4861e015da555e86a72b862892aba6c2b93e6891 # v2026.1.3
         with:
           results-dir: ${{ github.workspace }}/qodana-results
+          pr-mode: true
           args: >-
             --image ${{ matrix.image }}
             --project-dir ${{ matrix.project-dir }}
@@ -114,10 +114,42 @@ jobs:
             echo "SARIF not found at: $SARIF_PATH"
           fi
 
-      # ─── Upload SARIF vers GitHub Security ──────────────────────────────
-      - name: Upload Qodana SARIF
+      # ─── Résumé SARIF dans Job Summary (l'artifact complet est déjà uploadé par qodana-action) ─
+      - name: Summarize Qodana SARIF
         if: always() && steps.sarif.outputs.exists == 'true'
-        uses: github/codeql-action/upload-sarif@9418214df1f2c4b8128c770156c409013b07d6b9 # v3
-        with:
-          sarif_file: ${{ steps.sarif.outputs.sarif_path }}
-          category: qodana-${{ matrix.component }}
+        shell: bash
+        env:
+          COMPONENT: ${{ matrix.component }}
+          SARIF_PATH: ${{ steps.sarif.outputs.sarif_path }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          component = os.environ["COMPONENT"]
+          data = json.loads(Path(os.environ["SARIF_PATH"]).read_text(encoding="utf-8"))
+          results = [
+              res
+              for run in data.get("runs", [])
+              for res in run.get("results", [])
+              if res.get("baselineState") != "unchanged"
+          ]
+          severities = Counter(
+              res.get("properties", {}).get("qodanaSeverity", res.get("level", "unknown"))
+              for res in results
+          )
+          rules = Counter(res.get("ruleId", "unknown") for res in results)
+          print(f"### Qodana Summary ({component})\n")
+          print(f"- New problems: **{len(results)}**")
+          if severities:
+              summary = ", ".join(f"{sev}: {cnt}" for sev, cnt in severities.most_common())
+              print(f"- By severity: {summary}")
+          if rules:
+              print("\n| Inspection | Count |")
+              print("| --- | ---: |")
+              for rule, count in rules.most_common(10):
+                  print(f"| `{rule}` | {count} |")
+          PY

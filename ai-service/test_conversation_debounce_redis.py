@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, patch, MagicMock
 import pytest
 import redis.asyncio as redis
 
+from app.channel_capabilities import OrderToolOutcome
 from app.chat_worker import ChatWorker, LUA_ATOMIC_FLUSH, GUARDIAN_SET, MESSAGE_DEBOUNCE_SECONDS
 from app.main import BufferedMessage
 from app.conversation_intent import message_order_key
 from test_conversation_intent import SELLER, CONV, PRODUCT, response
+from test_wa_purchase_support import install_approved_wa_purchase
 
 
 @pytest.mark.asyncio
@@ -42,10 +44,10 @@ async def test_real_redis_debounce_fragments_reach_gemini_and_purchase_as_one_tu
             for index, text in enumerate(["wakha bghit HP Pavilion 15", "Joj"]):
                 await worker._process_single_message(f"{1000000 + 3000 * index}-0", {
                     "sellerId": SELLER, "senderPhone": "212661223344", "messageType": "text",
-                    "messageText": text, "messageId": f"M{index+1}",
+                    "messageText": text, "messageId": f"M{index+1}", "aiEpoch": "0", "conversationId": CONV,
                 })
             assert len(timers) == 2 and timers[0] != timers[1]
-            lane = worker._conversation_lane("WHATSAPP", None, "212661223344")
+            lane = worker._conversation_lane("WHATSAPP", CONV, "212661223344")
             buffer = f"buffer:{SELLER}:{lane}"
             timer = f"timer:{SELLER}:{lane}"
             # Even after obtaining the chat lock, a stale timer must not drain newer messages.
@@ -76,7 +78,8 @@ async def test_real_redis_debounce_fragments_reach_gemini_and_purchase_as_one_tu
             mock("redis_store.get_value", return_value=None)
             mock("redis_store.set_value")
             mock("postgres_db.get_products_by_ids", return_value=[{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
-            submit = mock("submit_order_to_gateway", return_value="created")
+            install_approved_wa_purchase(stack, [{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
+            submit = mock("submit_order_to_gateway", return_value=OrderToolOutcome("created", outcome="SUCCESS"))
             # Exercise real worker -> batch -> Gemini boundary -> quantity validation -> dispatch.
             await worker._execute_batch(list(reversed(raw)))
             assert submit.call_args.kwargs["items"][0]["quantity"] == 2

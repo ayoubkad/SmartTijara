@@ -1,6 +1,7 @@
 name: Dependabot Auto-Approve and Auto-Merge
 
 on:
+  # zizmor: ignore[dangerous-triggers] -- metadata-only Dependabot auto-approve; never checks out PR code
   pull_request_target:
     types: [opened, synchronize, reopened]
 
@@ -19,7 +20,6 @@ jobs:
       pull-requests: write
       contents: write
     if: >-
-      github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.ref == 'main' &&

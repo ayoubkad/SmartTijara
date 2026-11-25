@@ -36,7 +36,7 @@
 
 It can also happen if the client has a browser extension installed which messes with the HTML before React loaded.
 
-%s%s https://react.dev/link/hydration-mismatch 
+%s%s https://react.dev/link/hydration-mismatch
 
   ...
     <SegmentViewNode type="page" pagePath="auth/regis...">
@@ -155,7 +155,7 @@ It can also happen if the client has a browser extension installed which messes 
 
 It can also happen if the client has a browser extension installed which messes with the HTML before React loaded.
 
-%s%s https://react.dev/link/hydration-mismatch 
+%s%s https://react.dev/link/hydration-mismatch
 
   ...
     <InnerLayoutRouter url="/auth/login" tree={[...]} cacheNode={{lazyData:null, ...}} segmentPath={[...]}>

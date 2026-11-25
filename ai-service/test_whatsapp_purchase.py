@@ -679,4 +679,3 @@ async def test_discounted_quantity_change_then_arabizi_confirmation_advances_to_
     assert "مزيان، تأكدات ليا السلة ديالك." in turn3["agent_reply"]
     assert "باقي ليا غير هاد المعلومات باش نكمل الطلبية:" in turn3["agent_reply"]
     assert "واش كتأكد هاد الطلبية؟" not in turn3["agent_reply"]
-

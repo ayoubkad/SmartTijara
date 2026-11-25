@@ -70,22 +70,46 @@ async def run(spec):
                           "body": response.json() if response.content else None})
             return response
 
-        namespace = dict(Any=Any, Dict=Dict, List=List, Optional=Optional, re=re, httpx=httpx,
-                         ChatRequest=SimpleNamespace, resolve_and_anchor_order_items=anchor,
-                         sanitize_customer_message=sanitize_customer_message,
-                         NULL_SYNONYMS=frozenset({"null", "none", "undefined", "n/a", "na", "nil", "false", ""}),
-                         _ARABIC_INDIC_DIGITS=str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"),
-                         http_post=post, get_gateway_internal_base_url=lambda: spec["baseUrl"],
-                         _trace_pipeline=lambda event, **values: traces.append({"event": event, **values}))
         source = root / "ai-service/app/main.py"
         tree = ast.parse(source.read_text())
-        names = {"normalize_arabic_item_name", "normalize_moroccan_phone_py",
-                 "submit_order_to_gateway", "prepare_checkout_to_gateway",
-                 "_validated_purchase_evidence", "_validated_purchase_intent"}
-        definitions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                       and node.name in names]
-        assert len(definitions) == len(names)
-        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), "exec"), namespace)
+        main_defs = [
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in {"normalize_arabic_item_name", "submit_order_to_gateway"}
+        ]
+        assert len(main_defs) == 2
+
+        from app.conversation_context import normalize_moroccan_phone_py
+        from app.order_gateway_client import GatewayOrderSubmission, submit_gateway_order
+        from app.checkout_orchestration import prepare_checkout_to_gateway
+
+        async def _basket_current():
+            return True
+
+        async def _remember_basket(*_args, **_kwargs):
+            return None
+
+        async def _basket_stock_rejection(result, *_args, **_kwargs):
+            return result
+
+        namespace = dict(
+            Any=Any, Dict=Dict, List=List, Optional=Optional, re=re, httpx=httpx,
+            ChatRequest=SimpleNamespace,
+            GatewayOrderSubmission=GatewayOrderSubmission,
+            submit_gateway_order=submit_gateway_order,
+            normalize_moroccan_phone_py=normalize_moroccan_phone_py,
+            resolve_and_anchor_order_items=anchor,
+            sanitize_customer_message=sanitize_customer_message,
+            http_post=post,
+            get_gateway_internal_base_url=lambda: spec["baseUrl"],
+            _trace_pipeline=lambda event, **values: traces.append({"event": event, **values}),
+            _basket_current=_basket_current,
+            _basket_state=lambda: None,
+            _remember_basket=_remember_basket,
+            _basket_stock_rejection=_basket_stock_rejection,
+        )
+        exec(compile(ast.Module(body=main_defs, type_ignores=[]), str(source), "exec"), namespace)
+        sys.modules["app.main"] = SimpleNamespace(**namespace)
         outcomes = []
         for arguments in spec.get("submissions", []):
             outcome = await namespace["submit_order_to_gateway"](**arguments)
@@ -94,7 +118,7 @@ async def run(spec):
         preparations = []
         for preparation in spec.get("preparations", []):
             request = SimpleNamespace(**preparation["request"])
-            answer = await namespace["prepare_checkout_to_gateway"](
+            answer = await prepare_checkout_to_gateway(
                 request, preparation["arguments"], preparation["text"])
             preparations.append(answer)
         return {"outcomes": outcomes, "preparations": preparations, "wires": wires, "traces": traces}

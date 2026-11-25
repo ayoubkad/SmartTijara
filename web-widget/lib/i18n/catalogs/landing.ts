@@ -817,4 +817,3 @@ export const ar: Record<string, string> = {
   "landing.trust.security": "بياناتك محمية",
   "landing.trust.languages": "دعم بالدارجة والعربية والفرنسية"
 };
-

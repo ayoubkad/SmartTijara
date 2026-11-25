@@ -301,6 +301,7 @@ app.add_middleware(
     enabled=os.getenv("SMARTTIJARA_DASHBOARD_AUTH_REQUIRED", "true").lower() == "true",
     secret=os.getenv("SMARTTIJARA_SECURITY_JWT_SECRET", ""),
     issuer=os.getenv("SMARTTIJARA_SECURITY_JWT_ISSUER", "smarttijara"),
+    session_store=dashboard_redis,
 )
 app.include_router(ingestion_router)
 app.include_router(dashboard_router)
@@ -409,6 +410,14 @@ async def submit_order_to_gateway(
             history=history, custom_prompt=custom_prompt, reply_language=reply_language,
             ai_epoch=ai_epoch, purchase_context=purchase_context,
         )
+    )
+
+
+@app.exception_handler(ProviderGenerationError)
+async def _provider_generation_error_handler(_request: Request, exc: ProviderGenerationError):
+    return JSONResponse(
+        status_code=503,
+        content={"detail": str(exc), "failure_category": exc.failure_category},
     )
 
 
