@@ -20,7 +20,7 @@ from app.checkout_context import (
     order_outcome,
 )
 from app.customer_messages import sanitize_customer_message
-from app.legacy_order_invocation import ORDER_TOOL_ALIASES, OrderToolRequest, invoke_order_tools_to_gateway
+from app.legacy_order_invocation import ORDER_TOOL_ALIASES, invoke_order_tools_to_gateway
 from app.order_confirmation import (
     confirmation_intake_reply,
     confirmation_review_config,

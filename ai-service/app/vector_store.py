@@ -14,7 +14,6 @@ from app.catalog_retrieval import (
     build_lexical_query_plan,
     catalog_keyword_query,
     customer_category_constraint,
-    expand_commerce_aliases,
     is_catalog_browse_query,
     is_catalog_lowest_price_query,
     merge_keyword_and_semantic,

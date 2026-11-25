@@ -21,7 +21,6 @@ from pydantic import ValidationError
 import requests
 
 from app.ai_fallback import provider_retry_delay
-from app.llm_backup import execute_backup_llm
 from app.reply_guardrails import detects_escalation_request
 
 log = logging.getLogger("app.main")

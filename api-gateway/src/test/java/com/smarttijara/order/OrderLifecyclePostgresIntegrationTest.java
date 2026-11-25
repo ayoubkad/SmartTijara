@@ -19,9 +19,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
@@ -290,7 +292,7 @@ class OrderLifecyclePostgresIntegrationTest {
 
     // --- T14: Real PostgreSQL Race: CANCEL vs SHIP from CONFIRMED ---
     @Test
-    @DisplayName("T14: Concurrent CANCEL vs SHIP on CONFIRMED order serializes via row lock: exactly one succeeds")
+    @DisplayName("T14: Concurrent CANCEL vs SHIP on CONFIRMED order serializes via row lock without lost update")
     void concurrentRace_cancelVsShip_serializedByRowLock() throws Exception {
         OrderDTOs.OrderResponse order = createOrder(2);
         assertThat(stock(productId)).isEqualTo(8);
@@ -313,25 +315,94 @@ class OrderLifecyclePostgresIntegrationTest {
         );
 
         List<Object> results = concurrent(tasks);
+        Object cancelResult = results.get(0);
+        Object shipResult = results.get(1);
 
-        long successCount = results.stream().filter(r -> r instanceof OrderDTOs.OrderResponse).count();
-        long rejectedCount = results.stream().filter(r -> r instanceof OrderServiceException ose
-                && ose.getErrorCode() == OrderDTOs.OrderErrorCode.INVALID_ORDER_STATUS_TRANSITION).count();
+        // Under ALLOWED_TRANSITIONS, both CONFIRMED -> CANCELLED and SHIPPED -> CANCELLED are valid,
+        // while CANCELLED -> SHIPPED is strictly rejected. Row locking must therefore serialize the
+        // race into one of two legal outcomes and never lose the cancellation or double-restock:
+        // 1) CANCEL acquires the lock first: CANCEL succeeds, SHIP fails with INVALID_ORDER_STATUS_TRANSITION.
+        // 2) SHIP acquires the lock first: SHIP succeeds, then CANCEL transitions SHIPPED -> CANCELLED.
+        assertThat(cancelResult)
+                .isInstanceOfSatisfying(OrderDTOs.OrderResponse.class,
+                        resp -> assertThat(resp.status()).isEqualTo(OrderStatus.CANCELLED));
 
-        assertThat(successCount).isEqualTo(1);
-        assertThat(rejectedCount).isEqualTo(1);
-
-        String finalStatus = orderStatus(order.id());
-        if (OrderStatus.CANCELLED.name().equals(finalStatus)) {
-            // Cancel won: stock restored to 10
-            assertThat(stock(productId)).isEqualTo(10);
-            assertThat(cancelReason(order.id())).isEqualTo("Race cancel");
-        } else if (OrderStatus.SHIPPED.name().equals(finalStatus)) {
-            // Ship won: stock remains 8
-            assertThat(stock(productId)).isEqualTo(8);
-            assertThat(cancelReason(order.id())).isNull();
+        if (shipResult instanceof OrderServiceException ose) {
+            assertThat(ose.getErrorCode()).isEqualTo(OrderDTOs.OrderErrorCode.INVALID_ORDER_STATUS_TRANSITION);
         } else {
-            throw new AssertionError("Unexpected final status: " + finalStatus);
+            assertThat(shipResult)
+                    .isInstanceOfSatisfying(OrderDTOs.OrderResponse.class,
+                            resp -> assertThat(resp.status()).isEqualTo(OrderStatus.SHIPPED));
+        }
+
+        // Regardless of lock acquisition order, final PostgreSQL state must be CANCELLED with single restock
+        assertThat(orderStatus(order.id())).isEqualTo(OrderStatus.CANCELLED.name());
+        assertThat(stock(productId)).isEqualTo(10);
+        assertThat(cancelReason(order.id())).isEqualTo("Race cancel");
+    }
+
+    @Test
+    @DisplayName("T14b: When CANCEL holds the PostgreSQL row lock first, concurrent SHIP blocks until commit and is rejected")
+    void concurrentRace_cancelHoldingRowLock_blocksAndRejectsShip() throws Exception {
+        OrderDTOs.OrderResponse order = createOrder(2);
+        assertThat(stock(productId)).isEqualTo(8);
+
+        var cancelLocked = new CountDownLatch(1);
+        var releaseCancelCommit = new CountDownLatch(1);
+        var shipFinishedEarly = new AtomicBoolean(false);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<OrderDTOs.OrderResponse> cancelFuture = executor.submit(() -> {
+                TransactionTemplate tx = new TransactionTemplate(transactionManager);
+                return tx.execute(status -> {
+                    OrderDTOs.OrderResponse cancelled = orderService.updateOrderStatus(
+                            sellerId, order.id(), OrderStatus.CANCELLED, "Locked cancel");
+                    cancelLocked.countDown();
+                    try {
+                        assertThat(releaseCancelCommit.await(15, SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                    return cancelled;
+                });
+            });
+
+            assertThat(cancelLocked.await(15, SECONDS)).isTrue();
+
+            Future<Object> shipFuture = executor.submit(() -> {
+                try {
+                    return orderService.updateOrderStatus(sellerId, order.id(), OrderStatus.SHIPPED);
+                } catch (Exception ex) {
+                    return ex;
+                } finally {
+                    if (releaseCancelCommit.getCount() > 0) {
+                        shipFinishedEarly.set(true);
+                    }
+                }
+            });
+
+            // Give SHIP time to reach PostgreSQL SELECT ... FOR UPDATE and verify it remains blocked
+            Thread.sleep(200);
+            assertThat(shipFuture.isDone()).isFalse();
+
+            releaseCancelCommit.countDown();
+
+            OrderDTOs.OrderResponse cancelResponse = cancelFuture.get(30, SECONDS);
+            Object shipOutcome = shipFuture.get(30, SECONDS);
+
+            assertThat(shipFinishedEarly.get()).isFalse();
+            assertThat(cancelResponse.status()).isEqualTo(OrderStatus.CANCELLED);
+            assertThat(shipOutcome)
+                    .isInstanceOfSatisfying(OrderServiceException.class, ose ->
+                            assertThat(ose.getErrorCode())
+                                    .isEqualTo(OrderDTOs.OrderErrorCode.INVALID_ORDER_STATUS_TRANSITION));
+            assertThat(orderStatus(order.id())).isEqualTo(OrderStatus.CANCELLED.name());
+            assertThat(stock(productId)).isEqualTo(10);
+            assertThat(cancelReason(order.id())).isEqualTo("Locked cancel");
+        } finally {
+            releaseCancelCommit.countDown();
+            executor.shutdownNow();
         }
     }
 

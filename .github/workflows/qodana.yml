@@ -33,10 +33,12 @@ jobs:
             runtime: java
             project-dir: api-gateway
             image: jetbrains/qodana-jvm-community:2026.1
+            only-directory: ""
           - component: ai-service
             runtime: python
             project-dir: ai-service
             image: jetbrains/qodana-python-community:2026.1
+            only-directory: app
 
     steps:
       - name: Checkout
@@ -81,7 +83,7 @@ jobs:
           pr-mode: true
           args: >-
             --image ${{ matrix.image }}
-            --project-dir ${{ matrix.project-dir }}
+            --project-dir ${{ matrix.project-dir }}${{ matrix.only-directory && format(' --only-directory {0}', matrix.only-directory) || '' }}
             --within-docker false
             --fail-threshold 100
           upload-result: true

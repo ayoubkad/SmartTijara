@@ -86,4 +86,4 @@ def provider_retry_delay(error, now=None):
             if isinstance(value, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]{1,9})?s", value):
                 number = value[:-1]
                 candidates.append((float(number) if len(number) < 300 else math.inf, "RETRY_INFO"))
-    return max(candidates, key=lambda item: item[0]) if candidates else (None, "NONE")
+    return max(candidates, key=lambda candidate: candidate[0]) if candidates else (None, "NONE")

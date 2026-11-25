@@ -4,6 +4,10 @@ version: "1.0"
 profile:
   name: qodana.starter
 
+# Restrict analysis to production application code (pytest suites live at ai-service/test_*.py
+# and Qodana exclude.paths matches literal relative paths rather than shell globs).
+onlyDirectory: app
+
 exclude:
   - name: All
     paths:
@@ -11,17 +15,18 @@ exclude:
       - qodana-results-baseline
       - qodana-results
       - venv
-      - venv_*
+      - venv_311
       - .venv
-      - .venv_*
       - __pycache__
       - .pytest_cache
       - .mypy_cache
       - .ruff_cache
       - htmlcov
       - qodana.sarif.json
-      - test_*.py
+      - scripts
+      - tests
       - conftest.py
+      - whatsapp_test_support.py
   # Qodana 2026.1 Python community emits false positives on valid Python 3.11 union/generic
   # annotations (e.g. dict[str, Any] | None, Optional[Dict[str, Any]]) when run outside Docker.
   - name: PyTypeHintsInspection
@@ -35,3 +40,6 @@ exclude:
       - app/main.py
       - app/dashboard_handlers.py
       - app/chat_worker.py
+      - app/chat_orchestration.py
+      - app/checkout_orchestration.py
+      - app/wa_basket_session.py

@@ -340,7 +340,7 @@ def _finalize_parsed_reply(
     if not cleaned_reply or len(clean_alphanumeric) < 3:
         snippet = _sanitize(raw_for_log[:200] if raw_for_log else "N/A")
         log.error("🚨 All reply parsing/recovery stages yielded empty/garbled text. Triggering hard Darija fallback. Raw snippet=%s", snippet)
-        return (DEFAULT_HARD_FALLBACK_REPLY, None, None, None)
+        return DEFAULT_HARD_FALLBACK_REPLY, None, None, None
 
     pid = _clean_optional_reply_value(product_id)
     m_url = _clean_optional_reply_value(media_url)
@@ -348,8 +348,8 @@ def _finalize_parsed_reply(
 
     if m_url and not _collab("is_safe_public_https_url", is_safe_public_https_url)(m_url):
         log.warning("SSRF Guard: Rejected unsafe media_url from LLM: %s", _sanitize(m_url))
-        return (cleaned_reply, pid, None, None)
-    return (cleaned_reply, pid, m_url, m_type)
+        return cleaned_reply, pid, None, None
+    return cleaned_reply, pid, m_url, m_type
 
 
 def _strip_markdown_fence(raw_text: str) -> str:
@@ -363,7 +363,7 @@ def _strip_markdown_fence(raw_text: str) -> str:
 def parse_agent_reply(raw_text: str) -> tuple[str, Optional[str], Optional[str], Optional[str]]:
     """Parse model output into (reply_text, product_id, media_url, media_type) with layered fallback recovery."""
     if not raw_text or not isinstance(raw_text, str):
-        return (DEFAULT_HARD_FALLBACK_REPLY, None, None, None)
+        return DEFAULT_HARD_FALLBACK_REPLY, None, None, None
     cleaned = _strip_markdown_fence(raw_text)
     for stage_label, parser in (
         ("Reply parsed via direct json.loads (Stage 1)", _try_parse_json_reply),

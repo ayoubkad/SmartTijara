@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import time
 import unittest
 import uuid
@@ -8,6 +9,19 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 from app.dashboard_auth import DashboardAuthMiddleware
+
+
+class MemoryAuthSessions:
+    """Stand-in for the Redis keys written by the gateway revocation filter."""
+
+    def __init__(self, values=None, broken=False):
+        self.values = {} if values is None else dict(values)
+        self.broken = broken
+
+    async def get(self, key):
+        if self.broken:
+            raise ConnectionError("redis unavailable")
+        return self.values.get(key)
 
 
 class DashboardAuthTests(unittest.TestCase):
@@ -20,13 +34,91 @@ class DashboardAuthTests(unittest.TestCase):
         claims.update(changes)
         return jwt.encode(claims, self.KEY, algorithm="HS256")
 
-    def client(self, enabled=True):
+    def client(self, enabled=True, session_store="default"):
         app = FastAPI()
         for path in DashboardAuthMiddleware.PATHS:
             app.add_api_route(path, lambda: {"ok": True}, methods=["GET"])
         app.add_api_route("/ready", lambda: {"ok": True})
-        app.add_middleware(DashboardAuthMiddleware, enabled=enabled, secret=self.KEY, issuer=self.ISSUER)
+        if session_store == "default":
+            session_store = MemoryAuthSessions()
+        options = {"enabled": enabled, "secret": self.KEY, "issuer": self.ISSUER}
+        if session_store is not None:
+            options["session_store"] = session_store
+        app.add_middleware(DashboardAuthMiddleware, **options)
         return TestClient(app)
+
+    def test_revoked_jti_cookie_cannot_reread_dashboard(self):
+        jti = "11111111-1111-1111-1111-111111111111"
+        store = MemoryAuthSessions({"smarttijara:auth:revoked-jti:" + jti: "1"})
+        token = self.token(jti=jti)
+        with self.client(session_store=store) as client:
+            client.cookies.set("jwt", token)
+            response = client.get("/api/v1/settings/whatsapp-status?merchant_id=" + self.SELLER)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_superseded_token_version_cannot_reread_dashboard(self):
+        seller = "a75fb482-5acc-4c21-9086-e093666814d1"
+        store = MemoryAuthSessions({"smarttijara:auth:token-version:" + seller: "2"})
+        stale = self.token(seller_id=seller.upper(), token_version=1)
+        fresh = self.token(seller_id=seller, token_version=2)
+        with self.client(session_store=store) as client:
+            stale_response = client.get(
+                "/api/v1/dashboard/overview?merchant_id=" + seller,
+                headers={"Authorization": "Bearer " + stale})
+            fresh_response = client.get(
+                "/api/v1/dashboard/overview?merchant_id=" + seller,
+                headers={"Authorization": "Bearer " + fresh})
+            self.assertEqual(stale_response.status_code, 401)
+            self.assertEqual(fresh_response.status_code, 200)
+        legacy = self.token(seller_id=seller)
+        string_claim = self.token(seller_id=seller, token_version="1")
+        with self.client(session_store=store) as client:
+            self.assertEqual(client.get(
+                "/api/v1/dashboard/overview?merchant_id=" + seller,
+                headers={"Authorization": "Bearer " + legacy}).status_code, 401)
+            self.assertEqual(client.get(
+                "/api/v1/dashboard/overview?merchant_id=" + seller,
+                headers={"Authorization": "Bearer " + string_claim}).status_code, 401)
+
+    def test_token_without_jti_is_revoked_by_its_digest(self):
+        token = self.token()
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        store = MemoryAuthSessions({"smarttijara:auth:revoked-jti:" + digest: "1"})
+        kept = self.token(jti="22222222-2222-2222-2222-222222222222")
+        with self.client(session_store=store) as client:
+            revoked = client.get(
+                "/api/v1/settings/whatsapp-events?merchant_id=" + self.SELLER,
+                headers={"Authorization": "Bearer " + token})
+            other = client.get(
+                "/api/v1/settings/whatsapp-events?merchant_id=" + self.SELLER,
+                headers={"Authorization": "Bearer " + kept})
+            self.assertEqual(revoked.status_code, 401)
+            self.assertEqual(other.status_code, 200)
+
+    def test_revocation_store_outage_rejects_dashboard_read(self):
+        with self.client(session_store=MemoryAuthSessions(broken=True)) as client:
+            response = client.get(
+                "/api/v1/dashboard/overview?merchant_id=" + self.SELLER,
+                headers={"Authorization": "Bearer " + self.token(jti="33333333-3333-3333-3333-333333333333")})
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_application_uses_shared_redis_for_session_revocation(self):
+        from app.main import app, dashboard_redis
+        wired = [
+            middleware.kwargs.get("session_store")
+            for middleware in app.user_middleware
+            if middleware.cls is DashboardAuthMiddleware
+        ]
+        self.assertEqual(wired, [dashboard_redis])
+
+    def test_enabled_auth_without_revocation_store_rejects(self):
+        with self.client(session_store=None) as client:
+            response = client.get(
+                "/api/v1/dashboard/overview?merchant_id=" + self.SELLER,
+                headers={"Authorization": "Bearer " + self.token()})
+            self.assertEqual(response.status_code, 401)
 
     def test_bearer_and_httponly_cookie_work_for_all_dashboard_reads(self):
         for path in DashboardAuthMiddleware.PATHS:
@@ -81,7 +173,9 @@ class DashboardAuthTests(unittest.TestCase):
                 await release.wait()
                 await send({"type": "http.response.body", "body": b"event: heartbeat\n\n", "more_body": False})
 
-            middleware = DashboardAuthMiddleware(upstream, enabled=True, secret=self.KEY, issuer=self.ISSUER)
+            middleware = DashboardAuthMiddleware(
+                upstream, enabled=True, secret=self.KEY, issuer=self.ISSUER,
+                session_store=MemoryAuthSessions())
             scope = {"type": "http", "method": "GET", "path": "/api/v1/settings/whatsapp-events",
                      "query_string": ("merchant_id=" + self.SELLER).encode(),
                      "headers": [(b"cookie", ("jwt=" + self.token()).encode())]}
