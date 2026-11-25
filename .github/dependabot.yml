@@ -9,10 +9,15 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
-    # Optional: group minor/patch updates to one PR
+    # Group minor/patch updates to reduce PR noise while keeping security fixes fast
     groups:
       production-deps:
         dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+      development-deps:
+        dependency-type: "development"
         update-types:
           - "minor"
           - "patch"
@@ -34,6 +39,40 @@ updates:
   # ── AI Service (Python / pip) ─────────────────────
   - package-ecosystem: "pip"
     directory: "/ai-service"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels:
+      - "dependabot"
+
+  # ── Docker Base Images (OS & runtime CVE patches) ─
+  - package-ecosystem: "docker"
+    directory: "/api-gateway"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels:
+      - "dependabot"
+
+  - package-ecosystem: "docker"
+    directory: "/ai-service"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels:
+      - "dependabot"
+
+  - package-ecosystem: "docker"
+    directory: "/web-widget"
     schedule:
       interval: "weekly"
       day: "monday"
