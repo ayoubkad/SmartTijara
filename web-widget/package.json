@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.100.14",
-    "axios": "^1.7.7",
+    "axios": "^1.20.0",
     "critters": "^0.0.23",
     "framer-motion": "^12.38.0",
     "lucide-react": "^0.460.0",
