@@ -87,3 +87,11 @@ diff.patch
 patch_*.py
 .playwright-cli/
 .hippo/
+
+# =========================
+# 7. Local AI Agent Skills & Tooling
+# =========================
+.agents/
+.codex/
+.gemini/
+skills-lock.json
