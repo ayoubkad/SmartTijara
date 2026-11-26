@@ -133,7 +133,7 @@ export default function RegisterPage() {
     setError(null);
     try {
       const { data } = await api.post<RegisterResponse>('/api/auth/register', normalizedFormData);
-      authStorage.setSession(data.token, data.sellerId, data.name);
+      authStorage.setSession(data.sessionMarker, data.sellerId, data.name);
       void router.prefetch('/dashboard');
       setOnboarding({
         status: data.qrCodeBase64 ? 'QR_READY' : 'INITIALIZING',

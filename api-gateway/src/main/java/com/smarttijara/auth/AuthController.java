@@ -5,6 +5,7 @@ import jakarta.validation.Valid;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,6 +28,9 @@ public class AuthController {
 
     private final AuthService authService;
     private final SellerService sellerService;
+
+    @Value("${smarttijara.security.auth-cookie-secure:true}")
+    private boolean secureCookies = true;
 
     @GetMapping("/session")
     public ResponseEntity<AuthDTOs.AuthResponse> getSession(
@@ -74,7 +78,7 @@ public class AuthController {
         com.smarttijara.security.TemporaryOAuth2AuthorizationRequestRepository.clear(request);
         org.springframework.security.core.context.SecurityContextHolder.clearContext();
         return ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .header(HttpHeaders.SET_COOKIE, AuthCookies.clear(request).toString()).build();
+                .header(HttpHeaders.SET_COOKIE, AuthCookies.clear(request, secureCookies).toString()).build();
     }
 
     @GetMapping("/profile")
@@ -136,7 +140,7 @@ public class AuthController {
         AuthDTOs.RegisterResponse response = authService.register(request);
         
         return ResponseEntity.status(HttpStatus.CREATED)
-                .header(HttpHeaders.SET_COOKIE, AuthCookies.issue(response.token(), servletRequest).toString())
+                .header(HttpHeaders.SET_COOKIE, AuthCookies.issue(response.token(), servletRequest, secureCookies).toString())
                 .body(response);
     }
 
@@ -146,7 +150,7 @@ public class AuthController {
         AuthDTOs.AuthResponse response = authService.login(request);
 
         return ResponseEntity.ok()
-                .header(HttpHeaders.SET_COOKIE, AuthCookies.issue(response.token(), servletRequest).toString())
+                .header(HttpHeaders.SET_COOKIE, AuthCookies.issue(response.token(), servletRequest, secureCookies).toString())
                 .body(response);
     }
 

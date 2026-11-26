@@ -8,6 +8,7 @@ import java.io.IOException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -24,6 +25,9 @@ public class GoogleOAuthSuccessHandler implements AuthenticationSuccessHandler {
     private final AuthService authService;
     private final GoogleOAuthProperties properties;
     private final GoogleOAuthFailureHandler failureHandler;
+
+    @Value("${smarttijara.security.auth-cookie-secure:true}")
+    private boolean secureCookies = true;
 
     @Override
     public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response,
@@ -54,7 +58,7 @@ public class GoogleOAuthSuccessHandler implements AuthenticationSuccessHandler {
             SecurityContextHolder.clearContext();
         }
         response.setHeader("Cache-Control", "no-store");
-        response.addHeader(HttpHeaders.SET_COOKIE, AuthCookies.issue(auth.token(), request).toString());
+        response.addHeader(HttpHeaders.SET_COOKIE, AuthCookies.issue(auth.token(), request, secureCookies).toString());
         response.sendRedirect(destination);
     }
 }

@@ -1,15 +1,19 @@
 package com.smarttijara.auth;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.smarttijara.exception.ApiProblemFactory;
 import com.smarttijara.exception.EmailAlreadyExistsResponse;
 import com.smarttijara.exception.GlobalExceptionHandler;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,6 +22,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
@@ -66,5 +71,30 @@ class AuthControllerRegisterTest {
                 .andExpect(jsonPath("$.redirect").value(EmailAlreadyExistsResponse.LOGIN_REDIRECT));
 
         verify(authService).register(any(AuthDTOs.RegisterRequest.class));
+    }
+
+    @Test
+    @DisplayName("plain HTTP can opt out, and a secure request still forces Secure")
+    void plainHttpOptOutOmitsSecureUntilTheRequestItselfIsSecure() throws Exception {
+        AuthController controller = new AuthController(authService, sellerService);
+        ReflectionTestUtils.setField(controller, "secureCookies", false);
+        MockMvc http = MockMvcBuilders.standaloneSetup(controller).build();
+        when(authService.login(any())).thenReturn(new AuthDTOs.AuthResponse(
+                "jwt-token", UUID.randomUUID(), "Test Seller",
+                AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING, "/auth/onboarding"));
+
+        http.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"seller@example.com","password":"password123"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Set-Cookie", containsString("jwt=jwt-token")))
+                .andExpect(header().string("Set-Cookie", not(containsString("Secure"))));
+        http.perform(post("/api/auth/login").secure(true).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"seller@example.com","password":"password123"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Set-Cookie", containsString("Secure")));
     }
 }

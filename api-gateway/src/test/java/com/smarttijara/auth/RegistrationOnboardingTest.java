@@ -178,6 +178,18 @@ class RegistrationOnboardingTest {
                 .get("/api/auth/session").jsonPath().getString("redirectTo")).isEqualTo("/dashboard");
     }
 
+    private static String issuedJwt(Response response) {
+        io.restassured.http.Cookie cookie = response.getDetailedCookie("jwt");
+        assertThat(cookie).isNotNull();
+        assertThat(cookie.isHttpOnly()).isTrue();
+        String token = cookie.getValue();
+        assertThat(token).matches("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$");
+        assertThat(response.getBody().asString()).doesNotContain(token);
+        assertThat(response.jsonPath().getString("token")).isNull();
+        assertThat(response.jsonPath().getString("sessionMarker")).matches("s1_[0-9a-f]{32}");
+        return token;
+    }
+
     private String registerReadySyntheticSeller() {
         Response response = givenWithCsrf(port).contentType(JSON)
                 .body(Map.of("email", "offline-" + UUID.randomUUID() + "@test.invalid", "name", "Offline test seller",
@@ -189,7 +201,7 @@ class RegistrationOnboardingTest {
                 jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
                         createdSellerId)).isEqualTo("AWAITING_SCAN"));
         assertThat(sellerPersistenceService.activateSellerOnboarding(createdSellerId, "smarttijara-" + createdSellerId)).isTrue();
-        return response.jsonPath().getString("token");
+        return issuedJwt(response);
     }
 
     @Test
@@ -209,7 +221,7 @@ class RegistrationOnboardingTest {
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
 
-        String token = registerResponse.jsonPath().getString("token");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         String qrCodeBase64 = registerResponse.jsonPath().getString("qrCodeBase64");
         String provisioningStatus = registerResponse.jsonPath().getString("whatsappProvisioningStatus");
@@ -278,7 +290,7 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        String token = registerResponse.jsonPath().getString("token");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -346,7 +358,7 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        String token = registerResponse.jsonPath().getString("token");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -397,7 +409,7 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        String token = registerResponse.jsonPath().getString("token");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 

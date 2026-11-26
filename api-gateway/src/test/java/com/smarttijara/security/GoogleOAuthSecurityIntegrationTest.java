@@ -10,6 +10,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
@@ -249,12 +253,14 @@ class GoogleOAuthSecurityIntegrationTest {
     }
 
     @Test
-    void sessionBootstrapReturnsTheAuthenticatedJwtWithoutRenewingIt() throws Exception {
+    void sessionBootstrapOmitsRawJwtAndDoesNotRenewCookie() throws Exception {
         when(authService.getSession(SELLER_ID, "existing-smarttijara-jwt")).thenReturn(new AuthDTOs.AuthResponse(
                 "existing-smarttijara-jwt", SELLER_ID, seller.getName(), seller.getWhatsAppStatus(), "/dashboard"));
         MvcResult result = mvc.perform(get("/api/auth/session").cookie(jwtCookie()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").value("existing-smarttijara-jwt"))
+                .andExpect(jsonPath("$.token").doesNotExist())
+                .andExpect(jsonPath("$.sessionMarker").value(matchesPattern("s1_[0-9a-f]{32}")))
+                .andExpect(content().string(not(containsString("existing-smarttijara-jwt"))))
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andReturn();
         assertThat(result.getResponse().getHeaders("Set-Cookie"))
@@ -308,7 +314,7 @@ class GoogleOAuthSecurityIntegrationTest {
                 .andExpect(status().isOk());
         verify(authService).completePersonalPhone(SELLER_ID, "+212612345678");
 
-        mvc.perform(post("/api/auth/logout").secure(true).cookie(jwtCookie(), csrf).header("X-XSRF-TOKEN", csrf.getValue()))
+        mvc.perform(post("/api/auth/logout").cookie(jwtCookie(), csrf).header("X-XSRF-TOKEN", csrf.getValue()))
                 .andExpect(status().isNoContent())
                 .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Max-Age=0")))
                 .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Secure")));

@@ -216,7 +216,7 @@ export interface RegisterRequest {
 }
 
 export interface RegisterResponse {
-  token: string;
+  sessionMarker?: string | null;
   sellerId: string;
   name: string;
   qrCodeBase64: string | null;
@@ -230,7 +230,7 @@ export interface LoginRequest {
 }
 
 export interface LoginResponse {
-  token: string;
+  sessionMarker?: string | null;
   sellerId: string;
   name: string;
   whatsappProvisioningStatus?: WhatsAppProvisioningStatus;
@@ -427,7 +427,7 @@ export async function restoreAuthenticatedSession(): Promise<LoginResponse> {
     headers: { Authorization: false },
   });
   if (!authStorage.isCurrentSession(session)) throw new axios.CanceledError('Session changed');
-  authStorage.setSession(data.token, data.sellerId, data.name);
+  authStorage.setSession(data.sessionMarker, data.sellerId, data.name);
   return data;
 }
 

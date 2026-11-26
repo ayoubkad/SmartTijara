@@ -10,15 +10,26 @@ public final class AuthCookies {
     private AuthCookies() { }
 
     public static ResponseCookie issue(String token, HttpServletRequest request) {
-        return cookie(token, request).maxAge(12 * 60 * 60).build();
+        return issue(token, request, true);
+    }
+
+    public static ResponseCookie issue(String token, HttpServletRequest request, boolean secureCookies) {
+        return cookie(token, request, secureCookies).maxAge(12 * 60 * 60).build();
     }
 
     public static ResponseCookie clear(HttpServletRequest request) {
-        return cookie("", request).maxAge(0).build();
+        return clear(request, true);
     }
 
-    private static ResponseCookie.ResponseCookieBuilder cookie(String value, HttpServletRequest request) {
-        return ResponseCookie.from(JWT_COOKIE, value).httpOnly(true).secure(request.isSecure())
+    public static ResponseCookie clear(HttpServletRequest request, boolean secureCookies) {
+        return cookie("", request, secureCookies).maxAge(0).build();
+    }
+
+    private static ResponseCookie.ResponseCookieBuilder cookie(String value, HttpServletRequest request,
+            boolean secureCookies) {
+        // Default to Secure even when TLS terminates at the trusted reverse proxy.
+        // Plain HTTP local development must explicitly opt out.
+        return ResponseCookie.from(JWT_COOKIE, value).httpOnly(true).secure(secureCookies || request.isSecure())
                 .path("/").sameSite("Lax");
     }
 }

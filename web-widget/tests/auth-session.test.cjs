@@ -3,8 +3,11 @@ const assert = require('node:assert/strict');
 const { AxiosHeaders } = require('axios');
 const loadTypescript = require('./load-typescript.cjs');
 
-function setup() {
+function setup(session) {
   const storage = new Map([['token', 'previous-jwt'], ['sellerId', 'previous-seller']]);
+  const resolveSession = typeof session === 'function'
+    ? session
+    : () => session ?? { token: 'current-jwt', sellerId: 'current-seller', name: 'Merchant', redirectTo: '/auth/phone' };
   const requests = [];
   const destinations = [];
   const instances = [];
@@ -20,7 +23,7 @@ function setup() {
         const headers = new AxiosHeaders(config.headers);
         await instance.requestInterceptor({ method: 'get', url, headers });
         requests.push({ url, headers });
-        return { data: { token: 'current-jwt', sellerId: 'current-seller', name: 'Merchant', redirectTo: '/auth/phone' } };
+        return { data: resolveSession() };
       },
     };
     instances.push(instance);
@@ -62,6 +65,25 @@ test('cookie session restoration suppresses previous bearer, purges localStorage
   assert.equal(state.storage.get('sellerId'), 'current-seller');
   assert.equal(state.storage.get('seller_name'), 'Merchant');
   assert.equal(session.redirectTo, '/auth/phone');
+});
+
+test('cookie session restoration tracks the opaque marker and ignores a raw response jwt', async () => {
+  const bodies = [
+    { token: 'jwt-one.a.b', sessionMarker: 'marker-stable', sellerId: 'seller-1', name: 'Merchant', redirectTo: '/dashboard' },
+    { token: 'jwt-two.c.d', sessionMarker: 'marker-stable', sellerId: 'seller-1', name: 'Merchant', redirectTo: '/dashboard' },
+    { sessionMarker: 'marker-rotated', sellerId: 'seller-1', name: 'Merchant', redirectTo: '/dashboard' },
+  ];
+  let index = 0;
+  const state = setup(() => bodies[index++]);
+  await state.api.restoreAuthenticatedSession();
+  const stable = state.storage.get('smarttijara_session');
+  await state.api.restoreAuthenticatedSession();
+  assert.equal(state.storage.get('smarttijara_session'), stable);
+  await state.api.restoreAuthenticatedSession();
+  assert.notEqual(state.storage.get('smarttijara_session'), stable);
+  assert.equal(state.storage.has('token'), false);
+  assert.equal(String(state.storage.get('smarttijara_session')).includes('jwt-'), false);
+  assert.equal(state.storage.get('sellerId'), 'seller-1');
 });
 
 test('business request relies on HttpOnly cookie credentials without exposing a localStorage bearer header', async () => {

@@ -17,6 +17,7 @@ spring:
 
 smarttijara:
   security:
+    auth-cookie-secure: false
     internal-api:
       secret: smarttijara-test-internal-secret-at-least-32-bytes
     jwt:

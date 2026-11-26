@@ -18,6 +18,7 @@ import com.smarttijara.auth.GoogleOAuthSuccessHandler;
 import com.smarttijara.auth.GoogleOAuthFailureHandler;
 import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -60,11 +61,21 @@ public class SecurityConfig {
     private final GoogleOAuthSuccessHandler googleOAuthSuccessHandler;
     private final GoogleOAuthFailureHandler googleOAuthFailureHandler;
 
+    @Value("${smarttijara.security.auth-cookie-secure:true}")
+    private boolean secureCookies = true;
+
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        CookieCsrfTokenRepository csrfTokens = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        csrfTokens.setCookieCustomizer(cookie -> {
+            cookie.path("/").sameSite("Lax");
+            if (secureCookies) {
+                cookie.secure(true);
+            }
+        });
         http
                 .csrf(csrf -> csrf
-                        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                        .csrfTokenRepository(csrfTokens)
                         .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
                         .ignoringRequestMatchers(
                                 "/error",

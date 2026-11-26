@@ -1,5 +1,7 @@
 package com.smarttijara.auth;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.smarttijara.security.SellerPlanResolver.SellerPlan;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -23,13 +25,29 @@ public interface AuthDTOs {
     ) {
     }
 
+    /**
+     * {@code token} exists only so the controller can set the HttpOnly {@code jwt} cookie.
+     * Jackson must not write it: the browser authenticates with that cookie, and
+     * {@code sessionMarker} is the non-reversible value the widget may store.
+     */
     record AuthResponse(
-            String token,
+            @JsonIgnore String token,
             UUID sellerId,
             String name,
             WhatsAppProvisioningStatus whatsappProvisioningStatus,
             String redirectTo
     ) {
+        @JsonProperty(value = "sessionMarker", access = JsonProperty.Access.READ_ONLY)
+        public String sessionMarker() {
+            return OpaqueSessionMarker.fromCredential(token);
+        }
+
+        @Override
+        public String toString() {
+            return "AuthResponse[sellerId=%s, name=%s, whatsappProvisioningStatus=%s, redirectTo=%s, sessionMarker=%s]"
+                    .formatted(sellerId, name, whatsappProvisioningStatus, redirectTo, sessionMarker());
+        }
+
         public static AuthResponse afterLogin(
                 String token,
                 Seller seller,
@@ -45,14 +63,28 @@ public interface AuthDTOs {
         }
     }
 
+    /**
+     * {@code token} is issued only through the HttpOnly {@code jwt} cookie.
+     * {@code sessionMarker} replaces it in JSON so registration cannot leak a bearer credential.
+     */
     record RegisterResponse(
-            String token,
+            @JsonIgnore String token,
             UUID sellerId,
             String name,
             String qrCodeBase64,
             WhatsAppProvisioningStatus whatsappProvisioningStatus,
             String registrationMessage
     ) {
+        @JsonProperty(value = "sessionMarker", access = JsonProperty.Access.READ_ONLY)
+        public String sessionMarker() {
+            return OpaqueSessionMarker.fromCredential(token);
+        }
+
+        @Override
+        public String toString() {
+            return "RegisterResponse[sellerId=%s, name=%s, whatsappProvisioningStatus=%s, sessionMarker=%s]"
+                    .formatted(sellerId, name, whatsappProvisioningStatus, sessionMarker());
+        }
     }
 
     record WhatsAppOnboardingResponse(

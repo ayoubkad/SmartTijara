@@ -61,6 +61,7 @@ server:
       cookie:
         http-only: true
         same-site: lax
+        secure: ${SMARTTIJARA_AUTH_COOKIE_SECURE:true}
   tomcat:
     max-connections: 10000
     threads:
@@ -147,6 +148,7 @@ smarttijara:
       client-secret: ${GOOGLE_CLIENT_SECRET:}
       frontend-url: ${SMARTTIJARA_FRONTEND_URL:http://localhost:3000}
   security:
+    auth-cookie-secure: ${SMARTTIJARA_AUTH_COOKIE_SECURE:true}
     public-routes:
       - GET:/health
       - GET:/actuator/health
