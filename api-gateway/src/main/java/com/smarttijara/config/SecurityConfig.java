@@ -18,11 +18,11 @@ import com.smarttijara.auth.GoogleOAuthSuccessHandler;
 import com.smarttijara.auth.GoogleOAuthFailureHandler;
 import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -81,7 +81,9 @@ public class SecurityConfig {
                                 "/error",
                                 "/api/chat/webhook/**",
                                 "/api/internal/**",
-                                "/api/webhook/notify-seller"
+                                "/api/webhook/notify-seller",
+                                "/api/integrations/instagram/webhook",
+                                "/api/integrations/instagram/webhook/unified"
                         ))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)

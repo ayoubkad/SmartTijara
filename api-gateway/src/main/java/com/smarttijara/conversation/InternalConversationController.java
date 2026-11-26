@@ -3,6 +3,8 @@ package com.smarttijara.conversation;
 import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.notification.SellerNotificationDTOs.UrgentEscalationAlert;
+import com.smarttijara.notification.SellerNotificationService;
 import com.smarttijara.webhook.EvolutionApiService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -14,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.ResponseEntity;
@@ -29,7 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class InternalConversationController {
 
-    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v6:";
 
     private final ConversationService conversationService;
     private final SellerRepository sellerRepository;
@@ -39,8 +42,15 @@ public class InternalConversationController {
     @Qualifier("escalationNotificationExecutor")
     private final Executor escalationNotificationExecutor;
 
+    private SellerNotificationService sellerNotificationService;
+
     /** Exposed for tests to await async notification completion. */
     CompletableFuture<Void> notifyFuture;
+
+    @Autowired(required = false)
+    public void setSellerNotificationService(SellerNotificationService sellerNotificationService) {
+        this.sellerNotificationService = sellerNotificationService;
+    }
 
     @PostMapping("/escalate")
     public ResponseEntity<ConversationDTOs.EscalationResponse> escalate(
@@ -64,6 +74,7 @@ public class InternalConversationController {
                     request.reason()
             );
             invalidateDashboardOverviewCache(request.sellerId());
+            recordInAppEscalationAlert(request, summary);
             log.info("Conversation escalated by AI safety net sellerId={} userId={} conversationId={} correlationId={}",
                     request.sellerId(),
                     LogSanitizer.sanitize(request.userId()),
@@ -79,13 +90,33 @@ public class InternalConversationController {
         }
     }
 
+    private void recordInAppEscalationAlert(
+            EscalationRequest request, ConversationDTOs.ConversationSummary summary) {
+        if (sellerNotificationService == null || summary == null) {
+            return;
+        }
+        if (!MessageClassifier.REQUIRES_ATTENTION.equals(summary.status())) {
+            return;
+        }
+        EscalationMotif motif = classifyMotif(request.correlationId(), request.reason());
+        sellerNotificationService.recordUrgentEscalation(new UrgentEscalationAlert(
+                request.sellerId(),
+                summary.id(),
+                summary.customerName(),
+                request.userId(),
+                summary.channel(),
+                motif.name(),
+                request.reason()
+        ));
+    }
+
     private void invalidateDashboardOverviewCache(UUID sellerId) {
         try {
             redisTemplate.delete(DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
         } catch (Exception exception) {
-            log.warn("Failed to invalidate dashboard overview cache after escalation sellerId={} errorType={}",
+            log.warn("Failed to invalidate dashboard overview cache after escalation sellerId={} error={}",
                     sellerId,
-                    exception.getClass().getSimpleName());
+                    LogSanitizer.sanitize(exception.getMessage()));
         }
     }
 
@@ -96,10 +127,11 @@ public class InternalConversationController {
     CompletableFuture<Void> notifySellerBestEffort(EscalationRequest request) {
         return CompletableFuture.runAsync(() -> doNotifySellerBestEffort(request), escalationNotificationExecutor)
                 .exceptionally(throwable -> {
-                    log.error("Async seller notification task failed sellerId={} correlationId={} errorType={}",
+                    log.error("Async seller notification task failed sellerId={} correlationId={} error={}",
                             request.sellerId(),
                             LogSanitizer.sanitize(request.correlationId()),
-                            throwable.getClass().getSimpleName());
+                            LogSanitizer.sanitize(throwable.getMessage()),
+                            throwable);
                     return null;
                 });
     }
@@ -128,10 +160,11 @@ public class InternalConversationController {
             log.info("AI terminal failure alert sent to seller sellerId={} correlationId={}",
                     request.sellerId(), LogSanitizer.sanitize(request.correlationId()));
         } catch (Exception exception) {
-            log.error("Failed to send AI terminal failure alert; escalation remains acknowledged sellerId={} correlationId={} errorType={}",
+            log.error("Failed to send AI terminal failure alert; escalation remains acknowledged sellerId={} correlationId={} error={}",
                     request.sellerId(),
                     LogSanitizer.sanitize(request.correlationId()),
-                    exception.getClass().getSimpleName());
+                    LogSanitizer.sanitize(exception.getMessage()),
+                    exception);
         }
     }
 
@@ -142,132 +175,16 @@ public class InternalConversationController {
         GENERAL
     }
 
-    /**
-     * Strips WhatsApp Markdown formatting characters (*, _, ~, `) from template values.
-     */
     static String sanitizeWhatsAppTemplate(String value) {
-        if (value == null) {
-            return "";
-        }
-        return value.replace('*', ' ')
-                .replace('_', ' ')
-                .replace('~', ' ')
-                .replace('`', ' ')
-                .replace('\r', ' ')
-                .replace('\n', ' ')
-                .trim();
+        return EscalationAlertFormatter.sanitizeWhatsAppTemplate(value);
     }
 
     static EscalationMotif classifyMotif(String correlationId, String reason) {
-        String corr = correlationId != null ? correlationId.trim().toUpperCase(Locale.ROOT) : "";
-        String rsn = reason != null ? reason.trim().toLowerCase(Locale.ROOT) : "";
-
-        // 1. Takeover / Human handoff
-        if (corr.contains("TAKEOVER") || corr.contains("HANDOFF") || corr.contains("HUMAN") || corr.contains("MANUAL")) {
-            return EscalationMotif.TAKEOVER;
-        }
-        if (containsAny(rsn,
-                "takeover", "handoff", "human", "manual", "live agent", "human intervention",
-                "تدخل بشري", "تدخل يدوي", "طلب تدخل", "تحدث مع", "نهضر مع", "نهضر", "إدارة", "ادارة",
-                "مول المحل", "مول محال", "صاحب المحل", "شكون هنا", "بنادم")) {
-            return EscalationMotif.TAKEOVER;
-        }
-
-        // 2. Complaint / Dispute / Return
-        if (containsAny(rsn,
-                "مشكل", "غلط", "ما خدمتش", "ماخدمتش", "إرجاع", "ارجاع", "شكاية", "شكوى", "خاسر", "ناقص", "تبديل",
-                "complaint", "dispute", "problem", "return", "refund", "damaged", "defect", "reclamation", "litige", "broken")) {
-            return EscalationMotif.COMPLAINT;
-        }
-
-        // 3. Technical Error / AI Failure / Quota / Timeout
-        if (corr.startsWith("ERR-") || corr.contains("ERROR") || corr.contains("FAIL") || corr.contains("TIMEOUT") || corr.contains("QUOTA") || corr.contains("500") || corr.contains("503") || corr.contains("CRASH")) {
-            return EscalationMotif.TECHNICAL_ERROR;
-        }
-        if (containsAny(rsn,
-                "timeout", "quota", "gemini", "error", "exception", "failure", "rate limit", "exhausted", "crash", "down",
-                "503", "500", "internal error", "terminal", "ضغط تقني", "عطل", "بان")) {
-            return EscalationMotif.TECHNICAL_ERROR;
-        }
-
-        return EscalationMotif.GENERAL;
-    }
-
-    private static boolean containsAny(String text, String... keywords) {
-        if (!StringUtils.hasText(text)) {
-            return false;
-        }
-        for (String kw : keywords) {
-            if (text.contains(kw)) {
-                return true;
-            }
-        }
-        return false;
+        return EscalationAlertFormatter.classifyMotif(correlationId, reason);
     }
 
     static String buildUrgentAlertMessage(EscalationRequest request) {
-        String safeUser = sanitizeWhatsAppTemplate(request.userId());
-        String safeCorr = sanitizeWhatsAppTemplate(request.correlationId());
-        String safeReason = sanitizeWhatsAppTemplate(request.reason());
-
-        EscalationMotif motif = classifyMotif(request.correlationId(), request.reason());
-
-        return switch (motif) {
-            case TAKEOVER -> {
-                String displayReason = StringUtils.hasText(safeReason) ? safeReason : "طلب التحدث مع الإدارة أو تدخل يدوي";
-                yield """
-                        👤 *طلب تدخل بشري - SmartTijara*
-
-                        الزبون (*%s*) طلب التحدث مع مسؤول أو تم تحويل المحادثة للتدخل البشري.
-                        📌 *السبب*: %s
-                        رقم المرجع: `%s`
-
-                        📥 *المحادثة تحولت الآن إلى الوضع اليدوي.* يرجى الدخول إلى لوحة التحكم فوراً ومتابعة الكلام مع الزبون لخدمته وإتمام الطلب.
-                        💡 *ملاحظة*: عند إنهاء الحوار اليدوي، اضغط على 'Release AI' من لوحة التحكم لإعادة تفعيل المجيب الآلي.
-                        """.formatted(safeUser, displayReason, safeCorr).trim();
-            }
-            case COMPLAINT -> {
-                String displayReason = StringUtils.hasText(safeReason) ? safeReason : "شكاية أو مشكل من طرف الزبون";
-                yield """
-                        🚨 *تنبيه شكاية / مشكل زبون - SmartTijara*
-
-                        تم رصد شكاية أو مشكل من الزبون (*%s*) يتطلب تدخلاً سريعاً.
-                        ⚠️ *طبيعة المشكل*: %s
-                        رقم المرجع: `%s`
-
-                        📥 *المحادثة تحولت الآن إلى الوضع اليدوي.* يرجى الدخول إلى لوحة التحكم فوراً لمعالجة المشكل وحماية رضى الزبون.
-                        💡 *ملاحظة*: عند إنهاء الحوار اليدوي، اضغط على 'Release AI' من لوحة التحكم لإعادة تفعيل المجيب الآلي.
-                        """.formatted(safeUser, displayReason, safeCorr).trim();
-            }
-            case TECHNICAL_ERROR -> {
-                String details = "";
-                if (StringUtils.hasText(safeReason) && !safeReason.equalsIgnoreCase(safeCorr)) {
-                    details = "\nتفاصيل الخطأ: " + safeReason;
-                }
-                yield """
-                        ⚠️ *تنبيه عاجل من SmartTijara: عطل تقني*
-
-                        المساعد الذكي توقف عن الرد التلقائي على الزبون (*%s*) بسبب ضغط أو عطل تقني.%s
-                        رقم الخطأ: `%s`
-
-                        📥 *المحادثة تحولت الآن إلى الوضع اليدوي.* يرجى الدخول إلى لوحة التحكم فوراً ومتابعة الكلام مع الزبون لحماية البيعة.
-                        💡 *ملاحظة*: عند إنهاء الحوار اليدوي، اضغط على 'Release AI' من لوحة التحكم لإعادة تفعيل المجيب الآلي.
-                        """.formatted(safeUser, details, safeCorr).trim();
-            }
-            case GENERAL -> {
-                String displayReason = StringUtils.hasText(safeReason) ? safeReason : "تصعيد تلقائي للمحادثة";
-                yield """
-                        ⚠️ *تنبيه عاجل من SmartTijara*
-
-                        المساعد الذكي قام بتصعيد المحادثة مع الزبون (*%s*) وتتطلب تدخلاً يدوياً.
-                        📌 *السبب*: %s
-                        رقم المرجع: `%s`
-
-                        📥 *المحادثة تحولت الآن إلى الوضع اليدوي.* يرجى الدخول إلى لوحة التحكم فوراً ومتابعة الكلام مع الزبون لحماية البيعة.
-                        💡 *ملاحظة*: عند إنهاء الحوار اليدوي، اضغط على 'Release AI' من لوحة التحكم لإعادة تفعيل المجيب الآلي.
-                        """.formatted(safeUser, displayReason, safeCorr).trim();
-            }
-        };
+        return EscalationAlertFormatter.buildUrgentAlertMessage(request);
     }
 
     public record EscalationRequest(

@@ -1,0 +1,85 @@
+{
+	email {$ACME_EMAIL}
+	admin off
+}
+
+# Container-local probe; 8088 is never published.
+http://127.0.0.1:8088 {
+	respond /healthz "ok" 200
+}
+
+{$STAGING_HOSTNAME} {
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	# Literal route ordering: webhook is the only external integration exception.
+	# Do not configure forwarded-header trust until a proxy/firewall is verified.
+	route {
+		@instagramWebhook {
+			method GET POST
+			path /api/integrations/instagram/webhook /api/integrations/instagram/webhook/unified
+		}
+		handle @instagramWebhook {
+			request_body {
+				max_size 1MB
+			}
+			reverse_proxy api-gateway:8080 {
+				header_up -X-Real-IP
+			}
+		}
+
+		handle /healthz {
+			respond "ok" 200
+		}
+
+		@outsideAllowlist not remote_ip {$STAGING_ALLOWED_CIDRS}
+		respond @outsideAllowlist "Staging access restricted" 403
+
+		# Never route operator/internal/metrics endpoints through public ingress.
+		@private path /actuator* /api/internal* /api/webhook/notify-seller /api/chat/webhook* /metrics* /docs* /openapi.json /redoc*
+		respond @private 404
+
+		@aiDashboard {
+			method GET
+			path /ai-api/api/v1/settings/whatsapp-status /ai-api/api/v1/dashboard/overview /ai-api/api/v1/settings/whatsapp-events
+		}
+		handle @aiDashboard {
+			uri strip_prefix /ai-api
+			reverse_proxy fastapi:8001 {
+				# FastAPI authenticates the JWT and merchant ownership.
+				header_up -Accept-Encoding
+				header_up -X-Real-IP
+				header_down Cache-Control "no-store, no-transform"
+			}
+		}
+		respond /ai-api/* 404
+
+		@realtime path /api/conversations/stream
+		handle @realtime {
+			reverse_proxy api-gateway:8080 {
+				# Caddy flushes text/event-stream immediately by MIME type.
+				# Avoid flush_interval -1: it disables upstream disconnect cancellation.
+				header_up -Accept-Encoding
+				header_up -X-Real-IP
+				header_down Cache-Control "no-store, no-transform"
+				header_down X-Accel-Buffering no
+			}
+		}
+
+		@backend path /api/* /oauth2/* /login/oauth2/*
+		handle @backend {
+			reverse_proxy api-gateway:8080 {
+				header_up -X-Real-IP
+			}
+		}
+
+		handle {
+			encode zstd gzip
+			reverse_proxy web-widget:3000 {
+				header_up -X-Real-IP
+			}
+		}
+	}
+}

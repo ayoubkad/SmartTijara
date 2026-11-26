@@ -162,10 +162,10 @@ public class EvolutionInstanceWebhookConfigurer {
                     exception.getStatusCode().value());
         } catch (Exception exception) {
             log.warn(
-                    "Evolution webhook/set failed instance={} sellerId={} errorType={}",
+                    "Evolution webhook/set failed instance={} sellerId={}",
                     instanceName,
                     sellerId,
-                    exception.getClass().getSimpleName());
+                    exception);
         }
     }
 

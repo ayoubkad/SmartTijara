@@ -1,0 +1,363 @@
+# Use this file alone, never merge it with local/prod/SRE Compose files.
+name: smarttijara-staging
+
+x-runtime: &runtime
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 45s
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+x-ai-env: &ai-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:?Set an independent staging database}
+  POSTGRES_USER: ${POSTGRES_USER:?Set staging database user}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set staging database password}
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?Set staging Redis password}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+  USE_PGVECTOR: "true"
+  GATEWAY_INTERNAL_URL: http://api-gateway:8080
+  SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:?Set independent internal secret}
+  SMARTTIJARA_INTERNAL_API_HEADER: X-SmartTijara-Internal-Secret
+  GEMINI_API_KEY: ${GEMINI_API_KEY:?Set staging provider credential}
+  EVOLUTION_API_URL: http://evolution:8080
+  EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?Set independent Evolution key}
+  FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-https://api.firecrawl.dev}
+  FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+  LANGFUSE_CAPTURE_CONTENT: "false"
+  LANGFUSE_PUBLIC_KEY: ""
+  LANGFUSE_SECRET_KEY: ""
+  MOCK_DELIVERY_MODE: "false"
+  MESSAGE_DEBOUNCE_SECONDS: ${MESSAGE_DEBOUNCE_SECONDS:-7}
+  AI_PROVIDER_LIMIT_MODE: redis
+  AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-2}
+  AI_PROVIDER_MAX_RPD: ${AI_PROVIDER_MAX_RPD:-100}
+  REDIS_RETRY_ON_TIMEOUT: "false"
+  REDIS_SOCKET_TIMEOUT_SECONDS: "10"
+  REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS: "5"
+  SMARTTIJARA_DASHBOARD_AUTH_REQUIRED: "true"
+  SMARTTIJARA_PRIVATE_LOGS: "true"
+  SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET:?Set independent JWT secret}
+  SMARTTIJARA_SECURITY_JWT_ISSUER: smarttijara-staging
+
+services:
+  postgres:
+    <<: *runtime
+    image: ${STAGING_POSTGRES_IMAGE:-pgvector/pgvector:pg15}
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 2g
+    cpus: 2
+
+  redis:
+    <<: *runtime
+    image: ${STAGING_REDIS_IMAGE:-redis:7.2.5-alpine3.20}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    command: [sh, -ec, 'exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD" --maxmemory 384mb --maxmemory-policy noeviction']
+    volumes: [redis_data:/data]
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 512m
+    cpus: 1
+
+  api-gateway:
+    <<: *runtime
+    image: ${STAGING_API_IMAGE:?Set commit-tagged gateway image}
+    build: {context: ./api-gateway, dockerfile: Dockerfile}
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      AI_SERVICE_URL: http://fastapi:8001
+      FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-https://api.firecrawl.dev}
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      EVOLUTION_API_URL: http://evolution:8080
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?}
+      EVOLUTION_WEBHOOK_SECRET: ${EVOLUTION_WEBHOOK_SECRET:?Set webhook secret}
+      SMARTTIJARA_GATEWAY_WEBHOOK_URL: http://api-gateway:8080
+      SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK: "true"
+      SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET:?}
+      SMARTTIJARA_SECURITY_JWT_ISSUER: smarttijara-staging
+      SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:?}
+      SMARTTIJARA_INTERNAL_API_HEADER: X-SmartTijara-Internal-Secret
+      SMARTTIJARA_FRONTEND_URL: https://${STAGING_HOSTNAME:?Set verified staging hostname}
+      SERVER_SERVLET_SESSION_COOKIE_SECURE: "true"
+      SMARTTIJARA_AUTH_COOKIE_SECURE: "true"
+      MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE: readinessState,db,redis
+      MANAGEMENT_HEALTH_REDIS_ENABLED: "true"
+      SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 30s
+      HIKARI_CONNECTION_TIMEOUT_MS: "5000"
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "20"
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "2"
+      JAVA_OPTS: -XX:MaxRAMPercentage=70 -XX:+UseG1GC
+      # Existing application diagnostics include legacy customer fields. In
+      # staging use safe request metadata + metrics until each logger is reviewed.
+      LOGGING_LEVEL_ROOT: "OFF"
+      LOGGING_LEVEL_COM_SMARTTIJARA_SECURITY_REQUESTLOGGINGFILTER: INFO
+      IG_ENABLED: ${IG_ENABLED:-false}
+      IG_STORIES_ENABLED: "false"
+      IG_APP_ID: ${IG_APP_ID:-}
+      IG_APP_SECRET: ${IG_APP_SECRET:-}
+      IG_GRAPH_API_VERSION: ${IG_GRAPH_API_VERSION:-}
+      IG_REDIRECT_URI: https://${STAGING_HOSTNAME:?}/api/integrations/instagram/callback
+      IG_SETTINGS_URI: https://${STAGING_HOSTNAME:?}/dashboard/settings
+      IG_WEBHOOK_VERIFY_TOKEN: ${IG_WEBHOOK_VERIFY_TOKEN:-}
+      IG_UNIFIED_ENABLED: ${IG_UNIFIED_ENABLED:-false}
+      IG_META_APP_ID: ${IG_META_APP_ID:-}
+      IG_META_APP_SECRET: ${IG_META_APP_SECRET:-${META_APP_SECRET:-}}
+      IG_UNIFIED_CONFIG_ID: ${IG_UNIFIED_CONFIG_ID:-}
+      IG_UNIFIED_GRAPH_API_VERSION: ${IG_UNIFIED_GRAPH_API_VERSION:-v26.0}
+      IG_UNIFIED_NON_EXPIRING_TOKENS: ${IG_UNIFIED_NON_EXPIRING_TOKENS:-false}
+      IG_UNIFIED_SOURCE_ROUTING_VERIFIED: ${IG_UNIFIED_SOURCE_ROUTING_VERIFIED:-false}
+      IG_ENCRYPTION_KEY: ${IG_ENCRYPTION_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      MOCK_DELIVERY_MODE: "false"
+    networks: [data, app]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8080/actuator/health/readiness]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 18
+    mem_limit: 1g
+    cpus: 2
+
+  vector-index:
+    image: ${STAGING_POSTGRES_IMAGE:-pgvector/pgvector:pg15}
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PGDATABASE: ${POSTGRES_DB:?}
+    volumes: [./scripts/db/ensure_vector_index.sh:/usr/local/bin/ensure_vector_index.sh:ro]
+    command: [bash, -e, /usr/local/bin/ensure_vector_index.sh]
+    networks: [data]
+    depends_on:
+      api-gateway: {condition: service_healthy}
+
+  fastapi:
+    <<: *runtime
+    image: ${STAGING_AI_IMAGE:?Set commit-tagged AI image}
+    build: {context: ./ai-service, dockerfile: Dockerfile}
+    environment:
+      <<: *ai-env
+      AI_SERVICE_ROLE: api
+      UVICORN_WORKERS: "1"
+    command: [sh, -ec, 'exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1 --no-access-log']
+    networks: [data, app]
+    depends_on:
+      api-gateway: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      vector-index: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/ready', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      start_period: 90s
+      retries: 12
+    mem_limit: 3g
+    cpus: 2
+
+  fastapi-worker:
+    <<: *runtime
+    image: ${STAGING_AI_IMAGE:?}
+    environment:
+      <<: *ai-env
+      AI_SERVICE_ROLE: workers
+      UVICORN_WORKERS: "1"
+    command: [sh, -ec, 'exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1 --no-access-log']
+    networks: [data, app]
+    depends_on:
+      fastapi: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/ready', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      start_period: 90s
+      retries: 12
+    mem_limit: 3g
+    cpus: 2
+
+  web-widget:
+    <<: *runtime
+    image: ${STAGING_WEB_IMAGE:?Set commit-tagged frontend image}
+    build:
+      context: ./web-widget
+      args: {NEXT_PUBLIC_API_URL: 'https://${STAGING_HOSTNAME:?}'}
+    networks: [app]
+    depends_on:
+      api-gateway: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
+      retries: 12
+    mem_limit: 1g
+    cpus: 1
+
+  evolution:
+    <<: *runtime
+    image: ${STAGING_EVOLUTION_IMAGE:-evoapicloud/evolution-api:v2.3.7}
+    environment:
+      SERVER_URL: http://evolution:8080
+      AUTHENTICATION_TYPE: apikey
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?}
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}?schema=evolution_v2
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "true"
+      DATABASE_SAVE_DATA_CONTACTS: "true"
+      DATABASE_SAVE_DATA_CHATS: "true"
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://:${REDIS_PASSWORD:?}@redis:6379/1
+      LOG_LEVEL: ""
+      LOG_BAILEYS: silent
+    volumes:
+      - evolution_instances:/evolution/instances
+      - evolution_store:/evolution/store
+    networks: [data, app]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8080/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 10s
+      start_period: 45s
+      retries: 12
+    mem_limit: 1g
+    cpus: 1
+
+  caddy:
+    <<: *runtime
+    image: ${STAGING_CADDY_IMAGE:-caddy:2.11.7-alpine}
+    environment:
+      STAGING_HOSTNAME: ${STAGING_HOSTNAME:?}
+      STAGING_ALLOWED_CIDRS: ${STAGING_ALLOWED_CIDRS:?Set operator/VPN egress CIDRs}
+      ACME_EMAIL: ${ACME_EMAIL:?Set certificate contact}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./infrastructure/staging/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [app]
+    depends_on:
+      web-widget: {condition: service_healthy}
+      fastapi: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8088/healthz]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    mem_limit: 256m
+    cpus: 1
+
+  prometheus:
+    <<: *runtime
+    profiles: [monitoring]
+    image: prom/prometheus:v2.51.1
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=7d]
+    volumes:
+      - ./infrastructure/staging/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/rules:/etc/prometheus/rules:ro
+      - ./monitoring/prometheus/alerts:/etc/prometheus/alerts:ro
+      - prometheus_data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [app, data]
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://localhost:9090/-/ready]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+  grafana:
+    <<: *runtime
+    profiles: [monitoring]
+    image: grafana/grafana:10.4.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${STAGING_GRAFANA_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports: ["127.0.0.1:3001:3000"]
+    networks: [app]
+    mem_limit: 256m
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://localhost:3000/api/health]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+  redis-exporter:
+    <<: *runtime
+    profiles: [monitoring]
+    image: oliver006/redis_exporter:v1.58.0
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    networks: [data]
+    mem_limit: 64m
+
+  postgres-exporter:
+    <<: *runtime
+    profiles: [monitoring]
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}?sslmode=disable
+    networks: [data]
+    mem_limit: 64m
+
+networks:
+  data: {internal: true}
+  app: {driver: bridge}
+
+volumes:
+  postgres_data:
+  redis_data:
+  evolution_instances:
+  evolution_store:
+  caddy_data:
+  caddy_config:
+  prometheus_data:
+  grafana_data:

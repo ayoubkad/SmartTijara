@@ -4,6 +4,7 @@ const STATUSES = new Set([
   'REQUIRES_ATTENTION',
   'HOT_LEAD',
   'AI_HANDLING',
+  'ORDER_CONFIRMED',
   'HUMAN_TAKEN',
   'RESOLVED',
 ]);
@@ -40,7 +41,10 @@ export function isConversationSummary(value: unknown): value is ConversationSumm
 
   return (
     id !== null &&
-    typeof v.customerPhone === 'string' &&
+    (typeof v.customerPhone === 'string' || (v.channel === 'INSTAGRAM' && v.customerPhone === null)) &&
+    (v.channel === undefined || v.channel === 'WHATSAPP' || v.channel === 'INSTAGRAM') &&
+    (v.integrationId === null || v.integrationId === undefined || typeof v.integrationId === 'string') &&
+    (v.providerExternalId === null || v.providerExternalId === undefined || typeof v.providerExternalId === 'string') &&
     (v.customerName === null || v.customerName === undefined || typeof v.customerName === 'string') &&
     (v.lastMessage === null || v.lastMessage === undefined || typeof v.lastMessage === 'string') &&
     (v.lastMessageRole === null || v.lastMessageRole === undefined || typeof v.lastMessageRole === 'string') &&

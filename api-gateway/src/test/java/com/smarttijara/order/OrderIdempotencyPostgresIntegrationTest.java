@@ -6,12 +6,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.smarttijara.conversation.ConversationStreamConstants;
 import com.smarttijara.webhook.EvolutionApiService;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -49,7 +52,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
+        "smarttijara.orders.seller-notifications.automatic-dispatch=false"
+})
 @Testcontainers
 @ActiveProfiles("test")
 @Import(OrderIdempotencyPostgresIntegrationTest.BarrierConfiguration.class)
@@ -82,6 +87,9 @@ class OrderIdempotencyPostgresIntegrationTest {
     @MockBean
     private EvolutionApiService evolutionApiService;
 
+    @MockBean
+    private WhatsAppPurchaseService whatsAppPurchases;
+
     private ValueOperations<String, String> valueOperations;
     private UUID sellerId;
     private UUID conversationId;
@@ -89,14 +97,16 @@ class OrderIdempotencyPostgresIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        insertBarrierAspect.reset();
         valueOperations = mock(ValueOperations.class);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
                 .thenThrow(new DataAccessResourceFailureException("Redis intentionally unavailable in DB race test"));
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         sellerId = UUID.randomUUID();
         conversationId = UUID.randomUUID();
-        productId = UUID.randomUUID();
+        productId = UUID.fromString("00000000-0000-4000-8000-000000000001");
 
         jdbcTemplate.update(
                 """
@@ -122,6 +132,8 @@ class OrderIdempotencyPostgresIntegrationTest {
 
     @AfterEach
     void tearDown() {
+        // A failed/interrupting test must never leave a broken barrier for another case.
+        insertBarrierAspect.reset();
         if (sellerId == null) {
             return;
         }
@@ -132,21 +144,46 @@ class OrderIdempotencyPostgresIntegrationTest {
     }
 
     @Test
-    @DisplayName("five concurrent identical requests commit one order and decrement stock once")
-    void concurrentIdenticalRequestsUsePostgresUniqueConstraintAsFinalBarrier() throws Exception {
-        insertBarrierAspect.arm(CONCURRENT_REQUESTS);
-
+    @DisplayName("two concurrent AI WhatsApp requests serialize on the conversation and commit one order")
+    void concurrentAiWhatsAppRequestsSerializeOnTheConversationRow() throws Exception {
         OrderDTOs.CreateOrderRequest request = request(
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 List.of(item(productId, "Concurrency Product"))
         );
+        List<OrderDTOs.OrderResponse> responses = concurrentOrders(request,2);
+        assertThat(responses).filteredOn(response -> !response.duplicate()).hasSize(1);
+        assertThat(responses).filteredOn(OrderDTOs.OrderResponse::duplicate).hasSize(1);
+        assertThat(responses).extracting(OrderDTOs.OrderResponse::id).containsOnly(responses.get(0).id());
+        assertSingleConfirmedOrderEffects();
+        assertThat(insertBarrierAspect.invocationCount()).isEqualTo(2);
+    }
 
-        ExecutorService executor = Executors.newFixedThreadPool(CONCURRENT_REQUESTS);
-        CountDownLatch ready = new CountDownLatch(CONCURRENT_REQUESTS);
+    @Test
+    @DisplayName("five concurrent manual requests exercise PostgreSQL uniqueness as the final barrier")
+    void concurrentManualRequestsUsePostgresUniqueConstraintAsFinalBarrier() throws Exception {
+        insertBarrierAspect.arm(CONCURRENT_REQUESTS);
+
+        OrderDTOs.CreateOrderRequest request = request(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                List.of(item(productId, "Concurrency Product")), "MANUAL"
+        );
+
+        List<OrderDTOs.OrderResponse> responses = concurrentOrders(request,CONCURRENT_REQUESTS);
+        assertThat(responses).filteredOn(response -> !response.duplicate()).hasSize(1);
+        assertThat(responses).filteredOn(OrderDTOs.OrderResponse::duplicate).hasSize(4);
+        assertThat(responses).extracting(OrderDTOs.OrderResponse::id).containsOnly(
+                responses.stream().filter(response -> !response.duplicate()).findFirst().orElseThrow().id());
+        assertSingleConfirmedOrderEffects();
+        assertThat(insertBarrierAspect.invocationCount()).isEqualTo(CONCURRENT_REQUESTS);
+    }
+
+    private List<OrderDTOs.OrderResponse> concurrentOrders(OrderDTOs.CreateOrderRequest request,int concurrentRequests) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(concurrentRequests);
+        CountDownLatch ready = new CountDownLatch(concurrentRequests);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<OrderDTOs.OrderResponse>> futures = new ArrayList<>();
         try {
-            for (int i = 0; i < CONCURRENT_REQUESTS; i++) {
+            for (int i = 0; i < concurrentRequests; i++) {
                 futures.add(executor.submit(() -> {
                     ready.countDown();
                     assertThat(start.await(10, SECONDS)).isTrue();
@@ -162,16 +199,18 @@ class OrderIdempotencyPostgresIntegrationTest {
                 responses.add(future.get(30, SECONDS));
             }
 
-            assertThat(responses).filteredOn(response -> !response.duplicate()).hasSize(1);
-            assertThat(responses).filteredOn(OrderDTOs.OrderResponse::duplicate).hasSize(4);
-            assertThat(responses).extracting(OrderDTOs.OrderResponse::id).containsOnly(
-                    responses.stream().filter(response -> !response.duplicate()).findFirst().orElseThrow().id());
+            return responses;
         } finally {
             executor.shutdownNow();
             assertThat(executor.awaitTermination(10, SECONDS)).isTrue();
         }
 
+    }
+
+    private void assertSingleConfirmedOrderEffects() {
         assertThat(count("SELECT COUNT(*) FROM orders WHERE seller_id = ?", sellerId)).isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM orders WHERE seller_id = ? AND status = 'CONFIRMED'",sellerId)).isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM seller_order_notifications WHERE seller_id = ?",sellerId)).isEqualTo(1);
         assertThat(count(
                 """
                 SELECT COUNT(*) FROM order_items oi
@@ -183,9 +222,13 @@ class OrderIdempotencyPostgresIntegrationTest {
         assertThat(stock(productId)).isEqualTo(9);
         assertThat(minimumStock()).isGreaterThanOrEqualTo(0);
 
-        assertThat(insertBarrierAspect.invocationCount()).isEqualTo(CONCURRENT_REQUESTS);
-        verify(redisTemplate, times(1)).delete(OrderService.DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
-        verify(redisTemplate, times(1)).convertAndSend(anyString(), anyString());
+        verify(redisTemplate, times(2)).delete(OrderService.DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX + sellerId);
+        verify(redisTemplate, times(1)).convertAndSend(
+                eq(ConversationStreamConstants.PUB_CHANNEL_PREFIX + sellerId),
+                contains("\"order.created\""));
+        verify(redisTemplate, times(1)).convertAndSend(
+                eq(ConversationStreamConstants.PUB_CHANNEL_PREFIX + sellerId),
+                contains("\"notification.created\""));
         verify(evolutionApiService, never()).sendTextMessage(any(), anyString(), anyString());
     }
 
@@ -225,7 +268,7 @@ class OrderIdempotencyPostgresIntegrationTest {
     @Test
     @DisplayName("out-of-stock second item rolls back first stock decrement and all order rows")
     void multiItemStockFailureRollsBackEntireOrder() {
-        UUID outOfStockProductId = UUID.randomUUID();
+        UUID outOfStockProductId = UUID.fromString("00000000-0000-4000-8000-000000000002");
         insertProduct(outOfStockProductId, "Out Of Stock Product", 0);
 
         OrderDTOs.CreateOrderRequest request = request(
@@ -277,6 +320,10 @@ class OrderIdempotencyPostgresIntegrationTest {
             String idempotencyKey,
             List<OrderDTOs.OrderItemRequest> items
     ) {
+        return request(idempotencyKey,items,"AI");
+    }
+
+    private OrderDTOs.CreateOrderRequest request(String idempotencyKey,List<OrderDTOs.OrderItemRequest> items,String source) {
         return new OrderDTOs.CreateOrderRequest(
                 sellerId,
                 conversationId,
@@ -291,7 +338,7 @@ class OrderIdempotencyPostgresIntegrationTest {
                 null,
                 null,
                 items,
-                "AI"
+                source
         );
     }
 
@@ -335,6 +382,12 @@ class OrderIdempotencyPostgresIntegrationTest {
         void arm(int parties) {
             invocationCount.set(0);
             barrier.set(new CyclicBarrier(parties));
+        }
+
+        void reset() {
+            CyclicBarrier previous = barrier.getAndSet(null);
+            if (previous != null) previous.reset();
+            invocationCount.set(0);
         }
 
         int invocationCount() {

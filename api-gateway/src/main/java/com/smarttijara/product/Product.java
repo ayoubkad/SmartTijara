@@ -53,7 +53,7 @@ public class Product {
     @Column(name = "stock_quantity", nullable = false)
     private Integer stockQuantity;
 
-    @Column(name = "cover_image_url")
+    @Column(name = "cover_image_url", length = 2000)
     private String coverImageUrl;
 
     public enum AiIngestionStatus {

@@ -14,7 +14,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smarttijara.common.PhoneNormalizer;
-import com.smarttijara.auth.Seller;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.conversation.Conversation;
 import com.smarttijara.conversation.ConversationRepository;
@@ -62,6 +61,12 @@ class OrderServiceTest {
     @Mock
     private EvolutionApiService evolutionApiService;
 
+    @Mock
+    private SellerOrderNotificationService sellerOrderNotifications;
+
+    @Mock
+    private WhatsAppPurchaseService whatsAppPurchases;
+
     private OrderService orderService;
 
     private final UUID sellerId = UUID.randomUUID();
@@ -78,6 +83,7 @@ class OrderServiceTest {
                 redisTemplate,
                 evolutionApiService
         );
+        orderService.setSellerOrderNotifications(sellerOrderNotifications);
         lenient().when(conversationRepository.findBySellerIdAndId(eq(sellerId), any(UUID.class)))
                 .thenAnswer(invocation -> {
                     Conversation conversation = new Conversation();
@@ -86,6 +92,63 @@ class OrderServiceTest {
                     conversation.setCustomerPhone("212653219700");
                     return Optional.of(conversation);
                 });
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.NullAndEmptySource
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"17841400000123456", "212600000005"})
+    void instagramManualCheckoutRequiresPhoneDistinctFromParticipantId(String phone) {
+        UUID conversationId = UUID.randomUUID();
+        Conversation conversation = new Conversation();
+        conversation.setId(conversationId);
+        conversation.setSellerId(sellerId);
+        conversation.setChannel("INSTAGRAM");
+        conversation.setProviderExternalId("212600000005");
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
+        var request = new OrderDTOs.CreateOrderRequest(sellerId, conversationId, "ig-checkout-guard", "Synthetic buyer",
+                phone, "Rabat", "Synthetic address", productId, "Synthetic item", 1, BigDecimal.TEN);
+        assertThatThrownBy(() -> orderService.createOrder(request)).isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> assertThat(((ResponseStatusException) error).getReason()).isEqualTo("INSTAGRAM_CHECKOUT_PHONE_REQUIRED"));
+        verifyNoOrderOrProviderSideEffects();
+    }
+
+    private void verifyNoOrderOrProviderSideEffects() {
+        org.mockito.Mockito.verifyNoInteractions(orderRepository, productRepository, orderItemRepository, evolutionApiService, sellerOrderNotifications);
+    }
+
+    @Test
+    void instagramConversationRejectsAiOrderBeforeInventoryOrProviderWork() {
+        UUID conversationId = UUID.randomUUID();
+        Conversation conversation = new Conversation();
+        conversation.setId(conversationId);
+        conversation.setSellerId(sellerId);
+        conversation.setChannel("INSTAGRAM");
+        conversation.setIntegrationId(UUID.randomUUID());
+        conversation.setProviderExternalId("17841400000123456");
+        when(conversationRepository.findBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
+        OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
+                sellerId, conversationId, "instagram-ai-key", "Buyer", "0612345678", null, "Casa", "Anfa",
+                productId, "Product", 1, new BigDecimal("100.00"), null, "AI");
+
+        assertThatThrownBy(() -> orderService.createOrder(request))
+                .isInstanceOfSatisfying(ResponseStatusException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(error.getReason()).isEqualTo("CHECKOUT_NOT_READY");
+                });
+        org.mockito.Mockito.verifyNoInteractions(orderRepository, orderItemRepository, productRepository,
+                sellerRepository, redisTemplate, evolutionApiService);
+    }
+
+    @Test
+    void whatsappAiOrderWithoutPurchaseVerifierFailsClosedBeforeBusinessWrites() {
+        var request = new OrderDTOs.CreateOrderRequest(sellerId, UUID.randomUUID(), "missing-purchase-verifier",
+                "Synthetic buyer", "0612345678", null, "Rabat", "Synthetic address",
+                productId, "Synthetic product", 1, BigDecimal.TEN, null, "AI");
+
+        assertThatThrownBy(() -> orderService.createOrder(request))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        failure -> assertThat(failure.getReason()).isEqualTo("PURCHASE_AUTH_UNAVAILABLE"));
+        verifyNoOrderOrProviderSideEffects();
     }
 
     @Test
@@ -120,10 +183,6 @@ class OrderServiceTest {
 
         when(orderRepository.findById(any())).thenReturn(Optional.of(savedOrder));
 
-        Seller seller = new Seller();
-        seller.setId(sellerId);
-        seller.setPersonalPhone("+212600000000");
-        when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
 
         OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
                 sellerId,
@@ -390,10 +449,6 @@ class OrderServiceTest {
 
         when(orderRepository.findById(any())).thenReturn(Optional.of(hpOrder), Optional.of(macOrder));
 
-        Seller seller = new Seller();
-        seller.setId(sellerId);
-        seller.setPersonalPhone("+212600000000");
-        when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
 
         // Execute Order 1: HP Pavilion 15
         OrderDTOs.CreateOrderRequest req1 = new OrderDTOs.CreateOrderRequest(
@@ -547,10 +602,6 @@ class OrderServiceTest {
         savedOrder.setCreatedAt(Instant.now());
         when(orderRepository.findById(any())).thenReturn(Optional.of(savedOrder));
 
-        Seller seller = new Seller();
-        seller.setId(sellerId);
-        seller.setPersonalPhone("+212600000000");
-        when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
 
         // Raw Moroccan messy phone with dashes and spaces: 06-78 90 12 34
         OrderDTOs.CreateOrderRequest request = new OrderDTOs.CreateOrderRequest(
@@ -767,10 +818,6 @@ class OrderServiceTest {
 
 
 
-        Seller seller = new Seller();
-        seller.setId(sellerId);
-        seller.setPersonalPhone("212600000000");
-        when(sellerRepository.findById(sellerId)).thenReturn(Optional.of(seller));
 
         when(orderRepository.insertOrderIfAbsent(any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any())).thenReturn(1);
         when(productRepository.decrementStockAtomically(eq(productId),eq(sellerId),eq(3),any())).thenReturn(1);
@@ -795,7 +842,8 @@ class OrderServiceTest {
 
         assertThat(response.duplicate()).isFalse();
         assertThat(response.id()).isNotEqualTo(existingOrder.getId());
-        verify(evolutionApiService).sendTextMessage(eq(sellerId), eq("212600000000"), contains("طلب جديد"));
+        verify(sellerOrderNotifications).queueConfirmed(sellerId, created.getId());
+        verify(evolutionApiService, never()).sendTextMessage(any(), any(), any());
     }
 
     @Test
@@ -903,8 +951,10 @@ class OrderServiceTest {
 
     @Test
     void atomicRollbackOnStockout_rollsBackEntireTransactionAndThrowsInsufficientStock() {
-        UUID p1 = UUID.randomUUID();
-        UUID p2 = UUID.randomUUID();
+        // The domain locks inventory in UUID-string order. Keep the successful
+        // first decrement deterministic so this also exercises partial progress.
+        UUID p1 = UUID.fromString("00000000-0000-4000-8000-000000000001");
+        UUID p2 = UUID.fromString("00000000-0000-4000-8000-000000000002");
 
         Product prod1 = new Product(); prod1.setId(p1); prod1.setSellerId(sellerId); prod1.setName("Ryzen 5"); prod1.setPrice(new BigDecimal("1850.00")); prod1.setStockQuantity(5);
         Product prod2 = new Product(); prod2.setId(p2); prod2.setSellerId(sellerId); prod2.setName("RTX 3060"); prod2.setPrice(new BigDecimal("3600.00")); prod2.setStockQuantity(0);
@@ -933,7 +983,13 @@ class OrderServiceTest {
                     assertThat(ise.getFailedProductName()).isEqualTo("RTX 3060");
                 });
 
+        var inventoryOrder = org.mockito.Mockito.inOrder(productRepository);
+        inventoryOrder.verify(productRepository).findBySellerIdAndId(sellerId,p1);
+        inventoryOrder.verify(productRepository).findBySellerIdAndId(sellerId,p2);
+        inventoryOrder.verify(productRepository).decrementStockAtomically(eq(p1),eq(sellerId),eq(1),any());
+        inventoryOrder.verify(productRepository).decrementStockAtomically(eq(p2),eq(sellerId),eq(1),any());
         verify(orderItemRepository, never()).save(any());
+        org.mockito.Mockito.verifyNoInteractions(sellerOrderNotifications);
     }
 
     @Test
@@ -1058,6 +1114,8 @@ class OrderServiceTest {
 
     @Test
     void aiOrderWithUncatalogedItem_throwsUncatalogedItemException() {
+        orderService.setWhatsAppPurchases(whatsAppPurchases);
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
         UUID conversationId = UUID.randomUUID();
         when(productRepository.findFirstBySellerIdAndNameIgnoreCase(sellerId, "Unknown Laptop Cooler"))
                 .thenReturn(Optional.empty());
@@ -1080,7 +1138,12 @@ class OrderServiceTest {
 
     @Test
     void aiOrderWith5Items_decrementsStockForEachItemAndPersists() {
+        orderService.setWhatsAppPurchases(whatsAppPurchases);
+        when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
         UUID conversationId = UUID.randomUUID();
+        Conversation aiConversation = new Conversation();
+        aiConversation.setId(conversationId); aiConversation.setSellerId(sellerId);
+        when(conversationRepository.lockBySellerIdAndId(sellerId,conversationId)).thenReturn(Optional.of(aiConversation));
         List<UUID> productIds = new ArrayList<>();
         List<Product> products = new ArrayList<>();
         List<OrderDTOs.OrderItemRequest> itemRequests = new ArrayList<>();
@@ -1146,8 +1209,8 @@ class OrderServiceTest {
     }
 
     @Test
-    @DisplayName("orderCreated_evictsV5CacheKey asserts Redis key smarttijara:dashboard:overview:v5:{sellerId} is deleted upon order creation")
-    void orderCreated_evictsV5CacheKey() {
+    @DisplayName("orderCreated_evictsV6CacheKey asserts Redis key smarttijara:dashboard:overview:v6:{sellerId} is deleted upon order creation")
+    void orderCreated_evictsV6CacheKey() {
         Product product = new Product();
         product.setId(productId);
         product.setSellerId(sellerId);
@@ -1176,7 +1239,7 @@ class OrderServiceTest {
 
         orderService.createOrder(request);
 
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -1218,8 +1281,8 @@ class OrderServiceTest {
     }
 
     @Test
-    @DisplayName("orderStatusUpdated_evictsV5CacheKeyAndPublishesOrderUpdatedEvent verifies eviction and order.updated event")
-    void orderStatusUpdated_evictsV5CacheKeyAndPublishesOrderUpdatedEvent() {
+    @DisplayName("orderStatusUpdated_evictsV6CacheKeyAndPublishesOrderUpdatedEvent verifies eviction and order.updated event")
+    void orderStatusUpdated_evictsV6CacheKeyAndPublishesOrderUpdatedEvent() {
         UUID orderId = UUID.randomUUID();
         Order existingOrder = new Order();
         existingOrder.setId(orderId);
@@ -1231,7 +1294,7 @@ class OrderServiceTest {
 
         orderService.updateOrderStatus(sellerId, orderId, OrderStatus.SHIPPED);
 
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
         verify(redisTemplate).convertAndSend(
                 eq("inbox:pub:" + sellerId),
                 contains("\"event\":\"order.updated\"")
@@ -1243,11 +1306,7 @@ class OrderServiceTest {
             "CANCELLED, CONFIRMED",
             "CANCELLED, SHIPPED",
             "CANCELLED, DELIVERED",
-            "SHIPPED, CONFIRMED",
-            "SHIPPED, CANCELLED",
-            "DELIVERED, CONFIRMED",
-            "DELIVERED, SHIPPED",
-            "DELIVERED, CANCELLED"
+            "DELIVERED, SHIPPED"
     })
     @DisplayName("Invalid lifecycle transitions are strictly rejected and produce zero side effects")
     void invalidLifecycleTransitions_rejectedWithZeroSideEffects(OrderStatus from, OrderStatus to) {

@@ -1,0 +1,429 @@
+- generic [ref=f3e2]:
+  - link "تخطى إلى المحتوى" [ref=f3e3] [cursor=pointer]:
+    - /url: "#main"
+  - banner [ref=f3e4]:
+    - generic [ref=f3e5]:
+      - link "SmartTijara — الصفحة الرئيسية" [ref=f3e6] [cursor=pointer]:
+        - /url: /
+        - generic [ref=f3e13]: SmartTijara
+      - button "حل القائمة" [ref=f3e14] [cursor=pointer]
+  - main [ref=f3e16]:
+    - region [ref=f3e17]:
+      - generic [ref=f3e18]:
+        - generic [ref=f3e19]:
+          - generic [ref=f3e20]: تجارة أوضح، من أول رسالة
+          - heading "حوّل محادثاتك لمبيعات منظمة." [level=1] [ref=f3e24]: حوّل محادثاتكلمبيعات منظمة.
+          - paragraph [ref=f3e26]: SmartTijara كتعاونك تعرف شنو باغي الزبون، تنظم المحادثات والطلبات، وتتابع البيع بوضوح فبلاصة وحدة.
+          - generic [ref=f3e28]:
+            - link "بدا مع SmartTijara" [ref=f3e29] [cursor=pointer]:
+              - /url: /auth/register
+            - link "شوف كيفاش كتخدم" [ref=f3e32] [cursor=pointer]:
+              - /url: "#how-it-works"
+          - generic [ref=f3e36]: مصممة للتجار اللي البيع ديالهم كيبدا برسالة
+        - generic [ref=f3e40]:
+          - generic [ref=f3e41]: نظرة على مساحة العمل
+          - figure "مثال تفاعلي لطريقة تنظيم المحادثة وسياق الزبون والطلب في SmartTijara" [ref=f3e44]:
+            - tablist "اختر سيناريو المحادثة" [ref=f3e45]:
+              - tab "بيع مباشر بالذكاء الاصطناعي (تلقائي)" [selected] [ref=f3e46] [cursor=pointer]
+              - tab "تدخل التاجر للطلبات الخاصة (يدوي)" [ref=f3e50] [cursor=pointer]
+            - generic [ref=f3e56]:
+              - generic [ref=f3e57]:
+                - generic [ref=f3e58]:
+                  - generic [ref=f3e62]: SmartTijara
+                  - generic [ref=f3e63]: متصل بـ WhatsApp
+                - generic [ref=f3e65]: 🤖 الذكاء الاصطناعي نشط
+              - region "محادثة WhatsApp التفاعلية" [ref=f3e67]:
+                - generic [ref=f3e68]:
+                  - generic [ref=f3e69]:
+                    - generic [aria-hidden] [ref=f3e70]: س
+                    - generic [ref=f3e71]:
+                      - paragraph [ref=f3e72]: سفيان المنصوري
+                      - paragraph [ref=f3e73]: +212 661-234567 · الدار البيضاء
+                  - generic "محادثة جارية الآن" [ref=f3e74]
+                - generic [ref=f3e75]:
+                  - generic [ref=f3e76]: اليوم · رسائل WhatsApp مباشرة
+                  - generic [ref=f3e77]:
+                    - generic [ref=f3e78]: سفيان (الزبون)
+                    - paragraph [ref=f3e79]: سلام عليكم، واش القفطان الملكي باقي متوفر عندكم فطاي L؟
+                    - generic [ref=f3e80]: 14:20
+                  - generic [ref=f3e81]:
+                    - generic [ref=f3e82]: مساعد SmartTijara الذكي
+                    - paragraph [ref=f3e87]: وعليكم السلام أ سفيان! إيه نعم، القفطان الملكي متوفر فطاي L فاللون الأخضر الزمردي والكحل 🌿
+                    - generic [ref=f3e88]:
+                      - generic [ref=f3e94]:
+                        - strong [ref=f3e95]: قفطان ملكي أصيل (طاي L)
+                        - generic [ref=f3e96]: 480 درهم · التوصيل مجاني لكازا
+                      - generic [ref=f3e97]: متوفر
+                    - paragraph [ref=f3e98]: واش نوجّد ليك طلبية التوصيل دابا؟
+                    - generic [ref=f3e99]: 14:20 · رد فوري
+                  - generic [ref=f3e100]:
+                    - generic [ref=f3e101]: سفيان (الزبون)
+                    - paragraph [ref=f3e102]: "إيه عافاك، بغيت حبة وحدة فالأخضر، العنوان: كازا المعاريف زنقة النخيل رقم 14."
+                    - generic [ref=f3e103]: 14:21
+                  - generic [ref=f3e104]:
+                    - generic [ref=f3e105]: مساعد SmartTijara الذكي
+                    - paragraph [ref=f3e110]: مبروك أ سفيان! تم تسجيل الطلب ديالك بنجاح ✅
+                    - generic [ref=f3e111]:
+                      - generic [ref=f3e112]:
+                        - generic [ref=f3e113]: "رقم الطلب:"
+                        - strong [ref=f3e114]: "#ST-1082"
+                      - generic [ref=f3e115]:
+                        - generic [ref=f3e116]: "المجموع:"
+                        - strong [ref=f3e117]: 480 د.م (الخلاص عند الاستلام)
+                      - generic [ref=f3e118]:
+                        - generic [ref=f3e119]: "موعد التسليم:"
+                        - generic [ref=f3e120]: غداً بين 10:00 و 14:00
+                    - generic [ref=f3e121]: 14:21 · تم إنشاء الطلب تلقائياً
+                - paragraph [ref=f3e127]:
+                  - strong [ref=f3e128]: الذكاء الاصطناعي أنهى البيع وسجل الطلب تلقائياً
+                  - generic [ref=f3e129]: التاجر يقدر يتدخل بأي لحظة بضغطة زر واحدة.
+            - generic "حالة الطلب المرتبط بالمحادثة" [ref=f3e130]:
+              - generic [ref=f3e136]:
+                - text: طلب جديد مسجل تلقائياً
+                - paragraph [ref=f3e137]: "#ST-1082 · 1x قفطان ملكي (L) · 480 د.م"
+                - generic [ref=f3e138]: مؤكد - الدفع عند الاستلام
+            - generic [ref=f3e141]: مظهر تفاعلي لمساحة العمل في SmartTijara يوضح قدرة الذكاء الاصطناعي على التعامل مع الزبائن بالدارجة المغربية وإتمام عمليات البيع وتسجيل الطلبات.
+    - region [ref=f3e142]:
+      - generic [ref=f3e143]:
+        - generic [ref=f3e145]:
+          - generic [ref=f3e146]:
+            - generic [ref=f3e147]: المشكل
+            - heading "البيع ما خاصوش يضيع وسط الميساجات." [level=2] [ref=f3e148]: البيع ما خاصوش يضيعوسط الميساجات.
+          - paragraph [ref=f3e149]: ملي كتكثر المحادثات، كتولي متابعة كل زبون وكل طلب خدمة بوحدها. والفرصة كتفلت بسهولة.
+        - generic [ref=f3e150]:
+          - article [ref=f3e151]:
+            - generic [ref=f3e152]: "01"
+            - heading "رسائل كثيرة ومشتتة" [level=3] [ref=f3e157]
+            - paragraph [ref=f3e158]: كل نهار كيتجمعو الأسئلة والطلبات، وكيولي صعيب تعرف منين تبدا أو شكون تجاوب الأول.
+          - article [ref=f3e159]:
+            - generic [ref=f3e160]: "02"
+            - heading "السياق كيتنسى بسرعة" [level=3] [ref=f3e166]
+            - paragraph [ref=f3e167]: باش تجاوب مزيان، خاصك كل مرة ترجع تقرا المحادثة والرسائل القديمة من اللول.
+          - article [ref=f3e168]:
+            - generic [ref=f3e169]: "03"
+            - heading "طلبات ومبيعات كتضيع" [level=3] [ref=f3e177]
+            - paragraph [ref=f3e178]: ملي تفاصيل الطلب كتبقى غير فالميساجات، المتابعة والتوصيل كتولي فوضوية ومربكة.
+          - article [ref=f3e179]:
+            - generic [ref=f3e180]: "04"
+            - heading "فرص بيع كتفلت بالليل" [level=3] [ref=f3e186]
+            - paragraph [ref=f3e187]: الزبون اللي واجد يشري فالعشية أو الويكاند كيمشي عند المنافس إلا تعطلتي فالرد.
+    - region [ref=f3e188]:
+      - generic [ref=f3e189]:
+        - generic [ref=f3e190]:
+          - generic [ref=f3e191]: من الفوضى للوضوح
+          - generic [ref=f3e192]:
+            - heading "SmartTijara كتجمع المحادثات والطلبات فبلاصة وحدة." [level=2] [ref=f3e193]
+            - paragraph [ref=f3e194]: من المحادثة حتى متابعة الطلب، كل خطوة كتبقى مفهومة وقدامك.
+        - list [ref=f3e195]:
+          - listitem [ref=f3e196]:
+            - generic [ref=f3e197]: "01"
+            - strong [ref=f3e201]: المحادثات
+          - listitem [ref=f3e202]:
+            - generic [ref=f3e203]: "02"
+            - strong [ref=f3e207]: فهم السياق
+          - listitem [ref=f3e208]:
+            - generic [ref=f3e209]: "03"
+            - strong [ref=f3e213]: الزبون
+          - listitem [ref=f3e214]:
+            - generic [ref=f3e215]: "04"
+            - strong [ref=f3e219]: الطلب
+          - listitem [ref=f3e220]:
+            - generic [ref=f3e221]: "05"
+            - strong [ref=f3e223]: المتابعة
+    - region [ref=f3e224]:
+      - generic [ref=f3e225]:
+        - generic [ref=f3e227]:
+          - generic [ref=f3e228]: المنتج
+          - heading "أهم ما تحتاج باش تبقى قريب من البيع." [level=2] [ref=f3e229]: أهم ما تحتاج باش تبقىقريب من البيع.
+          - paragraph [ref=f3e230]: محادثات، زبائن وطلبات مرتبطين بسياق واضح. بلا ما تضيع وقتك فالتقليب بين الرسائل.
+        - article [ref=f3e231]:
+          - generic [ref=f3e232]:
+            - generic [ref=f3e233]: 01 / المحادثات
+            - heading "عرف شكون خاصو انتباهك دابا." [level=3] [ref=f3e234]
+            - paragraph [ref=f3e235]: شوف المحادثات اللي محتاجة تدخل، الزبائن المهتمين، والرسائل فمساحة وحدة. وتقدر تتولى الرد بنفسك ملي تحتاج.
+            - list [ref=f3e236]:
+              - listitem [ref=f3e237]: حالات واضحة للمحادثات
+              - listitem [ref=f3e240]: سجل الرسائل قدامك
+              - listitem [ref=f3e243]: تدخل التاجر وقت الحاجة
+          - generic "مثال توضيحي لقائمة محادثات وحالاتها" [ref=f3e246]:
+            - generic [ref=f3e247]:
+              - generic [ref=f3e248]:
+                - generic [ref=f3e249]: المحادثات
+                - generic [ref=f3e252]: مثال توضيحي
+              - generic [ref=f3e253]:
+                - generic [ref=f3e254]: ز
+                - generic [ref=f3e255]:
+                  - strong [ref=f3e256]: محادثة مع زبون
+                  - generic [ref=f3e257]: سلام، واش هاد المنتوج باقي متوفر؟
+                - generic [ref=f3e258]: خاص متابعة
+              - generic [ref=f3e259]:
+                - generic [ref=f3e260]: م
+                - generic [ref=f3e261]:
+                  - strong [ref=f3e262]: محادثة أخرى
+                  - generic [ref=f3e263]: شكراً، توصلت بالمعلومات.
+                - generic [ref=f3e264]: تم الحل
+              - generic [ref=f3e265]: عرض المحادثة
+        - article [ref=f3e269]:
+          - generic [ref=f3e270]:
+            - generic [ref=f3e271]: 02 / الزبائن
+            - heading "كل زبون عندو سياق واضح." [level=3] [ref=f3e272]
+            - paragraph [ref=f3e273]: ما تحتاجش تعاود تقرا كلشي من اللول. شوف معلومات الزبون، حالة المحادثة والطلبات المرتبطة به فبلاصة وحدة.
+            - list [ref=f3e274]:
+              - listitem [ref=f3e275]: معلومات الزبون الأساسية
+              - listitem [ref=f3e278]: حالة المحادثة
+              - listitem [ref=f3e281]: الطلبات المرتبطة به
+          - generic "مثال توضيحي لسياق الزبون" [ref=f3e284]:
+            - generic [ref=f3e285]:
+              - generic [ref=f3e286]: مثال توضيحي
+              - heading "سياق الزبون" [level=4] [ref=f3e292]
+              - generic [ref=f3e293]:
+                - generic [ref=f3e294]: حالة المحادثة
+                - strong [ref=f3e295]: زبون مهتم
+              - generic [ref=f3e296]:
+                - generic [ref=f3e297]: آخر رسالة
+                - strong [ref=f3e298]: واش باقي متوفر؟
+              - generic [ref=f3e299]:
+                - generic [ref=f3e300]: الطلبات
+                - strong [ref=f3e301]: مرتبطة بالمحادثة
+    - region [ref=f3e302]:
+      - generic [ref=f3e303]:
+        - generic [ref=f3e304]:
+          - generic [ref=f3e305]: ذكاء كيساعدك
+          - heading "خليك عارف شنو واقع. والقرار يبقى عندك." [level=2] [ref=f3e306]: خليك عارف شنو واقع.والقرار يبقى عندك.
+          - paragraph [ref=f3e307]: SmartTijara كتعاونك تميز المحادثات اللي خاصها انتباه، وتشوف السياق ديال الزبون بسرعة. وإذا بغيتي، تقدر تدخل وتكمل الحوار بنفسك.
+          - generic [ref=f3e308]: الذكاء الاصطناعي فخدمة التاجر، ماشي بلاصتو.
+        - generic "عرض تفاعلي لقدرات الذكاء الاصطناعي" [ref=f3e309]:
+          - generic "عرض تفاعلي لقدرات الذكاء الاصطناعي" [ref=f3e310]:
+            - tablist "سيناريوهات الذكاء الاصطناعي" [ref=f3e311]:
+              - tab "1. استفسار وبحث في الكاتالوج" [selected] [ref=f3e312] [cursor=pointer]
+              - tab "2. سؤال عن التوصيل والدفع" [ref=f3e314] [cursor=pointer]
+              - tab "3. استخراج وتأكيد الطلب التلقائي" [ref=f3e316] [cursor=pointer]
+            - generic [ref=f3e318]:
+              - generic [ref=f3e319]: تحليل المحادثة بالدارجة المغربية
+              - generic [ref=f3e323]: تفاعل مباشر
+            - generic [ref=f3e327]:
+              - generic [ref=f3e328]:
+                - generic [ref=f3e329]: رسالة الزبون عبر WhatsApp
+                - generic [ref=f3e334]: 16:04
+              - paragraph [ref=f3e335]: سلام عليكم، واش هاد القفطان الأخضر متوفر عندكم فطاي L؟
+            - generic [ref=f3e336]:
+              - generic [ref=f3e337]: "البيانات المستخرجة فورياً:"
+              - generic [ref=f3e338]:
+                - generic [ref=f3e339]:
+                  - generic [ref=f3e340]: "القصد:"
+                  - strong [ref=f3e341]: استفسار عن المقاس والتوفر
+                - generic [ref=f3e342]:
+                  - generic [ref=f3e343]: "المقاس:"
+                  - strong [ref=f3e344]: L (متوفر)
+                - generic [ref=f3e345]:
+                  - generic [ref=f3e346]: "اللون:"
+                  - strong [ref=f3e347]: أخضر زمردي
+                - generic [ref=f3e348]:
+                  - generic [ref=f3e349]: "المخزون:"
+                  - strong [ref=f3e350]: 3 حبات متبقية
+            - generic [ref=f3e351]:
+              - generic [ref=f3e352]:
+                - generic [ref=f3e353]: رد مساعد SmartTijara
+                - generic [ref=f3e358]: 16:04 · رد فوري (1.2s)
+              - paragraph [ref=f3e359]: وعليكم السلام ورحمة الله! إيه نعم، القفطان الملكي باللون الأخضر الزمردي متوفر دابا فطاي L (3 حبات فالمخزون). الثمن 480 درهم والتوصيل فابور لكازا وكل المدن. واش نوجد ليك الطلبية دابا؟ ✨
+            - generic [ref=f3e360]: الذكاء الاصطناعي كيفهم الدارجة، كيتعامل مع الزبون بلباقة، والتاجر كيبقى عندو التحكم الكامل للتدخل وقت ما بغى.
+    - region [ref=f3e363]:
+      - article [ref=f3e365]:
+        - generic [ref=f3e366]:
+          - generic [ref=f3e367]: 03 / الطلبات
+          - heading "من الميساج للطلب، بلا ما يضيع السياق." [level=3] [ref=f3e368]
+          - paragraph [ref=f3e369]: الطلبات كتبقى مرتبطة بالزبون. تقدر تشوف تفاصيلها وتتابع الحالة ديالها من التأكيد حتى التوصيل.
+          - list [ref=f3e370]:
+            - listitem [ref=f3e371]: تفاصيل الطلب واضحة
+            - listitem [ref=f3e374]: حالات التأكيد والإرسال والتسليم
+            - listitem [ref=f3e377]: الطلب بجانب سياق الزبون
+        - generic "مثال توضيحي لبطاقة طلب وحالته" [ref=f3e380]:
+          - generic [ref=f3e381]:
+            - generic [ref=f3e382]:
+              - generic [ref=f3e383]: طلب مرتبط بالزبون
+              - generic [ref=f3e388]: مثال توضيحي
+            - generic [ref=f3e395]:
+              - strong [ref=f3e396]: منتوج من الكاتالوغ
+              - generic [ref=f3e397]: "الكمية: 2"
+            - generic [ref=f3e398]:
+              - generic [ref=f3e399]: مؤكد
+              - generic [ref=f3e400]: فطريقو
+              - generic [ref=f3e401]: تسلم
+    - region [ref=f3e402]:
+      - generic [ref=f3e403]:
+        - generic [ref=f3e404]:
+          - generic [ref=f3e405]: القنوات
+          - heading "بدا من المكان اللي كيوصلوك فيه الزبائن." [level=2] [ref=f3e406]
+          - paragraph [ref=f3e407]: الربط الحالي كيبدا مع WhatsApp. كنخدمو على توسيع القنوات خطوة بخطوة.
+        - generic [ref=f3e408]:
+          - generic [ref=f3e409]:
+            - generic [ref=f3e410]:
+              - generic [ref=f3e411]:
+                - generic [aria-hidden] [ref=f3e412]: W
+                - generic [ref=f3e413]:
+                  - generic [ref=f3e414]: WhatsApp
+                  - generic [ref=f3e415]: القناة الأساسية للمراسلة
+              - generic [ref=f3e416]: الربط متاح
+            - paragraph [ref=f3e417]: الربط المباشر مع محادثات WhatsApp، تتبع طلبات الزبائن، وتنظيم الخدمة بلا ما تبدل رقمك.
+          - generic [ref=f3e418]:
+            - generic [ref=f3e419]:
+              - generic [ref=f3e420]:
+                - generic [aria-hidden] [ref=f3e421]: I
+                - generic [ref=f3e422]:
+                  - generic [ref=f3e423]: Instagram
+                  - generic [ref=f3e424]: رسائل Direct
+              - generic [ref=f3e425]: قريباً
+            - paragraph [ref=f3e426]: قيد التحضير والتجربة التقنية. غادي نعلنو عليه رسمياً ملي يولي متاح لجميع التجار.
+    - region [ref=f3e427]:
+      - generic [ref=f3e428]:
+        - generic [ref=f3e429]:
+          - generic [ref=f3e430]:
+            - generic [ref=f3e431]: حاسبة توفير الوقت والأرباح
+            - heading "شوف شحال كتربح من وقت وفلوس مع SmartTijara." [level=2] [ref=f3e434]: شوف شحال كتربحمن وقت وفلوس مع SmartTijara.
+          - paragraph [ref=f3e435]: كل رسالة كتجاوب عليها فوقتها هي مبيعة ما كتضيعش. حسَب التأثير المباشر على نشاطك التجاري اليومي.
+        - generic [ref=f3e436]:
+          - generic [ref=f3e437]:
+            - generic [ref=f3e438]:
+              - generic [ref=f3e439]: شحال كيوصلك تقريباً من رسالة فاليوم على WhatsApp؟
+              - generic [ref=f3e440]:
+                - strong [ref=f3e441]: "60"
+                - generic [ref=f3e442]: رسالة / يوم
+            - generic [ref=f3e443]:
+              - slider "عدد الرسائل اليومية" [ref=f3e444] [cursor=pointer]: "60"
+              - generic [aria-hidden] [ref=f3e445]:
+                - generic [ref=f3e446]: 15 ميساج
+                - generic [ref=f3e447]: 60 ميساج
+                - generic [ref=f3e448]: 120 ميساج
+                - generic [ref=f3e449]: 250+ ميساج
+          - generic [ref=f3e450]:
+            - generic [ref=f3e456]:
+              - generic [ref=f3e457]: 60 ساعة
+              - strong [ref=f3e458]: وقت مقتصد شهرياً
+              - paragraph [ref=f3e459]: ما يعادل 8 أيام عمل كاملة تقدر تستثمرها فالمخزون والتسويق.
+            - generic [ref=f3e464]:
+              - generic [ref=f3e465]: أقل من 3 ثواني
+              - strong [ref=f3e466]: سرعة الرد 24/7
+              - paragraph [ref=f3e467]: الزبون ما كيمشيش عند المنافس، كيبقى فالحوار والطلب كيتسجل فنفس اللحظة.
+            - generic [ref=f3e473]:
+              - generic [ref=f3e474]: +437 طلب إضافي
+              - strong [ref=f3e475]: مبيعات مسترجعة شهرياً
+              - paragraph [ref=f3e476]: طلبات كانت كتضيع بالليل، فالعطل، وأوقات الانشغال كترجع تلقائياً لمبيعات مؤكدة.
+          - generic [ref=f3e477]:
+            - generic [ref=f3e478]:
+              - strong [ref=f3e479]: واجد تحوّل محادثاتك لماكينة مبيعات منظمة؟
+              - generic [ref=f3e480]: الربط ساهل، والنتائج كتبان من أول أسبوع ديال الاستعمال.
+            - link "بدا دابا مجاناً" [ref=f3e481] [cursor=pointer]:
+              - /url: /auth/register
+    - region [ref=f3e484]:
+      - generic [ref=f3e485]:
+        - generic [ref=f3e487]:
+          - generic [ref=f3e488]:
+            - generic [ref=f3e489]: نظرة عامة
+            - heading "كلشي واضح فبلاصة وحدة." [level=2] [ref=f3e490]: كلشي واضحفبلاصة وحدة.
+          - paragraph [ref=f3e491]: بلا ما تتنقل بين رسائل ودفاتر. المساحة ديالك كتجمع ما يهمك فالمحادثات، الطلبات والمنتجات.
+        - generic "عرض تفاعلي لأقسام لوحة التحكم" [ref=f3e492]:
+          - generic "عرض تفاعلي للوحة التحكم SmartTijara" [ref=f3e493]:
+            - generic [ref=f3e494]:
+              - generic [ref=f3e495]:
+                - generic [ref=f3e496]:
+                  - generic [ref=f3e497]: مساحة التاجر · البيانات الحية
+                  - strong [ref=f3e498]: نظرة عامة على النشاط التجاري اليوم
+                - generic [ref=f3e499]: تجربة تفاعلية مباشرة
+              - generic [ref=f3e500]:
+                - generic [ref=f3e501]:
+                  - generic [ref=f3e502]:
+                    - generic [ref=f3e503]: محادثات اليوم
+                    - strong [ref=f3e507]: 38 محادثة
+                    - generic [ref=f3e508]: +24% مقارنة بالأمس
+                  - generic [ref=f3e512]:
+                    - generic [ref=f3e513]: الطلبات المؤكدة
+                    - strong [ref=f3e519]: 19 طلب
+                    - generic [ref=f3e520]: 14 منها أتممها الذكاء الاصطناعي
+                  - generic [ref=f3e521]:
+                    - generic [ref=f3e522]: مبيعات اليوم
+                    - strong [ref=f3e526]: 8,450 د.م
+                    - generic [ref=f3e527]: نسبة استرجاع مبيعات 92%
+                - generic [ref=f3e531]:
+                  - strong [ref=f3e533]: آخر الأنشطة والطلبات المسجلة
+                  - generic [ref=f3e534]:
+                    - generic [ref=f3e536]:
+                      - strong [ref=f3e537]: "طلب جديد مؤكد #ST-1082"
+                      - generic [ref=f3e538]: سفيان المنصوري · قفطان ملكي (480 د.م) · كازا المعاريف
+                    - generic [ref=f3e539]: تم بالذكاء الاصطناعي
+                  - generic [ref=f3e540]:
+                    - generic [ref=f3e542]:
+                      - strong [ref=f3e543]: "تدخل التاجر للمفاوضة #ST-1083"
+                      - generic [ref=f3e544]: كريم التازي · طلبية 5 حبات · مراكش
+                    - generic [ref=f3e545]: التاجر تولى الرد
+                  - generic [ref=f3e546]:
+                    - generic [ref=f3e548]:
+                      - strong [ref=f3e549]: "تم تسليم الطلب #ST-1079"
+                      - generic [ref=f3e550]: فاطمة الزهراء · طنجة · تم تحصيل المبلغ (620 د.م)
+                    - generic [ref=f3e551]: تم التسليم والأداء
+    - region [ref=f3e552]:
+      - generic [ref=f3e553]:
+        - generic [ref=f3e555]:
+          - generic [ref=f3e556]: كيفاش كتخدم
+          - heading "ثلاث خطوات، وصورة أوضح." [level=2] [ref=f3e557]
+        - list [ref=f3e558]:
+          - listitem [ref=f3e559]:
+            - generic [ref=f3e560]: "01"
+            - heading "دير حسابك واربط النشاط ديالك" [level=3] [ref=f3e561]
+            - paragraph [ref=f3e562]: بدا بالتسجيل، ومن بعد تبع خطوات ربط WhatsApp.
+          - listitem [ref=f3e563]:
+            - generic [ref=f3e564]: "02"
+            - heading "تابع المحادثات وسياق الزبائن" [level=3] [ref=f3e565]
+            - paragraph [ref=f3e566]: شوف الرسائل والحالات اللي كتحتاج انتباهك.
+          - listitem [ref=f3e567]:
+            - generic [ref=f3e568]: "03"
+            - heading "نظّم الطلبات وخذ القرار" [level=3] [ref=f3e569]
+            - paragraph [ref=f3e570]: راجع الطلبات المرتبطة بالزبائن وتابع تقدمها.
+        - generic [ref=f3e571]:
+          - generic [ref=f3e572]:
+            - generic [ref=f3e573]: التجربة الأولى
+            - heading "المساحة ديالك واجدة باش تبدا تنظم البيع." [level=3] [ref=f3e574]
+            - paragraph [ref=f3e575]: سجّل حسابك واربط WhatsApp، وخلّي المحادثات والطلبات أوضح قدامك. تفاصيل الاشتراك غادي نعلنو عليها ملي تتحدد.
+          - link "دير حسابك" [ref=f3e576] [cursor=pointer]:
+            - /url: /auth/register
+    - region [ref=f3e579]:
+      - generic [ref=f3e580]:
+        - generic [ref=f3e581]:
+          - generic [ref=f3e582]: أسئلة كتعاود
+          - heading "باقي عندك شي سؤال؟" [level=2] [ref=f3e583]
+          - paragraph [ref=f3e584]: هاد الأجوبة كتعاونك تعرف شنو كاين دابا وشنو تقدر تدير من أول يوم.
+        - region "الأسئلة الشائعة" [ref=f3e586]:
+          - button "شنو هي SmartTijara؟" [ref=f3e588] [cursor=pointer]
+          - button "لمن موجهة؟" [ref=f3e594] [cursor=pointer]
+          - button "واش الذكاء الاصطناعي كيرد بوحدو؟" [ref=f3e600] [cursor=pointer]
+          - button "واش نقدر نتابع الطلبات؟" [ref=f3e606] [cursor=pointer]
+          - button "شنو القنوات اللي مدعومة دابا؟" [ref=f3e612] [cursor=pointer]
+          - button "كيفاش نقدر نبدا؟" [ref=f3e618] [cursor=pointer]
+    - region [ref=f3e623]:
+      - generic [ref=f3e625]:
+        - generic [ref=f3e626]: الخطوة الجاية
+        - heading "المبيعات الجاية ديالك يمكن تكون دابا وسط المحادثات." [level=2] [ref=f3e627]: المبيعات الجاية ديالكيمكن تكون دابا وسط المحادثات.
+        - paragraph [ref=f3e628]: خلي SmartTijara تعاونك تعرف فين خاصك تركز، وتنظم الطريق من الرسالة حتى الطلب.
+        - link "بدا مع SmartTijara" [ref=f3e629] [cursor=pointer]:
+          - /url: /auth/register
+  - contentinfo [ref=f3e632]:
+    - generic [ref=f3e633]:
+      - generic [ref=f3e634]:
+        - generic [ref=f3e635]:
+          - link "SmartTijara — الصفحة الرئيسية" [ref=f3e636] [cursor=pointer]:
+            - /url: /
+            - generic [ref=f3e643]: SmartTijara
+          - paragraph [ref=f3e644]: محادثات أوضح. بيع منظم.
+        - navigation "روابط أسفل الصفحة" [ref=f3e645]:
+          - link "المنتج" [ref=f3e646] [cursor=pointer]:
+            - /url: "#product"
+          - link "المميزات" [ref=f3e647] [cursor=pointer]:
+            - /url: "#features"
+          - link "كيفاش كتخدم" [ref=f3e648] [cursor=pointer]:
+            - /url: "#how-it-works"
+          - link "الأسئلة" [ref=f3e649] [cursor=pointer]:
+            - /url: "#faq"
+          - link "تسجيل الدخول" [ref=f3e650] [cursor=pointer]:
+            - /url: /auth/login
+      - generic [ref=f3e651]:
+        - generic [ref=f3e652]: © 2026 SmartTijara
+        - generic [ref=f3e653]: مصممة للتجار فالمغرب

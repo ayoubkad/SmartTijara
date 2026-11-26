@@ -13,8 +13,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Retryable;
 
 @Slf4j
 @Service
@@ -26,6 +24,7 @@ public class FailedAgentReplyService {
 
     private final FailedAgentReplyRepository failedAgentReplyRepository;
     private final EvolutionApiService evolutionApiService;
+    private final ConversationService conversationService;
     private final StringRedisTemplate redisTemplate;
     
     // Injecting a lazy proxy of itself to fix the Spring AOP self-invocation bypass
@@ -33,23 +32,51 @@ public class FailedAgentReplyService {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason) {
+        saveFailedReply(sellerId, phone, agentReply, errorReason, false);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason,
+            boolean escalationNotice) {
+        saveFailedReply(sellerId, phone, agentReply, errorReason, escalationNotice, null, null);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason,
+            boolean escalationNotice, UUID aiConversationId, Long aiEpoch) {
+        saveFailedReply(sellerId, phone, agentReply, errorReason, escalationNotice, aiConversationId, aiEpoch,
+                AiReplyMetadata.LEGACY);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void saveFailedReply(UUID sellerId, String phone, String agentReply, String errorReason,
+            boolean escalationNotice, UUID aiConversationId, Long aiEpoch, AiReplyMetadata metadata) {
+        metadata = AiReplyMetadata.from(metadata.generationOutcome(), metadata.failureCategory());
+        if ((aiConversationId == null) != (aiEpoch == null) || (aiEpoch != null && aiEpoch < 0))
+            throw new IllegalArgumentException("Invalid AI epoch binding.");
         try {
             FailedAgentReply failedReply = new FailedAgentReply();
             failedReply.setSellerId(sellerId);
             failedReply.setPhone(phone);
             failedReply.setAgentReply(agentReply);
             failedReply.setErrorReason(errorReason);
-            failedReply.setResolved(false);
+            // Evolution failures do not reliably distinguish refusal from an accepted request whose acknowledgment was lost.
+            // This record has no durable source identity and must never become an automatic resend.
+            failedReply.setResolved(true);
+            failedReply.setEscalationNotice(escalationNotice);
+            failedReply.setAiConversationId(aiConversationId);
+            failedReply.setAiEpoch(aiEpoch);
+            failedReply.setGenerationOutcome(metadata.generationOutcome());
+            failedReply.setFailureCategory(metadata.failureCategory());
             failedAgentReplyRepository.save(failedReply);
-            log.info("Saved failed agent reply to dead-letter queue for sellerId={}, phone={}", sellerId, phone);
+            log.info("WHATSAPP_AI_REPLY_TERMINAL sellerId={} reason=DELIVERY_FAILED", sellerId);
         } catch (Exception e) {
-            log.error("CRITICAL: Could not persist failed agent reply to dead-letter queue for sellerId={}, errorType={}",
-                    sellerId, e.getClass().getSimpleName());
+            log.error("WHATSAPP_AI_REPLY_DLQ_FAILED sellerId={} reason={}", sellerId, e.getClass().getSimpleName());
         }
     }
 
     /**
-     * Housekeeping task to retry sending failed AI replies.
+     * Housekeeping retires historical source-less failures while preserving their evidence.
      * Uses a distributed lock to prevent multi-instance collisions.
      */
     @Scheduled(fixedDelay = 60000, initialDelay = 60000)
@@ -80,33 +107,15 @@ public class FailedAgentReplyService {
         try {
             selfProvider.getObject().tryDeliverReply(reply);
         } catch (Exception e) {
-            log.warn("DLQ Recovery Failed: Still cannot send reply for id={} errorType={}",
-                    reply.getId(), e.getClass().getSimpleName());
+            log.warn("WHATSAPP_AI_REPLY_RETIREMENT_FAILED replyId={} reason={}", reply.getId(), e.getClass().getSimpleName());
         }
     }
 
-    @Retryable(
-            value = {Exception.class},
-            backoff = @Backoff(delay = 5000, maxDelay = 300000, multiplier = 3.0)
-    )
-    public void tryDeliverReply(FailedAgentReply reply) {
-        String mockEnv = System.getenv("MOCK_DELIVERY_MODE");
-        if ("true".equalsIgnoreCase(mockEnv) || "active".equalsIgnoreCase(mockEnv)) {
-            log.info("MOCK_DELIVERY_MODE is active/true. Skipping network dispatch for reply id={}", reply.getId());
-            selfProvider.getObject().deleteReplyAtomically(reply.getId());
-            return;
-        }
-
-        String remoteJid = reply.getPhone().contains("@") ? reply.getPhone() : reply.getPhone() + "@s.whatsapp.net";
-        evolutionApiService.sendTextMessage(reply.getSellerId(), remoteJid, reply.getAgentReply());
-        
-        // Using the proxy reference to ensure the @Transactional advice is applied
-        selfProvider.getObject().deleteReplyAtomically(reply.getId());
-        log.info("DLQ Recovery Success: Retried and purged failed reply id={} for phone={}", reply.getId(), reply.getPhone());
-    }
-
+    /** Legacy method name retained for callers; an ambiguous reply is never replayed. */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void deleteReplyAtomically(Long id) {
-        failedAgentReplyRepository.deleteById(id);
+    public void tryDeliverReply(FailedAgentReply reply) {
+        reply.setResolved(true);
+        failedAgentReplyRepository.save(reply);
+        log.info("WHATSAPP_AI_REPLY_RETRY_SKIPPED replyId={} reason=DELIVERY_NOT_REPLAYABLE", reply.getId());
     }
 }

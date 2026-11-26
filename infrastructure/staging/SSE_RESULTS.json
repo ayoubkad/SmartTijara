@@ -1,0 +1,45 @@
+{
+  "label": "TESTED WITH MOCKS",
+  "real_gateway": true,
+  "real_redis": true,
+  "real_caddy": true,
+  "synthetic_events": true,
+  "https": false,
+  "browser": false,
+  "duration_seconds": 174.3,
+  "replay_restored_missed_event": true,
+  "date": "2026-10-08",
+  "stream_observation_seconds": 130,
+  "heartbeat_interval_seconds": 25,
+  "limits": "Loopback HTTP; synthetic Redis events; no browser, no public HTTPS, no Meta delivery; Redis replay retention is bounded.",
+  "direct": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-cache",
+      "X-Accel-Buffering": "no",
+      "Content-Type": "text/event-stream"
+    },
+    "heartbeats": 5,
+    "delivery_ms": [
+      9.93,
+      8.6,
+      7.41,
+      3.38
+    ]
+  },
+  "proxy": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-store, no-transform",
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no"
+    },
+    "heartbeats": 5,
+    "delivery_ms": [
+      9.97,
+      8.15,
+      7.48,
+      3.29
+    ]
+  }
+}

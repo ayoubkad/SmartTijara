@@ -75,10 +75,9 @@ echo ""
 # =============================================================================
 # Retrieve CSRF token for subsequent API Gateway curl requests
 # =============================================================================
-COOKIE_DIR=$(mktemp -d /tmp/smarttijara-cookies-XXXXXX)
-COOKIE_FILE="$COOKIE_DIR/anonymous.txt"
+COOKIE_FILE=$(mktemp /tmp/smarttijara-cookies-XXXXXX).txt
 cleanup_cookies() {
-  rm -rf "$COOKIE_DIR"
+  rm -f "$COOKIE_FILE"
 }
 trap cleanup_cookies EXIT
 
@@ -166,23 +165,21 @@ extract_json() { python3 -c "import sys,json; print(json.load(sys.stdin).get('$1
 
 echo "  Registering sellerA..."
 TS=$(date +%s)
-COOKIE_FILE="$COOKIE_DIR/seller-a.txt"
-curl -sf -c "$COOKIE_FILE" "${API_GATEWAY_URL}/actuator/health" > /dev/null
 REG_A=$(register_seller "sellerA-ci-${TS}@test.com" "Seller A" "0658957078")
+SELLER_A_TOKEN=$(echo "$REG_A" | extract_json token)
 SELLER_A_ID=$(echo "$REG_A" | extract_json sellerId)
-[[ -n "$SELLER_A_ID" ]] && _pass "sellerA registered" || _fail "sellerA registration"
+[[ -n "$SELLER_A_TOKEN" ]] && _pass "sellerA registered" || _fail "sellerA registration"
 
 echo "  Registering sellerB..."
-COOKIE_FILE="$COOKIE_DIR/seller-b.txt"
-curl -sf -c "$COOKIE_FILE" "${API_GATEWAY_URL}/actuator/health" > /dev/null
 REG_B=$(register_seller "sellerB-ci-${TS}@test.com" "Seller B" "0658000000")
+SELLER_B_TOKEN=$(echo "$REG_B" | extract_json token)
 SELLER_B_ID=$(echo "$REG_B" | extract_json sellerId)
-[[ -n "$SELLER_B_ID" ]] && _pass "sellerB registered" || _fail "sellerB registration"
+[[ -n "$SELLER_B_TOKEN" ]] && _pass "sellerB registered" || _fail "sellerB registration"
 
-COOKIE_FILE="$COOKIE_DIR/seller-a.txt"
 echo "  Creating product for sellerA..."
 PRODUCT_JSON='{"name":"Test Sneakers","description":"Comfortable running shoes","price":450,"category":"shoes","stockQuantity":10}'
 CREATE_RESP=$(echo "$PRODUCT_JSON" | $CURL -X POST "${API_GATEWAY_URL}/api/products" \
+  -H "Authorization: Bearer ${SELLER_A_TOKEN}" \
   -F "product=<-;type=application/json" 2>&1)
 PRODUCT_A_ID=$(echo "$CREATE_RESP" | extract_json id)
 [[ -n "$PRODUCT_A_ID" ]] && _pass "product created for sellerA" || _fail "product creation"
@@ -238,6 +235,7 @@ CSVEOF
 
 echo "  Uploading CSV for sellerA..."
 IMPORT_RESP=$($CURL -X POST "${API_GATEWAY_URL}/api/products/bulk-import" \
+  -H "Authorization: Bearer ${SELLER_A_TOKEN}" \
   -F "file=@${CSV_FILE};type=text/csv" 2>&1)
 IMPORTED=$(echo "$IMPORT_RESP" | extract_json importedCount)
 [[ "$IMPORTED" -ge 1 ]] && _pass "CSV imported: ${IMPORTED} products" || _fail "CSV import failed"
@@ -311,13 +309,15 @@ fi
 echo "  Submitting order notification for sellerA..."
 NOTIFY_CODE=$($CURL -s -o /dev/null -w "%{http_code}" -X POST "${API_GATEWAY_URL}/api/webhook/notify-seller" \
   -H 'Content-Type: application/json' \
-  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
+  -H "${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}: ${SMARTTIJARA_INTERNAL_API_SECRET:?Configure the CI internal service secret}" \
+  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"customerPhone\":\"212658957078\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"quantity\":1,\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
 [[ "$NOTIFY_CODE" == "200" ]] && _pass "notify-seller endpoint accepts valid order" || _fail "notify-seller returned ${NOTIFY_CODE}"
 
 echo "  Verifying idempotency (duplicate order)..."
 DUP_CODE=$($CURL -s -o /dev/null -w "%{http_code}" -X POST "${API_GATEWAY_URL}/api/webhook/notify-seller" \
   -H 'Content-Type: application/json' \
-  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
+  -H "${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}: ${SMARTTIJARA_INTERNAL_API_SECRET:?Configure the CI internal service secret}" \
+  -d "{\"sellerId\":\"${SELLER_A_ID}\",\"customerName\":\"Ahmed\",\"customerPhone\":\"212658957078\",\"city\":\"Casablanca\",\"address\":\"Rue 123\",\"productName\":\"Test Sneakers\",\"quantity\":1,\"idempotencyKey\":\"ci-test-order-001\"}" 2>/dev/null)
 [[ "$DUP_CODE" == "200" ]] && _pass "duplicate order suppressed (idempotent)" || _fail "duplicate order not idempotent (code=${DUP_CODE})"
 echo ""
 
@@ -368,6 +368,7 @@ ORIG_UPDATED=$(PSQL_T -c "SELECT EXTRACT(EPOCH FROM updated_at)::bigint FROM pro
 echo "  Modifying product description via PUT..."
 UPDATE_JSON='{"name":"Test Sneakers v2","description":"Updated: premium running shoes with arch support","price":499,"category":"shoes","stockQuantity":8}'
 UPDATE_RESP=$(echo "$UPDATE_JSON" | $CURL -X PUT "${API_GATEWAY_URL}/api/products/${PRODUCT_A_ID}" \
+  -H "Authorization: Bearer ${SELLER_A_TOKEN}" \
   -F "product=<-;type=application/json" 2>&1)
 UPDATED_NAME=$(echo "$UPDATE_RESP" | extract_json name)
 [[ "$UPDATED_NAME" == "Test Sneakers v2" ]] && _pass "product updated" || _fail "product update"
@@ -392,7 +393,7 @@ fi
 
 echo "  Deleting product and verifying cascade removal..."
 $CURL -X DELETE "${API_GATEWAY_URL}/api/products/${PRODUCT_A_ID}" \
-  2>&1 || true
+  -H "Authorization: Bearer ${SELLER_A_TOKEN}" 2>&1 || true
 sleep 3
 
 EMBED_AFTER_DELETE=$(PSQL_T -c "SELECT COUNT(*) FROM product_embeddings WHERE product_id='${PRODUCT_A_ID}'::uuid;" 2>/dev/null | xargs || echo "ERR")

@@ -1,0 +1,73 @@
+{
+  "checked_at_utc": "2026-10-08T16:00:11.668107+00:00",
+  "status": "VERIFIED locally; staging not deployed",
+  "build": {
+    "command": "docker compose --progress plain build fastapi fastapi-worker",
+    "exit_code": 0,
+    "images": [
+      {
+        "name": "smarttijara-fastapi:latest",
+        "id": "sha256:d379396bd115be07845ff78451b36fe784458b9b4145172fa10e40cf94bc0d84",
+        "platform": "linux/arm64",
+        "bytes": 4075945635
+      },
+      {
+        "name": "smarttijara-fastapi-worker:latest",
+        "id": "sha256:4c5d3caf431bdd332e2fa7c7e12bcedbbd5ab1f7d10661aebf65abfe88616013",
+        "platform": "linux/arm64",
+        "bytes": 4075945642
+      }
+    ],
+    "api_worker_filesystem_layers_identical": true,
+    "default_download_timeout_seconds": 3600,
+    "offline_verification_timeout_seconds": 300
+  },
+  "cache_interruption_proof": {
+    "kind": "Disposable diagnostic stage using already-built Python dependencies",
+    "timeout_seconds": 90,
+    "expected_run_exit_code": 124,
+    "docker_build_exit_code": 1,
+    "partial_files_found_after_failed_run": 1,
+    "partial_bytes_preserved": 62914560,
+    "builder": "desktop-linux",
+    "cache_mount_id": "smarttijara-e5-cache"
+  },
+  "model": {
+    "repo": "intfloat/multilingual-e5-base",
+    "revision": "d128750597153bb5987e10b1c3493a34e5a4502a",
+    "weights_bytes": 1112201288,
+    "weights_sha256": "a18a44fad1d0b46ded15928144138cff1135d5cc8233bdd90be5f18822de09a7",
+    "hash_matched_official_lfs_metadata": true,
+    "complete_weights_source": "Only the public model cache from the existing local AI image; SHA256 checked before import",
+    "full_cold_network_download_completed": false,
+    "official_lfs_metadata_url": "https://huggingface.co/api/models/intfloat/multilingual-e5-base/revision/d128750597153bb5987e10b1c3493a34e5a4502a?blobs=true"
+  },
+  "runtime": {
+    "status": "VERIFIED",
+    "uid": 1000,
+    "model_revision": "d128750597153bb5987e10b1c3493a34e5a4502a",
+    "offline": true,
+    "network": "none",
+    "shape": [
+      1,
+      768
+    ],
+    "finite": true,
+    "normalized": true,
+    "export_has_no_partials_or_symlinks": true,
+    "image": "smarttijara-fastapi:latest",
+    "docker_run_exit_code": 0
+  },
+  "unit_tests": {
+    "command": "venv_311/bin/python -m unittest -v test_cache_embedding_model",
+    "passed": 2,
+    "exit_code": 0
+  },
+  "limits": [
+    "Local Linux ARM64 build only; AMD64 CI build not executed.",
+    "Full fresh network download remains untested; complete verified local weights seeded the cache.",
+    "Readiness of these new images against a staging database/Redis remains untested.",
+    "BuildKit cache mounts persist in the same local builder, not by default between separate GitHub runners.",
+    "Existing application containers were not restarted; no VPS/DNS/Meta configuration changed."
+  ]
+}

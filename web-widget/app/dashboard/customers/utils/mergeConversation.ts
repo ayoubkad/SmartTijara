@@ -1,5 +1,5 @@
 import { ConversationSummary, ConversationStatusFilter } from '@/lib/api';
-import { normalizePhone } from '@/lib/phone';
+import { conversationContactKey } from './conversationIdentity';
 import { conversationIdKey } from './conversationIdKey';
 import { sortConversations } from './sortConversations';
 
@@ -9,44 +9,55 @@ export function mergeConversation(
   activeStatus: ConversationStatusFilter
 ) {
   const summaryId = conversationIdKey(summary.id);
-  const summaryPhone = normalizePhone(summary.customerPhone);
+  const previous = current.find(item => conversationIdKey(item.id) === summaryId);
+  // Reconnect replay and a late HTTP response must not undo a newer live preview.
+  if (previous && new Date(previous.lastActivity).getTime() > new Date(summary.lastActivity).getTime()) return current;
+  const summaryContact = conversationContactKey(summary);
   const shouldShow = activeStatus === 'ALL' || summary.status === activeStatus;
   const withoutCurrent = current.filter((conversation) => {
     if (conversationIdKey(conversation.id) === summaryId) {
       return false;
     }
-    if (summaryPhone && normalizePhone(conversation.customerPhone) === summaryPhone) {
+    if (summaryContact && conversationContactKey(conversation) === summaryContact) {
       return false;
     }
     return true;
   });
   if (!shouldShow) {
-    return sortConversations(withoutCurrent);
+    return sortConversations(withoutCurrent, activeStatus);
   }
-  return sortConversations([summary, ...withoutCurrent]);
+  return sortConversations([summary, ...withoutCurrent], activeStatus);
 }
 
 export function mergeConversationLists(
   apiItems: ConversationSummary[],
   liveItems: ConversationSummary[],
-  activeStatus: ConversationStatusFilter
+  activeStatus: ConversationStatusFilter,
+  newerLiveIds: ReadonlySet<string> = new Set()
 ): ConversationSummary[] {
-  // Use a map to track IDs and phones to prevent duplicates
-  const seenIds = new Set(apiItems.map((c) => conversationIdKey(c.id)));
-  const seenPhones = new Set(
-    apiItems.map((c) => normalizePhone(c.customerPhone)).filter(Boolean) as string[]
+  // Provider identity is scoped to its integration; phone-less threads stay distinct.
+  const liveById = new Map(liveItems.map(item => [conversationIdKey(item.id), item]));
+  const reconciled = apiItems.map(item => {
+    const live = liveById.get(conversationIdKey(item.id));
+    const liveTime = live ? new Date(live.lastActivity).getTime() : -Infinity;
+    const apiTime = new Date(item.lastActivity).getTime();
+    return live && (liveTime > apiTime || (liveTime === apiTime && newerLiveIds.has(conversationIdKey(item.id)))) ? live : item;
+  });
+  const seenIds = new Set(reconciled.map((c) => conversationIdKey(c.id)));
+  const seenContacts = new Set(
+    reconciled.map(conversationContactKey).filter(Boolean) as string[]
   );
 
   const uniqueLiveItems = liveItems.filter((c) => {
     const id = conversationIdKey(c.id);
-    const phone = normalizePhone(c.customerPhone);
+    const contact = conversationContactKey(c);
     if (seenIds.has(id)) return false;
-    if (phone && seenPhones.has(phone)) return false;
+    if (contact && seenContacts.has(contact)) return false;
     return true;
   });
 
-  const combined = [...apiItems, ...uniqueLiveItems];
-  const sorted = sortConversations(combined);
+  const combined = [...reconciled, ...uniqueLiveItems];
+  const sorted = sortConversations(combined, activeStatus);
   if (activeStatus === 'ALL') {
     return sorted;
   }

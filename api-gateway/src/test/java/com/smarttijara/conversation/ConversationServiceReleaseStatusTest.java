@@ -3,6 +3,8 @@ package com.smarttijara.conversation;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ConversationServiceReleaseStatusTest {
 
@@ -17,15 +19,16 @@ class ConversationServiceReleaseStatusTest {
         assertThat(status).isEqualTo(MessageClassifier.AI_HANDLING);
     }
 
-    @Test
-    void releaseWithoutHumanReplyKeepsPreviousRequiresAttentionStatus() {
+    @ParameterizedTest
+    @ValueSource(strings = {"CUSTOMER", "AI"})
+    void explicitReleaseWithoutHumanReplyResumesAiFromRequiresAttention(String lastRole) {
         String status = ConversationService.resolveReleaseStatus(
                 MessageClassifier.REQUIRES_ATTENTION,
-                "AI",
+                lastRole,
                 "فشل الرد الآلي - يتطلب تدخل بشري"
         );
 
-        assertThat(status).isEqualTo(MessageClassifier.REQUIRES_ATTENTION);
+        assertThat(status).isEqualTo(MessageClassifier.AI_HANDLING);
     }
 
     @Test

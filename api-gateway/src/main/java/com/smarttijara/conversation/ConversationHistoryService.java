@@ -13,9 +13,12 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.order.WhatsAppPurchaseService;
+import org.springframework.beans.factory.annotation.Autowired;
 
 @Slf4j
 @Service
@@ -51,6 +54,44 @@ public class ConversationHistoryService {
 
     private final ConversationService conversationService;
     private final StringRedisTemplate redisTemplate;
+    private java.time.Clock sourceClock = java.time.Clock.systemUTC();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSourceClock(java.time.Clock sourceClock) { this.sourceClock = sourceClock; }
+    private WhatsAppPurchaseService whatsAppPurchases;
+
+    @Autowired(required = false)
+    public void setWhatsAppPurchases(WhatsAppPurchaseService whatsAppPurchases) { this.whatsAppPurchases = whatsAppPurchases; }
+
+    /** Commits metadata first, then uses the existing ordered, ID-deduplicated history lane. */
+    @Transactional
+    public InboundRouting recordIncomingMessage(UUID sellerId, String phone, String customerName,
+            String content, String status, String messageId) {
+        return recordIncomingMessage(sellerId, phone, customerName, content, status, messageId, null);
+    }
+
+    @Transactional
+    public InboundRouting recordIncomingMessage(UUID sellerId, String phone, String customerName,
+            String content, String status, String messageId, Instant sourceOccurredAt) {
+        return recordIncomingMessage(sellerId, phone, customerName, content, status, messageId,
+                sourceOccurredAt, Instant.now(sourceClock));
+    }
+
+    @Transactional
+    public InboundRouting recordIncomingMessage(UUID sellerId, String phone, String customerName,
+            String content, String status, String messageId, Instant sourceOccurredAt, Instant sourceReceivedAt) {
+        ConversationDTOs.ConversationSummary summary = conversationService.upsert(
+                sellerId, phone, customerName, content, "CUSTOMER", status, 0, false,
+                messageId, null);
+        // Capture the generation while the upsert's conversation lock is still held.
+        long aiEpoch = conversationService.whatsAppAiEpoch(sellerId, summary.id());
+        if (whatsAppPurchases != null) whatsAppPurchases.recordCustomerSource(sellerId, summary.id(), aiEpoch,
+                messageId, content, sourceOccurredAt, sourceReceivedAt);
+        recordMessage(sellerId, phone, "CUSTOMER", content, messageId, null, summary.id());
+        return new InboundRouting(summary.id(), aiEpoch);
+    }
+
+    public record InboundRouting(UUID conversationId, long aiEpoch) {}
 
     public String recordMessage(
             UUID sellerId,
@@ -91,8 +132,8 @@ public class ConversationHistoryService {
         } catch (ResponseStatusException exception) {
             throw exception;
         } catch (Exception exception) {
-            log.warn("Could not reserve monotonic chat timestamp sellerId={} phone={} errorType={}",
-                    sellerId, LogSanitizer.maskPhone(normalizedPhone), exception.getClass().getSimpleName());
+            log.warn("Could not reserve monotonic chat timestamp sellerId={} phone={} error={}",
+                    sellerId, LogSanitizer.sanitize(normalizedPhone), LogSanitizer.sanitize(exception.getMessage()));
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "Could not serialize message timeline."

@@ -13,7 +13,10 @@ import static org.mockito.Mockito.verify;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.ai.AiModels;
+import com.smarttijara.ai.AiServiceClient;
 import com.smarttijara.ai.AiServiceRecoveryHandler;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import com.smarttijara.security.JwtUtils;
 import io.restassured.builder.MultiPartSpecBuilder;
 import io.restassured.http.ContentType;
@@ -21,6 +24,7 @@ import io.restassured.response.Response;
 import java.nio.charset.StandardCharsets;
 import java.math.BigDecimal;
 import java.util.Map;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -80,6 +84,9 @@ class AiIngestionResilienceTest {
     @SpyBean(proxyTargetAware = true)
     private AiServiceRecoveryHandler recoveryHandlerSpy;
 
+    @Autowired private AiServiceClient client;
+    @Autowired private CircuitBreakerRegistry circuitBreakers;
+
     @Autowired
     private JwtUtils jwtUtils;
 
@@ -100,6 +107,7 @@ class AiIngestionResilienceTest {
     void setUp() {
         jdbcTemplate = new JdbcTemplate(dataSource);
         Mockito.reset(recoveryHandlerSpy);
+        circuitBreakers.circuitBreaker("aiIngest").reset();
 
         sellerId = UUID.randomUUID();
         jdbcTemplate.update(
@@ -162,5 +170,21 @@ class AiIngestionResilienceTest {
                                 any(ResourceAccessException.class),
                                 any(AiModels.IngestRequest.class))
                 );
+    }
+
+    @Test
+    void unavailableBatchServiceOpensCircuitInsteadOfMaskingEachFailureAsRetryExhaustion() {
+        CircuitBreaker circuit = circuitBreakers.circuitBreaker("aiIngest");
+        var request = new AiModels.BatchIngestRequest(List.of(new AiModels.IngestRequest(
+                sellerId, UUID.randomUUID().toString(), "Synthetic unreachable AI fixture", Map.of("stock", 1))));
+        for (int index = 0; index < 10; index++) {
+            var response = client.ingestProductBatch(request);
+            assertThat(response.ingested()).isZero();
+            assertThat(response.failedProductIds()).containsExactly(request.items().get(0).productId());
+        }
+        assertThat(circuit.getMetrics().getNumberOfFailedCalls()).isEqualTo(10);
+        assertThat(circuit.getState()).isEqualTo(CircuitBreaker.State.OPEN);
+        client.ingestProductBatch(request);
+        assertThat(circuit.getMetrics().getNumberOfNotPermittedCalls()).isEqualTo(1);
     }
 }

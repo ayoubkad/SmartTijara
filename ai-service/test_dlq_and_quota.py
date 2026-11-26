@@ -1,7 +1,11 @@
 import pytest
 import asyncio
+import json
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch, MagicMock
 from datetime import datetime, timezone, timedelta
+from app.channel_capabilities import OrderToolOutcome
+from test_wa_purchase_support import install_approved_wa_purchase
 from app.main import (
     ChatRequest,
     chat_with_agent,
@@ -11,6 +15,7 @@ from app.main import (
     GeminiMaxQuotaExhaustedError,
     GeminiServerUnavailableError,
     InferenceEngineError,
+    ProviderGenerationError,
     DEFAULT_FALLBACK_REPLY,
     DAILY_QUOTA_EXHAUSTED_REPLY,
     BufferedMessage,
@@ -48,20 +53,24 @@ class MockResponse:
 
 
 @pytest.mark.asyncio
-async def test_all_fcs_submit_order_direct_no_crash():
+@pytest.mark.parametrize("product_id,accepted", [
+    ("11111111-1111-4111-8111-111111111111", True), ("p-123", False)])
+async def test_all_fcs_submit_order_direct_no_crash(product_id, accepted):
     """
     Test 1: Non-regression for all_fcs crash (ERR-43B14D51).
     Gemini returns submit_order immediately on initial call.
-    Verifies no UnboundLocalError occurs and order is submitted.
+    Verifies no UnboundLocalError occurs. A valid owned UUID submits;
+    an invalid supplied identity cannot be replaced by the matching name.
     """
     fc = MockFunctionCall(
         name="submit_order",
         args={
-            "customer_name": "Redouane",
-            "phone_number": "0670112233",
-            "city": "Tanger",
-            "address": "Mesnana",
-            "items": [{"product_id": "p-123", "product_name": "MacBook Air M4", "quantity": 1, "agreed_unit_price": 12000}],
+            "customer_name": "Synthetic recipient",
+            "confirmation": dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False),
+            "phone_number": "0600000123",
+            "city": "Synthetic city",
+            "address": "Synthetic address",
+            "items": [{"product_id": product_id, "product_name": "MacBook Air M4", "quantity": 1, "agreed_unit_price": 12000}],
         },
     )
     initial_response = MockResponse(parts=[MockPart(function_call=fc)])
@@ -69,24 +78,42 @@ async def test_all_fcs_submit_order_direct_no_crash():
 
     chat_req = ChatRequest(
         seller_id="c4865f58-17cb-4fb8-a236-8eee3374adef",
-        user_id="212658957078",
+        user_id="212600000123",
+        conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
+        message_id="msg-direct-submit-1",
+        ai_epoch=1,
+        source_timestamp=1000,
         message="bghite MacBook Air M4 tanger",
     )
 
-    mock_cat = [{"id": "p-123", "name": "MacBook Air M4", "price": 12000.0}]
-    with patch("app.main.call_gemini_with_retry", side_effect=[initial_response, final_response]), \
-         patch("app.main.get_seller_catalog_context", new_callable=AsyncMock, return_value=(None, "laptops", [])), \
-         patch("app.main.get_active_orders_context", new_callable=AsyncMock, return_value=""), \
-         patch("app.main.postgres_db.get_seller_products", new_callable=AsyncMock, return_value=mock_cat), \
-         patch("app.main.submit_order_to_gateway", new_callable=AsyncMock, return_value="Order created successfully #ORD-101") as mock_submit, \
-         patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]), \
-         patch("app.main.redis_store.get_value", new_callable=AsyncMock, return_value=None), \
-         patch("app.main.redis_store.set_value", new_callable=AsyncMock):
+    mock_cat = [{"id": "11111111-1111-4111-8111-111111111111", "name": "MacBook Air M4", "price": 12000.0}]
+    with ExitStack() as stack:
+        stack.enter_context(patch("app.main.call_gemini_with_retry", side_effect=[initial_response, final_response]))
+        stack.enter_context(patch("app.main.get_seller_catalog_context", new_callable=AsyncMock, return_value=(None, "laptops", [])))
+        stack.enter_context(patch("app.main.get_active_orders_context", new_callable=AsyncMock, return_value=""))
+        lookup = stack.enter_context(patch("app.main.postgres_db.get_products_by_ids", new_callable=AsyncMock, return_value=mock_cat))
+        page = stack.enter_context(patch("app.main.postgres_db.get_seller_products", new_callable=AsyncMock))
+        install_approved_wa_purchase(stack, mock_cat)
+        mock_submit = stack.enter_context(patch(
+            "app.main.submit_order_to_gateway",
+            new_callable=AsyncMock,
+            return_value=OrderToolOutcome("تم تسجيل طلبك بنجاح!", outcome="SUCCESS"),
+        ))
+        stack.enter_context(patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]))
+        stack.enter_context(patch("app.main.redis_store.get_value", new_callable=AsyncMock, return_value=None))
+        stack.enter_context(patch("app.main.redis_store.set_value", new_callable=AsyncMock))
 
         result = await chat_with_agent(chat_req)
         assert result is not None
-        assert "تم تسجيل طلبك" in result["agent_reply"]
-        mock_submit.assert_awaited_once()
+        page.assert_not_awaited()
+        if accepted:
+            assert "تم تسجيل طلبك" in result["agent_reply"]
+            mock_submit.assert_awaited_once()
+            lookup.assert_awaited_once_with([product_id], chat_req.seller_id, strict=True)
+        else:
+            assert result["agent_reply"] and "تم تسجيل طلبك" not in result["agent_reply"]
+            mock_submit.assert_not_awaited()
+            lookup.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -95,8 +122,8 @@ async def test_fc_is_none_text_reply():
     Test 2: When Gemini returns plain text without tool calls (fc is None).
     Verifies that all_fcs is empty, no UnboundLocalError or NameError, and text is returned.
     """
-    text_part = MockPart(text='{"reply": "أهلاً بك، كيف يمكنني مساعدتك؟"}')
-    initial_response = MockResponse(parts=[text_part], text='{"reply": "أهلاً بك، كيف يمكنني مساعدتك؟"}')
+    text_part = MockPart(text='{"reply_text": "أهلاً بك، كيف يمكنني مساعدتك؟"}')
+    initial_response = MockResponse(parts=[text_part], text='{"reply_text": "أهلاً بك، كيف يمكنني مساعدتك؟"}')
 
     chat_req = ChatRequest(
         seller_id="c4865f58-17cb-4fb8-a236-8eee3374adef",
@@ -117,9 +144,8 @@ async def test_fc_is_none_text_reply():
 @pytest.mark.asyncio
 async def test_quota_exceptions_not_wrapped_in_inference_engine_error():
     """
-    Test 3: Quota errors (GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError)
-    must NOT be wrapped into InferenceEngineError in chat_with_agent.
-    Instead, a graceful fallback reply is returned so customer is answered immediately.
+    Legacy quota/deadline exceptions remain FAILED: only a typed transient
+    SDK failure may create the shared safe DEGRADED response.
     """
     chat_req = ChatRequest(
         seller_id="c4865f58-17cb-4fb8-a236-8eee3374adef",
@@ -132,16 +158,16 @@ async def test_quota_exceptions_not_wrapped_in_inference_engine_error():
          patch("app.main.get_active_orders_context", new_callable=AsyncMock, return_value=""), \
          patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]):
 
-        result = await chat_with_agent(chat_req)
-        assert result["agent_reply"] == DEFAULT_FALLBACK_REPLY
+        with pytest.raises(ProviderGenerationError) as error:
+            await chat_with_agent(chat_req)
+        assert error.value.failure_category == "QUOTA_OR_DEADLINE"
 
 
 @pytest.mark.asyncio
 async def test_daily_quota_guard_graceful_cutoff():
     """
-    Test 4: When AI_PROVIDER_MAX_RPD is reached, check_and_increment_daily_quota
-    raises GeminiDailyQuotaExceededError immediately, and chat_with_agent returns
-    DAILY_QUOTA_EXHAUSTED_REPLY without burning any retries.
+    The local daily guard stops before provider traffic. It is a terminal
+    DAILY_QUOTA failure, not a short-lived provider outage or normal success.
     """
     with patch("app.main.AI_PROVIDER_MAX_RPD", 10), \
          patch("app.main.dashboard_redis.incr", new_callable=AsyncMock, return_value=11), \
@@ -162,8 +188,9 @@ async def test_daily_quota_guard_graceful_cutoff():
          patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]), \
          patch("app.main.redis_store.client.set", new_callable=AsyncMock, return_value=True):
 
-        result = await chat_with_agent(chat_req)
-        assert result["agent_reply"] == DAILY_QUOTA_EXHAUSTED_REPLY
+        with pytest.raises(ProviderGenerationError) as error:
+            await chat_with_agent(chat_req)
+        assert error.value.failure_category == "DAILY_QUOTA"
 
 
 @pytest.mark.asyncio
@@ -220,12 +247,54 @@ async def test_replay_dlq_purges_both_dedup_key_families():
 
     await purge_dedup_keys(mock_redis, seller_id, message_id)
 
+    import hashlib
+    digest = hashlib.sha256(message_id.encode("utf-8")).hexdigest()
+
     mock_redis.delete.assert_awaited_once_with(
-        f"chat:processed:{message_id}",
+        f"chat:processed:WHATSAPP:{seller_id}:{digest}",
         f"smarttijara:dedup:msg:{seller_id}:{message_id}",
-        f"smarttijara:webhook:processed:{message_id}",
-        f"smarttijara:webhook:processing:{message_id}",
+        f"smarttijara:webhook:processed:{seller_id}:WHATSAPP:{digest}",
+        f"smarttijara:webhook:processing:{seller_id}:WHATSAPP:{digest}",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("envelope_channel,message_channel", [
+    ("INSTAGRAM", "INSTAGRAM"), (None, "INSTAGRAM"), ("UNKNOWN", None),
+])
+async def test_whatsapp_replay_never_downgrades_other_channels_even_when_forced(force, envelope_channel, message_channel):
+    source = {"message_id": "synthetic-provider-source", "type": "text", "content": "synthetic-content"}
+    if message_channel:
+        source["channel"] = message_channel
+    entry = {"seller_id": "c4865f58-17cb-4fb8-a236-8eee3374adef",
+             "raw_messages": json.dumps([source])}
+    if envelope_channel:
+        entry["channel"] = envelope_channel
+    redis = AsyncMock()
+    redis.xrange.return_value = [("1000000-0", entry)]
+
+    result = await run_replay(redis, None, force=force)
+
+    assert result["replayed_count"] == 0
+    assert result["skipped_channel_count"] == 1
+    redis.delete.assert_not_awaited()
+    redis.xadd.assert_not_awaited()
+    redis.xdel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_replay_dedup_cleanup_cannot_delete_another_seller_or_legacy_global_keys():
+    redis = AsyncMock()
+    sellers = ["c4865f58-17cb-4fb8-a236-8eee3374adef", "ba4fb482-5acc-4c21-9086-e093666814d1"]
+    for seller in sellers:
+        await purge_dedup_keys(redis, seller, "same-provider-id")
+    first, second = [set(call.args) for call in redis.delete.await_args_list]
+    assert first.isdisjoint(second)
+    assert all(sellers[0] in key for key in first)
+    assert all(sellers[1] in key for key in second)
+    assert "chat:processed:same-provider-id" not in first | second
+    assert "smarttijara:webhook:processed:same-provider-id" not in first | second
 
 
 @pytest.mark.asyncio
@@ -287,27 +356,17 @@ async def test_ambiguous_name_match_rejects():
 
 
 @pytest.mark.asyncio
-async def test_discount_exceeded_rejects_without_clamping():
-    """
-    Test 9: Excessive discount rejection.
-    If requested discount > 15%, reject with DISCOUNT_EXCEEDED (no silent clamping).
-    """
+async def test_requested_discount_is_preserved_for_authoritative_java_validation():
+    """The adapter resolves identity; the shared Java service owns discount policy."""
     from app.main import resolve_and_anchor_order_items
-
     seller_id = "c4865f58-17cb-4fb8-a236-8eee3374adef"
-    mock_catalog = [
-        {"id": "uuid-cpu", "name": "Processeur AMD Ryzen 5 5600X", "price": 1850.0}
-    ]
-
-    raw_items = [
-        {"product_name": "Ryzen 5 5600X", "quantity": 1, "agreed_unit_price": 1300.0}  # ~29.7% discount
-    ]
-
+    mock_catalog = [{"id": "uuid-cpu", "name": "Processeur AMD Ryzen 5 5600X", "price": 1850.0}]
+    raw_items = [{"product_name": "Ryzen 5 5600X", "quantity": 1, "agreed_unit_price": 1300.0}]
     with patch("app.main.postgres_db.get_seller_products", new_callable=AsyncMock, return_value=mock_catalog):
-        res = await resolve_and_anchor_order_items(seller_id, raw_items, max_discount_pct=0.15)
-        assert res["outcome"] == "DISCOUNT_EXCEEDED"
-        assert res["discount_pct"] == 29
-        assert "تتجاوز الحد الأقصى" in res["error_msg"]
+        result = await resolve_and_anchor_order_items(seller_id, raw_items)
+    assert result["outcome"] == "SUCCESS"
+    assert result["items"][0]["agreedUnitPrice"] == "1300.00"
+    assert result["items"][0]["catalog_price"] == 1850.0
 
 
 @pytest.mark.asyncio
@@ -325,6 +384,7 @@ async def test_mono_fields_normalization():
         name="submit_order",
         args={
             "customer_name": "Karim",
+            "confirmation": dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False),
             "phone_number": "0661223344",
             "city": "Casablanca",
             "address": "Maarif",
@@ -339,17 +399,27 @@ async def test_mono_fields_normalization():
     chat_req = ChatRequest(
         seller_id=seller_id,
         user_id="212661223344",
+        conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
+        message_id="msg-mono-1",
+        ai_epoch=1,
+        source_timestamp=1000,
         message="Bghit 2 MacBook Air M4 Casablanca Maarif Karim 0661223344",
     )
 
-    with patch("app.main.call_gemini_with_retry", side_effect=[initial_response, final_response]), \
-         patch("app.main.get_seller_catalog_context", new_callable=AsyncMock, return_value=(None, "laptops", [])), \
-         patch("app.main.get_active_orders_context", new_callable=AsyncMock, return_value=""), \
-         patch("app.main.postgres_db.get_seller_products", new_callable=AsyncMock, return_value=mock_catalog), \
-         patch("app.main.submit_order_to_gateway", new_callable=AsyncMock, return_value="Order created #CMD-11") as mock_submit, \
-         patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]), \
-         patch("app.main.redis_store.get_value", new_callable=AsyncMock, return_value=None), \
-         patch("app.main.redis_store.set_value", new_callable=AsyncMock):
+    with ExitStack() as stack:
+        stack.enter_context(patch("app.main.call_gemini_with_retry", side_effect=[initial_response, final_response]))
+        stack.enter_context(patch("app.main.get_seller_catalog_context", new_callable=AsyncMock, return_value=(None, "laptops", [])))
+        stack.enter_context(patch("app.main.get_active_orders_context", new_callable=AsyncMock, return_value=""))
+        stack.enter_context(patch("app.main.postgres_db.get_seller_products", new_callable=AsyncMock, return_value=mock_catalog))
+        install_approved_wa_purchase(stack, mock_catalog)
+        mock_submit = stack.enter_context(patch(
+            "app.main.submit_order_to_gateway",
+            new_callable=AsyncMock,
+            return_value=OrderToolOutcome("Order created #CMD-11", outcome="SUCCESS"),
+        ))
+        stack.enter_context(patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]))
+        stack.enter_context(patch("app.main.redis_store.get_value", new_callable=AsyncMock, return_value=None))
+        stack.enter_context(patch("app.main.redis_store.set_value", new_callable=AsyncMock))
 
         result = await chat_with_agent(chat_req)
         assert result is not None
@@ -357,10 +427,10 @@ async def test_mono_fields_normalization():
         call_kwargs = mock_submit.call_args.kwargs
         items = call_kwargs["items"]
         assert len(items) == 1
-        assert items[0]["productId"] == "dfc1efb4-28b9-42b0-804d-9971f96ec441"
-        assert items[0]["productName"] == "MacBook Air M4"
+        assert items[0]["product_id"] == "dfc1efb4-28b9-42b0-804d-9971f96ec441"
+        assert items[0]["product_name"] == "MacBook Air M4"
         assert items[0]["quantity"] == 2
-        assert items[0]["agreedUnitPrice"] == 12500.0
+        assert items[0]["agreed_unit_price"] == "12500.00"
 
 
 @pytest.mark.asyncio
@@ -382,6 +452,7 @@ async def test_5_item_pc_order_anchored_and_submitted():
         name="submit_order",
         args={
             "customer_name": "Hamza",
+            "confirmation": dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False),
             "phone_number": "0658957078",
             "city": "Tangier",
             "address": "Centre Ville",
@@ -400,17 +471,27 @@ async def test_5_item_pc_order_anchored_and_submitted():
     chat_req = ChatRequest(
         seller_id=seller_id,
         user_id="212658957078",
+        conversation_id="44cfdd4f-5bd9-4e38-9fa5-7346bcebc2df",
+        message_id="msg-pc-5-items",
+        ai_epoch=1,
+        source_timestamp=1000,
         message="Bghit tjemmi3a PC: Ryzen 5 5600X, RTX 3060, RAM Corsair 16Go, SSD Samsung 980 1To, Boitier Corsair 4000D",
     )
 
-    with patch("app.main.call_gemini_with_retry", side_effect=[initial_response, final_response]), \
-         patch("app.main.get_seller_catalog_context", new_callable=AsyncMock, return_value=(None, "pc", [])), \
-         patch("app.main.get_active_orders_context", new_callable=AsyncMock, return_value=""), \
-         patch("app.main.postgres_db.get_seller_products", new_callable=AsyncMock, return_value=mock_catalog), \
-         patch("app.main.submit_order_to_gateway", new_callable=AsyncMock, return_value="Order created #CMD-12") as mock_submit, \
-         patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]), \
-         patch("app.main.redis_store.get_value", new_callable=AsyncMock, return_value=None), \
-         patch("app.main.redis_store.set_value", new_callable=AsyncMock):
+    with ExitStack() as stack:
+        stack.enter_context(patch("app.main.call_gemini_with_retry", side_effect=[initial_response, final_response]))
+        stack.enter_context(patch("app.main.get_seller_catalog_context", new_callable=AsyncMock, return_value=(None, "pc", [])))
+        stack.enter_context(patch("app.main.get_active_orders_context", new_callable=AsyncMock, return_value=""))
+        stack.enter_context(patch("app.main.postgres_db.get_seller_products", new_callable=AsyncMock, return_value=mock_catalog))
+        wa_stub = install_approved_wa_purchase(stack, mock_catalog)
+        mock_submit = stack.enter_context(patch(
+            "app.main.submit_order_to_gateway",
+            new_callable=AsyncMock,
+            return_value=OrderToolOutcome("Order created #CMD-12", outcome="SUCCESS"),
+        ))
+        stack.enter_context(patch("app.main.redis_store.get_history", new_callable=AsyncMock, return_value=[]))
+        stack.enter_context(patch("app.main.redis_store.get_value", new_callable=AsyncMock, return_value=None))
+        stack.enter_context(patch("app.main.redis_store.set_value", new_callable=AsyncMock))
 
         result = await chat_with_agent(chat_req)
         assert result is not None
@@ -419,11 +500,12 @@ async def test_5_item_pc_order_anchored_and_submitted():
         items = call_kwargs["items"]
         assert len(items) == 5
 
-        total_mad = sum(item["agreedUnitPrice"] * item["quantity"] for item in items)
-        assert total_mad == 7950.0  # Exact sum: 1850 + 3600 + 550 + 850 + 1100
+        # No invented price or Python-computed total sent to quote; Java owns pricing.
+        assert wa_stub.quote_posts
+        assert all(item.get("agreedUnitPrice") is None for item in wa_stub.quote_posts[-1]["items"])
 
         # Verify all 5 UUIDs are present and match
-        item_uuids = [it["productId"] for it in items]
+        item_uuids = [it["product_id"] for it in items]
         for expected_prod in mock_catalog:
             assert expected_prod["id"] in item_uuids
 

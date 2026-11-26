@@ -1,8 +1,8 @@
 x-firecrawl-common-env: &firecrawl-common-env
   ENV: ${FIRECRAWL_ENV:-local}
   HOST: "0.0.0.0"
-  REDIS_URL: "redis://:${FIRECRAWL_REDIS_PASSWORD:-}@firecrawl-redis:6379"
-  REDIS_RATE_LIMIT_URL: "redis://:${FIRECRAWL_REDIS_PASSWORD:-}@firecrawl-redis:6379"
+  REDIS_URL: "redis://:${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}@firecrawl-redis:6379"
+  REDIS_RATE_LIMIT_URL: "redis://:${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}@firecrawl-redis:6379"
   PLAYWRIGHT_MICROSERVICE_URL: "http://firecrawl-playwright:3000/scrape"
   USE_DB_AUTHENTICATION: ${FIRECRAWL_USE_DB_AUTHENTICATION:-false}
   NUM_WORKERS: ${FIRECRAWL_NUM_WORKERS_PER_QUEUE:-4}
@@ -11,14 +11,14 @@ x-firecrawl-common-env: &firecrawl-common-env
   BROWSER_POOL_SIZE: ${FIRECRAWL_BROWSER_POOL_SIZE:-12}
   MAX_CPU: ${FIRECRAWL_MAX_CPU:-0.80}
   MAX_RAM: ${FIRECRAWL_MAX_RAM:-0.80}
-  BULL_AUTH_KEY: ${FIRECRAWL_BULL_AUTH_KEY:-}
+  BULL_AUTH_KEY: ${FIRECRAWL_BULL_AUTH_KEY:-firecrawl-bull-change-me}
   POSTGRES_HOST: firecrawl-nuq-postgres
   POSTGRES_PORT: "5432"
   POSTGRES_USER: ${FIRECRAWL_POSTGRES_USER:-firecrawl}
-  POSTGRES_PASSWORD: ${FIRECRAWL_POSTGRES_PASSWORD:-}
+  POSTGRES_PASSWORD: ${FIRECRAWL_POSTGRES_PASSWORD:-firecrawl_postgres_change_me}
   POSTGRES_DB: ${FIRECRAWL_POSTGRES_DB:-firecrawl}
   POSTGRES_DATABASE: ${FIRECRAWL_POSTGRES_DB:-firecrawl}
-  NUQ_RABBITMQ_URL: "amqp://${FIRECRAWL_RABBITMQ_USER:-firecrawl}:${FIRECRAWL_RABBITMQ_PASSWORD:-}@firecrawl-rabbitmq:5672"
+  NUQ_RABBITMQ_URL: "amqp://${FIRECRAWL_RABBITMQ_USER:-firecrawl}:${FIRECRAWL_RABBITMQ_PASSWORD:-firecrawl_rabbitmq_change_me}@firecrawl-rabbitmq:5672"
   PROXY_SERVER: ${FIRECRAWL_PROXY_SERVER:-}
   PROXY_USERNAME: ${FIRECRAWL_PROXY_USERNAME:-}
   PROXY_PASSWORD: ${FIRECRAWL_PROXY_PASSWORD:-}
@@ -32,68 +32,15 @@ x-firecrawl-node-security: &firecrawl-node-security
 
 services:
 
-  # Compose interpolates even disabled profiles. Validate optional secrets only
-  # when their profile starts, before any service can use upstream defaults.
-  crawl-secrets:
-    profiles: [crawl]
-    image: alpine:3.23
-    restart: "no"
-    network_mode: none
-    environment:
-      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
-      FIRECRAWL_BULL_AUTH_KEY: ${FIRECRAWL_BULL_AUTH_KEY:-}
-      FIRECRAWL_REDIS_PASSWORD: ${FIRECRAWL_REDIS_PASSWORD:-}
-      FIRECRAWL_POSTGRES_PASSWORD: ${FIRECRAWL_POSTGRES_PASSWORD:-}
-      FIRECRAWL_RABBITMQ_PASSWORD: ${FIRECRAWL_RABBITMQ_PASSWORD:-}
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        : "$${FIRECRAWL_API_KEY:?FIRECRAWL_API_KEY must be configured}"
-        : "$${FIRECRAWL_BULL_AUTH_KEY:?FIRECRAWL_BULL_AUTH_KEY must be configured}"
-        : "$${FIRECRAWL_REDIS_PASSWORD:?FIRECRAWL_REDIS_PASSWORD must be configured}"
-        : "$${FIRECRAWL_POSTGRES_PASSWORD:?FIRECRAWL_POSTGRES_PASSWORD must be configured}"
-        : "$${FIRECRAWL_RABBITMQ_PASSWORD:?FIRECRAWL_RABBITMQ_PASSWORD must be configured}"
-
-  observability-secrets:
-    image: alpine:3.23
-    profiles: [observability]
-    restart: "no"
-    network_mode: none
-    environment:
-      LANGFUSE_DB_PASSWORD: ${LANGFUSE_DB_PASSWORD:-}
-      LANGFUSE_NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-}
-      LANGFUSE_SALT: ${LANGFUSE_SALT:-}
-      LANGFUSE_ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-}
-      LANGFUSE_CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-}
-      LANGFUSE_MINIO_ROOT_USER: ${LANGFUSE_MINIO_ROOT_USER:-}
-      LANGFUSE_MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_ROOT_PASSWORD:-}
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        : "$${LANGFUSE_DB_PASSWORD:?LANGFUSE_DB_PASSWORD must be configured}"
-        : "$${LANGFUSE_NEXTAUTH_SECRET:?LANGFUSE_NEXTAUTH_SECRET must be configured}"
-        : "$${LANGFUSE_SALT:?LANGFUSE_SALT must be configured}"
-        : "$${LANGFUSE_ENCRYPTION_KEY:?LANGFUSE_ENCRYPTION_KEY must be configured}"
-        : "$${LANGFUSE_CLICKHOUSE_PASSWORD:?LANGFUSE_CLICKHOUSE_PASSWORD must be configured}"
-        : "$${LANGFUSE_MINIO_ROOT_USER:?LANGFUSE_MINIO_ROOT_USER must be configured}"
-        : "$${LANGFUSE_MINIO_ROOT_PASSWORD:?LANGFUSE_MINIO_ROOT_PASSWORD must be configured}"
-        test "$${#LANGFUSE_NEXTAUTH_SECRET}" -ge 32
-        test "$${#LANGFUSE_SALT}" -ge 32
-        test "$${#LANGFUSE_MINIO_ROOT_PASSWORD}" -ge 16
-        test "$${#LANGFUSE_ENCRYPTION_KEY}" -eq 64
-        case "$$LANGFUSE_ENCRYPTION_KEY" in *[!0-9a-fA-F]*) exit 1;; esac
-
   postgres:
     image: pgvector/pgvector:pg15
     container_name: smarttijara_postgres
     restart: unless-stopped
     env_file: .env
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be configured}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be configured}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./postgres-init:/docker-entrypoint-initdb.d
@@ -102,7 +49,7 @@ services:
     networks:
       - smarttijara_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER must be configured} -d ${POSTGRES_DB:?POSTGRES_DB must be configured}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -118,7 +65,7 @@ services:
     image: redis:7.2.5-alpine3.20
     container_name: smarttijara_redis
     restart: unless-stopped
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
     ports:
@@ -126,7 +73,7 @@ services:
     networks:
       - smarttijara_network
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -141,8 +88,8 @@ services:
     env_file: .env
     environment:
       ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
+      MESSAGE_DEBOUNCE_SECONDS: ${MESSAGE_DEBOUNCE_SECONDS:-7}
       AI_SERVICE_ROLE: api
-      ENVIRONMENT: ${ENVIRONMENT:-development}
       UVICORN_WORKERS: ${AI_API_WORKERS:-1}
       AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-4}
       AI_PROVIDER_MAX_RPD: ${AI_PROVIDER_MAX_RPD:-0}
@@ -157,28 +104,31 @@ services:
       STREAM_METRICS_INTERVAL_SECONDS: ${STREAM_METRICS_INTERVAL_SECONDS:-30.0}
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
-      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}@redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       MOCK_DELIVERY_MODE: ${ENABLE_MOCK_DELIVERY_MODE:-false}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be configured}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be configured}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
       USE_PGVECTOR: "true"   # أو DUAL_WRITE حسب المرحلة
       FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-http://firecrawl-gateway:8080}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
-      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?EVOLUTION_API_KEY must be configured}
-      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-server:3000}
-      LANGFUSE_HOST: ${LANGFUSE_BASE_URL:-http://langfuse-server:3000}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
+      LANGFUSE_BASE_URL: "http://langfuse-server:3000"
+      LANGFUSE_HOST: "http://langfuse-server:3000"
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_FLUSH_AT: ${LANGFUSE_FLUSH_AT:-32}
       LANGFUSE_FLUSH_INTERVAL: ${LANGFUSE_FLUSH_INTERVAL:-1.0}
       LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-false}
-      SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:?SMARTTIJARA_INTERNAL_API_SECRET must be configured}
+      SMARTTIJARA_DASHBOARD_AUTH_REQUIRED: "${SMARTTIJARA_DASHBOARD_AUTH_REQUIRED:-true}"
+      SMARTTIJARA_SECURITY_JWT_SECRET: "${SMARTTIJARA_SECURITY_JWT_SECRET:?Set SMARTTIJARA_SECURITY_JWT_SECRET}"
+      SMARTTIJARA_SECURITY_JWT_ISSUER: "${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}"
+      SMARTTIJARA_INTERNAL_API_SECRET: "${SMARTTIJARA_INTERNAL_API_SECRET:?Set SMARTTIJARA_INTERNAL_API_SECRET}"
       SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
     ports:
       - "127.0.0.1:8001:8001"
@@ -203,8 +153,8 @@ services:
     env_file: .env
     environment:
       ONNXRUNTIME_DISABLE_CPUINFO_WARNING: "1"
+      MESSAGE_DEBOUNCE_SECONDS: ${MESSAGE_DEBOUNCE_SECONDS:-7}
       AI_SERVICE_ROLE: workers
-      ENVIRONMENT: ${ENVIRONMENT:-development}
       UVICORN_WORKERS: 1
       AI_PROVIDER_CONCURRENCY: ${AI_PROVIDER_CONCURRENCY:-4}
       AI_PROVIDER_MAX_RPD: ${AI_PROVIDER_MAX_RPD:-0}
@@ -223,28 +173,31 @@ services:
       GUARDIAN_MAX_KEYS_PER_TICK: ${GUARDIAN_MAX_KEYS_PER_TICK:-500}
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
-      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}@redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       MOCK_DELIVERY_MODE: ${ENABLE_MOCK_DELIVERY_MODE:-false}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be configured}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be configured}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
       USE_PGVECTOR: "true"
       FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-http://firecrawl-gateway:8080}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
-      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?EVOLUTION_API_KEY must be configured}
-      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-server:3000}
-      LANGFUSE_HOST: ${LANGFUSE_BASE_URL:-http://langfuse-server:3000}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
+      LANGFUSE_BASE_URL: "http://langfuse-server:3000"
+      LANGFUSE_HOST: "http://langfuse-server:3000"
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_FLUSH_AT: ${LANGFUSE_FLUSH_AT:-32}
       LANGFUSE_FLUSH_INTERVAL: ${LANGFUSE_FLUSH_INTERVAL:-1.0}
       LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-false}
-      SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:?SMARTTIJARA_INTERNAL_API_SECRET must be configured}
+      SMARTTIJARA_DASHBOARD_AUTH_REQUIRED: "${SMARTTIJARA_DASHBOARD_AUTH_REQUIRED:-true}"
+      SMARTTIJARA_SECURITY_JWT_SECRET: "${SMARTTIJARA_SECURITY_JWT_SECRET:?Set SMARTTIJARA_SECURITY_JWT_SECRET}"
+      SMARTTIJARA_SECURITY_JWT_ISSUER: "${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}"
+      SMARTTIJARA_INTERNAL_API_SECRET: "${SMARTTIJARA_INTERNAL_API_SECRET:?Set SMARTTIJARA_INTERNAL_API_SECRET}"
       SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
     networks:
       - smarttijara_network
@@ -262,35 +215,50 @@ services:
     build:
       context: ./api-gateway
       dockerfile: Dockerfile
-      network: host
     container_name: smarttijara_api_gateway
     restart: unless-stopped
     env_file: .env
     environment:
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be configured}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be configured}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://fastapi:8001}
       FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-http://firecrawl-gateway:8080}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
-      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?EVOLUTION_API_KEY must be configured}
-      EVOLUTION_WEBHOOK_SECRET: ${EVOLUTION_WEBHOOK_SECRET:?EVOLUTION_WEBHOOK_SECRET must be configured}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
+      EVOLUTION_WEBHOOK_SECRET: ${EVOLUTION_WEBHOOK_SECRET}
       SMARTTIJARA_GATEWAY_WEBHOOK_URL: ${SMARTTIJARA_GATEWAY_WEBHOOK_URL:-http://api-gateway:8080}
       SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK: ${SMARTTIJARA_EVOLUTION_AUTO_WEBHOOK:-true}
-      SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET:?SMARTTIJARA_SECURITY_JWT_SECRET must be configured}
+      SMARTTIJARA_SECURITY_JWT_SECRET: ${SMARTTIJARA_SECURITY_JWT_SECRET}
       SMARTTIJARA_SECURITY_JWT_ISSUER: ${SMARTTIJARA_SECURITY_JWT_ISSUER:-smarttijara}
+      SMARTTIJARA_AUTH_COOKIE_SECURE: ${SMARTTIJARA_AUTH_COOKIE_SECURE:-false}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      IG_ENABLED: ${IG_ENABLED:-false}
+      IG_STORIES_ENABLED: ${IG_STORIES_ENABLED:-false}
+      IG_APP_ID: ${IG_APP_ID:-}
+      IG_APP_SECRET: ${IG_APP_SECRET:-}
+      IG_GRAPH_API_VERSION: ${IG_GRAPH_API_VERSION:-}
+      IG_REDIRECT_URI: ${IG_REDIRECT_URI:-}
+      IG_SETTINGS_URI: ${IG_SETTINGS_URI:-http://localhost:3000/dashboard/settings}
+      IG_WEBHOOK_VERIFY_TOKEN: ${IG_WEBHOOK_VERIFY_TOKEN:-}
+      IG_UNIFIED_ENABLED: ${IG_UNIFIED_ENABLED:-false}
+      IG_META_APP_ID: ${IG_META_APP_ID:-}
+      IG_META_APP_SECRET: ${IG_META_APP_SECRET:-${META_APP_SECRET:-}}
+      IG_UNIFIED_CONFIG_ID: ${IG_UNIFIED_CONFIG_ID:-}
+      IG_UNIFIED_GRAPH_API_VERSION: ${IG_UNIFIED_GRAPH_API_VERSION:-v26.0}
+      IG_UNIFIED_NON_EXPIRING_TOKENS: ${IG_UNIFIED_NON_EXPIRING_TOKENS:-false}
+      IG_UNIFIED_SOURCE_ROUTING_VERIFIED: ${IG_UNIFIED_SOURCE_ROUTING_VERIFIED:-false}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      IG_ENCRYPTION_KEY: ${IG_ENCRYPTION_KEY:-}
       SMARTTIJARA_FRONTEND_URL: ${SMARTTIJARA_FRONTEND_URL:-http://localhost:3000}
-      SMARTTIJARA_AUTH_COOKIE_SECURE: ${SMARTTIJARA_AUTH_COOKIE_SECURE:-false}
-      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
-      SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:?SMARTTIJARA_INTERNAL_API_SECRET must be configured}
+      SMARTTIJARA_INTERNAL_API_SECRET: "${SMARTTIJARA_INTERNAL_API_SECRET:?Set SMARTTIJARA_INTERNAL_API_SECRET}"
       SMARTTIJARA_INTERNAL_API_HEADER: ${SMARTTIJARA_INTERNAL_API_HEADER:-X-SmartTijara-Internal-Secret}
       MOCK_DELIVERY_MODE: ${ENABLE_MOCK_DELIVERY_MODE:-false}
       JAVA_OPTS: "-XX:MaxGCPauseMillis=50 -XX:+UseG1GC"
@@ -317,42 +285,31 @@ services:
     environment:
       PGHOST: postgres
       PGPORT: 5432
-      PGUSER: ${POSTGRES_USER:?POSTGRES_USER must be configured}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
-      PGDATABASE: ${POSTGRES_DB:?POSTGRES_DB must be configured}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
     volumes:
       - ./scripts/db/ensure_vector_index.sh:/usr/local/bin/ensure_vector_index.sh:ro
     command: ["bash", "/usr/local/bin/ensure_vector_index.sh"]
     networks:
       - smarttijara_network
     depends_on:
-      api-gateway:
-        condition: service_healthy
       postgres:
         condition: service_healthy
 
   web-widget:
     build:
       context: ./web-widget
-      network: host
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
-        NEXT_PUBLIC_AI_API_URL: ${NEXT_PUBLIC_AI_API_URL:-http://localhost:8001}
     container_name: smarttijara_web_widget
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     networks:
       - smarttijara_network
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 30s
     depends_on:
-      api-gateway:
-        condition: service_healthy
+      - api-gateway
   evolution:
     image: evoapicloud/evolution-api:v2.3.7
     container_name: smarttijara_evolution
@@ -362,9 +319,9 @@ services:
     environment:
       - SERVER_URL=http://localhost:8082
       - AUTHENTICATION_TYPE=apikey
-      - AUTHENTICATION_API_KEY=${EVOLUTION_API_KEY:?EVOLUTION_API_KEY must be configured}
+      - AUTHENTICATION_API_KEY=${EVOLUTION_API_KEY}
       - DATABASE_PROVIDER=postgresql
-      - DATABASE_CONNECTION_URI=postgresql://${POSTGRES_USER:?POSTGRES_USER must be configured}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be configured}?schema=evolution_v2
+      - DATABASE_CONNECTION_URI=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=evolution_v2
       - DATABASE_SAVE_DATA_INSTANCE=true
       - DATABASE_SAVE_DATA_NEW_MESSAGE=true
       - DATABASE_SAVE_MESSAGE_UPDATE=true
@@ -373,7 +330,7 @@ services:
       - DATABASE_SAVE_DATA_LABELS=true
       - DATABASE_SAVE_DATA_HISTORIC=true
       - CACHE_REDIS_ENABLED=true
-      - CACHE_REDIS_URI=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}@redis:6379/1
+      - CACHE_REDIS_URI=redis://:${REDIS_PASSWORD}@redis:6379/1
     volumes:
       - evolution_instances_v2:/evolution/instances
       - evolution_store_v2:/evolution/store
@@ -392,12 +349,11 @@ services:
           memory: 1024M
 
   firecrawl-gateway:
-    profiles: [crawl]
     image: nginx:1.27-alpine
     container_name: smarttijara_firecrawl_gateway
     restart: unless-stopped
     environment:
-      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-fc-local-change-me}
     entrypoint: ["/bin/sh", "-c"]
     command: 
       - |
@@ -462,7 +418,6 @@ services:
           pids: 128
 
   firecrawl-api:
-    profiles: [crawl]
     <<: *firecrawl-node-security
     image: ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG:-latest}
     container_name: smarttijara_firecrawl_api
@@ -499,7 +454,6 @@ services:
           pids: 512
 
   firecrawl-worker:
-    profiles: [crawl]
     <<: *firecrawl-node-security
     image: ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -536,7 +490,6 @@ services:
           pids: 512
 
   firecrawl-nuq-worker:
-    profiles: [crawl]
     <<: *firecrawl-node-security
     image: ghcr.io/firecrawl/firecrawl:${FIRECRAWL_IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -574,21 +527,17 @@ services:
           memory: ${FIRECRAWL_NUQ_WORKER_MEMORY:-1024M}
           pids: 512
   langfuse-postgres:
-    profiles: [observability]
     image: postgres:15-alpine
     container_name: smarttijara_langfuse_db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${LANGFUSE_DB_USER:-langfuse_admin}
-      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:-}
-      POSTGRES_DB: ${LANGFUSE_DB_NAME:-langfuse_telemetry}
+      POSTGRES_USER: ${LANGFUSE_POSTGRES_USER:-langfuse_admin}
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:?Set LANGFUSE_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${LANGFUSE_POSTGRES_DB:-langfuse_telemetry}
     volumes:
       - langfuse_postgres_data:/var/lib/postgresql/data
     networks:
       - smarttijara_network
-    depends_on:
-      observability-secrets:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -596,21 +545,17 @@ services:
       retries: 5
 
   clickhouse:
-    profiles: [observability]
     image: clickhouse/clickhouse-server:24.3-alpine
     container_name: smarttijara_langfuse_ch
     restart: unless-stopped
     environment:
-      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-default}
-      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-}
-      CLICKHOUSE_DB: ${LANGFUSE_CLICKHOUSE_DB:-default}
+      - CLICKHOUSE_USER=${LANGFUSE_CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${LANGFUSE_CLICKHOUSE_PASSWORD:?Set LANGFUSE_CLICKHOUSE_PASSWORD}
+      - CLICKHOUSE_DB=default
     volumes:
       - langfuse_clickhouse_data:/var/lib/clickhouse
     networks:
       - smarttijara_network
-    depends_on:
-      observability-secrets:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --user \"$${CLICKHOUSE_USER}\" --password \"$${CLICKHOUSE_PASSWORD}\" --query 'SELECT 1'"]
       interval: 10s
@@ -619,88 +564,69 @@ services:
       start_period: 40s
 
   langfuse-minio:
-    profiles: [observability]
-    # Upstream removed public prebuilt images; build the pinned official source.
-    build:
-      context: ./infrastructure/minio
-    image: smarttijara/minio:RELEASE.2025-10-15T17-29-55Z
-    pull_policy: build
+    image: minio/minio:latest
     container_name: smarttijara_langfuse_s3
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${LANGFUSE_MINIO_ROOT_USER:-}
-      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_ROOT_PASSWORD:-}
+      MINIO_ROOT_USER: ${LANGFUSE_MINIO_ROOT_USER:-minio_admin_user}
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_ROOT_PASSWORD:?Set LANGFUSE_MINIO_ROOT_PASSWORD}
     volumes:
       - langfuse_minio_data:/data
     networks:
       - smarttijara_network
-    depends_on:
-      observability-secrets:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://localhost:9000/minio/health/ready"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 20s
 
   langfuse-minio-init:
-    profiles: [observability]
-    # Maintained official AWS CLI v2, using the MinIO-compatible S3 API.
-    image: public.ecr.aws/aws-cli/aws-cli:2.37.8
+    image: minio/mc:latest
     container_name: smarttijara_langfuse_s3_init
-    restart: "no"
-    environment:
-      AWS_ACCESS_KEY_ID: ${LANGFUSE_MINIO_ROOT_USER:-}
-      AWS_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:-}
-      AWS_DEFAULT_REGION: us-east-1
-      AWS_EC2_METADATA_DISABLED: "true"
-      AWS_MAX_ATTEMPTS: "1"
-      AWS_PAGER: ""
-      MINIO_ENDPOINT: http://langfuse-minio:9000
-      LANGFUSE_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
-    volumes:
-      - ./scripts/infra/init_langfuse_bucket.sh:/usr/local/bin/init_langfuse_bucket.sh:ro
-    entrypoint: ["/bin/sh", "/usr/local/bin/init_langfuse_bucket.sh"]
     depends_on:
-      langfuse-minio:
-        condition: service_healthy
+      - langfuse-minio
+    environment:
+      MINIO_ROOT_USER: ${LANGFUSE_MINIO_ROOT_USER:-minio_admin_user}
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_ROOT_PASSWORD:?Set LANGFUSE_MINIO_ROOT_PASSWORD}
     networks:
       - smarttijara_network
+    entrypoint: >
+      /bin/sh -c "
+      until (/usr/bin/mc alias set local_minio http://langfuse-minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\") do echo 'Waiting for MinIO...' && sleep 1; done;
+      /usr/bin/mc mb local_minio/langfuse || true;
+      exit 0;
+      "
 
   langfuse-server:
-    profiles: [observability]
     image: langfuse/langfuse:3
     container_name: smarttijara_langfuse_web
     restart: unless-stopped
     ports:
       - "127.0.0.1:3030:3000"
-    environment: &langfuse-environment
-      NODE_ENV: production
-      NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://localhost:3030}
-      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-}
-      SALT: ${LANGFUSE_SALT:-}
-      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-}
-      TELEMETRY_ENABLED: "false"
-      DATABASE_URL: postgresql://${LANGFUSE_DB_USER:-langfuse_admin}:${LANGFUSE_DB_PASSWORD:-}@langfuse-postgres:5432/${LANGFUSE_DB_NAME:-langfuse_telemetry}
-      CLICKHOUSE_CLUSTER_ENABLED: "false"
-      CLICKHOUSE_URL: http://clickhouse:8123
-      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-default}
-      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-}
-      CLICKHOUSE_MIGRATION_URL: clickhouse://${LANGFUSE_CLICKHOUSE_USER:-default}:${LANGFUSE_CLICKHOUSE_PASSWORD:-}@clickhouse:9000/${LANGFUSE_CLICKHOUSE_DB:-default}
-      REDIS_CONNECTION_STRING: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}@redis:6379/2
-      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
-      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
-      LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
-      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_MINIO_ROOT_USER:-}
-      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:-}
-      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+    environment:
+      - NODE_ENV=production
+      - NEXTAUTH_URL=http://localhost:3030
+      - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET:?Set LANGFUSE_NEXTAUTH_SECRET}
+      - SALT=${LANGFUSE_SALT:?Set LANGFUSE_SALT}
+      - ENCRYPTION_KEY=${LANGFUSE_ENCRYPTION_KEY:?Set LANGFUSE_ENCRYPTION_KEY}
+      - TELEMETRY_ENABLED=false
+      - LANGFUSE_INIT_ORG_ID=${LANGFUSE_INIT_ORG_ID:-}
+      - LANGFUSE_INIT_PROJECT_ID=${LANGFUSE_INIT_PROJECT_ID:-}
+      - LANGFUSE_INIT_PROJECT_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_INIT_PROJECT_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - DATABASE_URL=postgresql://${LANGFUSE_POSTGRES_USER:-langfuse_admin}:${LANGFUSE_POSTGRES_PASSWORD:?}@langfuse-postgres:5432/${LANGFUSE_POSTGRES_DB:-langfuse_telemetry}
+      - CLICKHOUSE_CLUSTER_ENABLED=false
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_USER=${LANGFUSE_CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${LANGFUSE_CLICKHOUSE_PASSWORD:?}
+      - CLICKHOUSE_MIGRATION_URL=clickhouse://${LANGFUSE_CLICKHOUSE_USER:-default}:${LANGFUSE_CLICKHOUSE_PASSWORD:?}@clickhouse:9000/default
+      - REDIS_CONNECTION_STRING=redis://:${REDIS_PASSWORD:?}@redis:6379/2
+
+      - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
+      - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://langfuse-minio:9000
+      - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1
+      - LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID=${LANGFUSE_MINIO_ROOT_USER:-minio_admin_user}
+      - LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=${LANGFUSE_MINIO_ROOT_PASSWORD:?}
+      - LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE=true
     networks:
       - smarttijara_network
     depends_on:
-      redis:
-        condition: service_healthy
       langfuse-postgres:
         condition: service_healthy
       clickhouse:
@@ -709,24 +635,32 @@ services:
         condition: service_completed_successfully
 
   langfuse-worker:
-    profiles: [observability]
     image: langfuse/langfuse-worker:3
     container_name: smarttijara_langfuse_worker
     restart: unless-stopped
-    environment: *langfuse-environment
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://${LANGFUSE_POSTGRES_USER:-langfuse_admin}:${LANGFUSE_POSTGRES_PASSWORD:?}@langfuse-postgres:5432/${LANGFUSE_POSTGRES_DB:-langfuse_telemetry}
+      - CLICKHOUSE_CLUSTER_ENABLED=false
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_USER=${LANGFUSE_CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${LANGFUSE_CLICKHOUSE_PASSWORD:?}
+      - REDIS_CONNECTION_STRING=redis://:${REDIS_PASSWORD:?}@redis:6379/2
+      - ENCRYPTION_KEY=${LANGFUSE_ENCRYPTION_KEY:?}
+
+      - LANGFUSE_S3_EVENT_UPLOAD_BUCKET=langfuse
+      - LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT=http://langfuse-minio:9000
+      - LANGFUSE_S3_EVENT_UPLOAD_REGION=us-east-1
+      - LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID=${LANGFUSE_MINIO_ROOT_USER:-minio_admin_user}
+      - LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=${LANGFUSE_MINIO_ROOT_PASSWORD:?}
+      - LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE=true
     networks:
       - smarttijara_network
     depends_on:
-      langfuse-server:
-        condition: service_started
-
+      - langfuse-server
   firecrawl-playwright:
-    profiles: [crawl]
     image: ghcr.io/firecrawl/playwright-service:${FIRECRAWL_PLAYWRIGHT_IMAGE_TAG:-latest}
     restart: unless-stopped
-    depends_on:
-      crawl-secrets:
-        condition: service_completed_successfully
     environment:
       PORT: "3000"
       MAX_CONCURRENT_PAGES: ${FIRECRAWL_PLAYWRIGHT_MAX_CONCURRENT_PAGES:-12}
@@ -762,21 +696,17 @@ services:
           pids: 1024
 
   firecrawl-redis:
-    profiles: [crawl]
     image: redis:7.2.5-alpine3.20
     container_name: smarttijara_firecrawl_redis
     restart: unless-stopped
-    depends_on:
-      crawl-secrets:
-        condition: service_completed_successfully
     environment:
-      FIRECRAWL_REDIS_PASSWORD: ${FIRECRAWL_REDIS_PASSWORD:-}
+      FIRECRAWL_REDIS_PASSWORD: ${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}
     command:
       - redis-server
       - --appendonly
       - "yes"
       - --requirepass
-      - ${FIRECRAWL_REDIS_PASSWORD:-}
+      - ${FIRECRAWL_REDIS_PASSWORD:-firecrawl_redis_change_me}
       - --maxmemory
       - ${FIRECRAWL_REDIS_MAXMEMORY:-512mb}
       - --maxmemory-policy
@@ -801,16 +731,12 @@ services:
           pids: 256
 
   firecrawl-rabbitmq:
-    profiles: [crawl]
     image: rabbitmq:3.13-alpine
     container_name: smarttijara_firecrawl_rabbitmq
     restart: unless-stopped
-    depends_on:
-      crawl-secrets:
-        condition: service_completed_successfully
     environment:
       RABBITMQ_DEFAULT_USER: ${FIRECRAWL_RABBITMQ_USER:-firecrawl}
-      RABBITMQ_DEFAULT_PASS: ${FIRECRAWL_RABBITMQ_PASSWORD:-}
+      RABBITMQ_DEFAULT_PASS: ${FIRECRAWL_RABBITMQ_PASSWORD:-firecrawl_rabbitmq_change_me}
       RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S ${FIRECRAWL_RABBITMQ_SCHEDULERS:-2}:2"
     volumes:
       - firecrawl_rabbitmq_data:/var/lib/rabbitmq
@@ -832,16 +758,12 @@ services:
           pids: 256
 
   firecrawl-nuq-postgres:
-    profiles: [crawl]
     image: postgres:16-alpine
     container_name: smarttijara_firecrawl_nuq_postgres
     restart: unless-stopped
-    depends_on:
-      crawl-secrets:
-        condition: service_completed_successfully
     environment:
       POSTGRES_USER: ${FIRECRAWL_POSTGRES_USER:-firecrawl}
-      POSTGRES_PASSWORD: ${FIRECRAWL_POSTGRES_PASSWORD:-}
+      POSTGRES_PASSWORD: ${FIRECRAWL_POSTGRES_PASSWORD:-firecrawl_postgres_change_me}
       POSTGRES_DB: ${FIRECRAWL_POSTGRES_DB:-firecrawl}
     volumes:
       - firecrawl_nuq_postgres_data:/var/lib/postgresql/data
@@ -850,7 +772,7 @@ services:
     networks:
       - smarttijara_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:?POSTGRES_USER must be configured} -d $${POSTGRES_DB:?POSTGRES_DB must be configured} -h 127.0.0.1"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1"]
       interval: 10s
       timeout: 5s
       retries: 10

@@ -81,7 +81,7 @@ public class WhatsAppHealthCheckJob {
             log.info("Completed WhatsApp health-check safety-net for {} READY sellers", checked);
         } catch (Exception ex) {
             errorsCounter.increment();
-            log.error("Error during WhatsApp health-check safety-net execution errorType={}", ex.getClass().getSimpleName());
+            log.error("Error during WhatsApp health-check safety-net execution", ex);
         } finally {
             durationTimer.record(System.nanoTime() - startNano, java.util.concurrent.TimeUnit.NANOSECONDS);
             releaseRunLease(lease.get());
@@ -95,7 +95,7 @@ public class WhatsAppHealthCheckJob {
             errorsCounter.increment();
             // Fail closed: without the distributed lease, every gateway replica
             // could run the same expensive scan and overload Evolution API.
-            log.error("WhatsApp health-check safety-net skipped because its Redis lease is unavailable errorType={}", exception.getClass().getSimpleName());
+            log.error("WhatsApp health-check safety-net skipped because its Redis lease is unavailable", exception);
             return Optional.empty();
         }
     }
@@ -106,7 +106,7 @@ public class WhatsAppHealthCheckJob {
         } catch (RuntimeException exception) {
             errorsCounter.increment();
             // The expiry remains a safe recovery path if the explicit release fails.
-            log.warn("Failed to release WhatsApp health-check Redis lease errorType={}", exception.getClass().getSimpleName());
+            log.warn("Failed to release WhatsApp health-check Redis lease", exception);
         }
     }
 
@@ -176,8 +176,8 @@ public class WhatsAppHealthCheckJob {
             Thread.currentThread().interrupt();
         } catch (Exception ex) {
             errorsCounter.increment();
-            log.warn("Health check failed for sellerId={} instance={} errorType={}",
-                    target.sellerId(), instanceName, ex.getClass().getSimpleName());
+            log.warn("Health check failed for sellerId={} instance={} error={}",
+                    target.sellerId(), instanceName, ex.getMessage());
         }
     }
 

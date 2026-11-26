@@ -81,7 +81,7 @@ def is_safe_public_https_url(url: Optional[str]) -> bool:
         try:
             addr_info = socket.getaddrinfo(hostname_lower, 443, proto=socket.IPPROTO_TCP)
         except (socket.gaierror, socket.herror, Exception) as dns_err:
-            log.warning("SSRF check DNS resolution failed for %s: %s", hostname_lower, type(dns_err).__name__)
+            log.warning("SSRF check DNS resolution failed for %s: %s", hostname_lower, dns_err)
             return False
 
         if not addr_info:
@@ -101,7 +101,7 @@ def is_safe_public_https_url(url: Optional[str]) -> bool:
         return True
 
     except Exception as exc:
-        log.warning("SSRF validation unexpected error: %s", type(exc).__name__)
+        log.warning("SSRF validation unexpected error for URL '%s': %s", trimmed, exc)
         return False
 
 

@@ -10,7 +10,7 @@ const baseUrl = process.env.FRONTEND_URL || 'http://127.0.0.1:3000';
 fs.mkdirSync(output, {recursive:true});
 
 (async () => {
-  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_BROWSER_CHANNEL ? { channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL } : {}) });
+  const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({
     viewport: { width: 1600, height: 1000 },
     reducedMotion: "reduce",
@@ -42,7 +42,8 @@ fs.mkdirSync(output, {recursive:true});
     orderNumber: 1042 - index,
     sellerId: 'seller-test',
     conversationId: first.id,
-    customerPhone: first.customerPhone,
+    deliveryName: first.customerName,
+    deliveryPhone: first.customerPhone,
     shippingCity: 'Casablanca',
     shippingAddress: '12 rue des Fleurs, appartement 4',
     status: index === 1 ? 'SHIPPED' : index === 2 ? 'CANCELLED' : 'CONFIRMED',
@@ -72,6 +73,7 @@ fs.mkdirSync(output, {recursive:true});
     createdAt: new Date(Date.now() - (12 - index) * 60000).toISOString(),
   }));
   await page.addInitScript(() => {
+    localStorage.setItem('token', 'ui-test-token');
     localStorage.setItem('sellerId', 'seller-test');
     window.testStreams = [];
     window.EventSource = class extends EventTarget {
@@ -89,6 +91,7 @@ fs.mkdirSync(output, {recursive:true});
   });
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname.startsWith('/ai-api/')) url.pathname = url.pathname.slice('/ai-api'.length);
     if (!url.pathname.startsWith('/api/') && url.pathname !== '/health')
       return route.continue();
     const reply = (value) => route.fulfill({ json: value });
@@ -207,8 +210,8 @@ fs.mkdirSync(output, {recursive:true});
           assert.equal(await page.getByRole('button',{name:'Nouveau produit',exact:true}).evaluate(e=>e===document.activeElement),true,'Focus returns to opener');
         }
         if(route==='customers') {
-          const context=page.getByRole('dialog',{name:'Contexte client'});
-          await page.getByRole('button',{name:'Afficher le contexte client'}).click();
+          const context=page.getByRole('complementary',{name:'Contexte client'});
+          if(width<1440) await page.getByRole('button',{name:'Afficher le contexte client'}).click();
           await context.getByRole('tab',{name:'Commandes'}).click();
           await context.locator('summary').first().click();
           await page.screenshot({path:path.join(output,`orders-${width}.png`),fullPage:true});

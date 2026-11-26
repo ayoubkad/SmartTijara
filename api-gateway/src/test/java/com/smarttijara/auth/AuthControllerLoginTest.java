@@ -1,9 +1,13 @@
 package com.smarttijara.auth;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -19,7 +23,9 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(controllers = AuthController.class, properties = {
-        "smarttijara.security.jwt.secret=test-secret-test-secret-test-secret-test-secret"
+        "smarttijara.security.jwt.secret=test-secret-test-secret-test-secret-test-secret",
+        "smarttijara.security.internal-api.secret=test-internal-secret-test-internal-secret",
+        "smarttijara.security.auth-cookie-secure=true"
 })
 @AutoConfigureMockMvc(addFilters = false)
 class AuthControllerLoginTest {
@@ -94,11 +100,15 @@ class AuthControllerLoginTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").doesNotExist())
+                .andExpect(jsonPath("$.sessionMarker").value(matchesPattern("s1_[0-9a-f]{32}")))
+                .andExpect(content().string(not(containsString("jwt-token"))))
                 .andExpect(jsonPath("$.sellerId").value(sellerId.toString()))
                 .andExpect(jsonPath("$.name").value("Test Seller"))
                 .andExpect(jsonPath("$.whatsappProvisioningStatus").value("PENDING_ONBOARDING"))
                 .andExpect(jsonPath("$.redirectTo").value("/auth/onboarding"))
-                .andExpect(header().exists("Set-Cookie"));
+                .andExpect(header().string("Set-Cookie", containsString("jwt=jwt-token")))
+                .andExpect(header().string("Set-Cookie", containsString("HttpOnly")))
+                .andExpect(header().string("Set-Cookie", containsString("Secure")));
 
         verify(authService).login(any(AuthDTOs.LoginRequest.class));
     }

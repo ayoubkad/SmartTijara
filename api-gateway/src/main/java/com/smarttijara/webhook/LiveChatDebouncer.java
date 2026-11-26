@@ -6,6 +6,7 @@ import com.smarttijara.ai.AiModels;
 import com.smarttijara.ai.AiServiceClient;
 import com.smarttijara.auth.SellerRepository;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.common.CustomerMessageSanitizer;
 import com.smarttijara.conversation.ConversationService;
 import java.time.Duration;
 import java.util.List;
@@ -119,10 +120,10 @@ public class LiveChatDebouncer {
 
             scheduleFlush(request.sellerId(), request.phone(), DEBOUNCE_MS);
         } catch (JsonProcessingException e) {
-            log.error("Failed to serialize message for debouncing errorType={}", e.getClass().getSimpleName());
+            log.error("Failed to serialize message for debouncing", e);
         } catch (Exception e) {
-            log.error("Failed to enqueue live chat message for debouncing sellerId={} phone={} errorType={}",
-                    request.sellerId(), LogSanitizer.sanitize(request.phone()), e.getClass().getSimpleName());
+            log.error("Failed to enqueue live chat message for debouncing sellerId={} phone={}",
+                    request.sellerId(), LogSanitizer.sanitize(request.phone()), e);
         }
     }
 
@@ -150,8 +151,8 @@ public class LiveChatDebouncer {
         try {
             flushResult = drainDueMessages(sellerId, phone);
         } catch (Exception e) {
-            log.error("Error while checking debounced live chat buffer for sellerId={} phone={} errorType={}",
-                    sellerId, LogSanitizer.sanitize(phone), e.getClass().getSimpleName());
+            log.error("Error while checking debounced live chat buffer for sellerId={} phone={}",
+                    sellerId, LogSanitizer.sanitize(phone), e);
             return;
         }
 
@@ -169,7 +170,7 @@ public class LiveChatDebouncer {
                     try {
                         return objectMapper.readValue(json, InternalChatController.LogMessageRequest.class);
                     } catch (JsonProcessingException e) {
-                        log.error("Failed to deserialize buffered message errorType={}", e.getClass().getSimpleName());
+                        log.error("Failed to deserialize buffered message", e);
                         return null;
                     }
                 })
@@ -261,7 +262,7 @@ public class LiveChatDebouncer {
                     lockToken
             );
         } catch (Exception e) {
-            log.warn("Failed to release live chat debounce lock {} errorType={}", lockKey, e.getClass().getSimpleName());
+            log.warn("Failed to release live chat debounce lock {}", lockKey, e);
         }
     }
 
@@ -278,8 +279,8 @@ public class LiveChatDebouncer {
                     aiCallExecutor
             );
         } catch (RejectedExecutionException e) {
-            log.error("AI executor rejected debounced inference for sellerId={} phone={} errorType={}",
-                    sellerId, LogSanitizer.sanitize(phone), e.getClass().getSimpleName());
+            log.error("AI executor rejected debounced inference for sellerId={} phone={}",
+                    sellerId, LogSanitizer.sanitize(phone), e);
         }
     }
 
@@ -325,10 +326,11 @@ public class LiveChatDebouncer {
             
             if (aiResponse != null && StringUtils.hasText(aiResponse.agentReply())) {
                 log.info("🤖 AI response received for debounced messages, recording reply...");
-                conversationService.recordAiReply(sellerId, phone, aiResponse.agentReply());
+                conversationService.recordAiReply(sellerId, phone,
+                        CustomerMessageSanitizer.forCustomer(aiResponse.agentReply()));
             }
         } catch (Exception e) {
-            log.error("Failed to trigger AI inference for debounced messages errorType={}", e.getClass().getSimpleName());
+            log.error("Failed to trigger AI inference for debounced messages", e);
         }
     }
 }

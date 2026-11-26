@@ -1,6 +1,7 @@
 package com.smarttijara.conversation;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.smarttijara.instagram.InstagramSourceMetadata;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -23,20 +24,36 @@ public final class ConversationDTOs {
             String status,
             int priorityScore,
             int unreadCount,
-            Instant lastActivity
+            Instant lastActivity,
+            String channel,
+            String providerExternalId,
+            UUID integrationId,
+            Instant lastCustomerMessageAt,
+            String instagramUsername,
+            String customerAvatarUrl
     ) {
         public static ConversationSummary fromEntity(Conversation conversation, int unreadCount) {
+            String displayedLastMessage = conversation.isInstagram()
+                    && InstagramSourceMetadata.LEGACY_ATTACHMENT_PLACEHOLDER.equals(conversation.getLastMessage())
+                    ? InstagramSourceMetadata.fromStored(null, null, null, conversation.getLastMessage()).displayLabel()
+                    : conversation.getLastMessage();
             return new ConversationSummary(
                     conversation.getId(),
                     conversation.getCustomerPhone(),
                     conversation.getCustomerName(),
-                    conversation.getLastMessage(),
+                    displayedLastMessage,
                     conversation.getLastMessageRole(),
                     conversation.getLastMessageId(),
                     conversation.getStatus(),
                     conversation.getPriorityScore() != null ? conversation.getPriorityScore() : 0,
                     unreadCount,
-                    conversation.getLastActivity()
+                    conversation.getLastActivity(),
+                    conversation.getChannel(),
+                    conversation.getProviderExternalId(),
+                    conversation.getIntegrationId(),
+                    conversation.getLastCustomerMessageAt(),
+                    conversation.getInstagramUsername(),
+                    conversation.getCustomerAvatarUrl()
             );
         }
     }
@@ -47,7 +64,15 @@ public final class ConversationDTOs {
             String role,
             String content,
             Instant createdAt,
-            String clientSideCorrelationId
+            String clientSideCorrelationId,
+            String deliveryStatus,
+            String generationOutcome,
+            String failureCategory,
+            String sourceKind,
+            String sourceSubtype,
+            Integer attachmentCount,
+            List<com.smarttijara.instagram.InstagramMessageAttachment> attachments,
+            Long mediaRevision
     ) {
     }
 
@@ -99,7 +124,8 @@ public final class ConversationDTOs {
             long hotLead,
             long aiHandling,
             long humanTaken,
-            long resolved
+            long resolved,
+            long orderConfirmed
     ) {
     }
 

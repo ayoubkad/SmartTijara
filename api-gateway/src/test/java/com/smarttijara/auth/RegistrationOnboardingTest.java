@@ -67,6 +67,9 @@ class RegistrationOnboardingTest {
 
     private UUID createdSellerId;
 
+    @Autowired
+    private SellerPersistenceService sellerPersistenceService;
+
     @DynamicPropertySource
     static void dynamicProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
@@ -116,6 +119,92 @@ class RegistrationOnboardingTest {
     }
 
     @Test
+    void manualDisconnectPersistsAcrossSessionAndProviderCallbacksWithoutDeletingHistory() {
+        String token = registerReadySyntheticSeller();
+        UUID conversationId = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO conversations (id, seller_id, customer_phone, customer_name, status) VALUES (?, ?, ?, ?, ?)",
+                conversationId, createdSellerId, "+212600000001", "Synthetic customer", "HUMAN_TAKEN");
+        String instance = "smarttijara-" + createdSellerId;
+        stubFor(WireMock.delete(urlEqualTo("/instance/logout/" + instance))
+                .willReturn(aResponse().withStatus(200)));
+
+        // The state-changing endpoint cannot bypass the existing cookie/CSRF contract.
+        given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .post("/api/auth/whatsapp/disconnect").then().statusCode(403);
+        Response disconnected = givenWithCsrf(port).header("Authorization", "Bearer " + token)
+                .post("/api/auth/whatsapp/disconnect");
+        assertThat(disconnected.getStatusCode()).isEqualTo(200);
+        assertThat(disconnected.jsonPath().getString("whatsappStatus")).isEqualTo("DISCONNECTED_MANUAL");
+        assertThat(disconnected.jsonPath().getBoolean("providerDisconnected")).isTrue();
+        assertThat(disconnected.jsonPath().getString("lastConnectedAt")).isNotBlank();
+
+        assertThat(sellerPersistenceService.markSellerDisconnected(createdSellerId)).isFalse();
+        assertThat(sellerPersistenceService.activateSellerOnboarding(createdSellerId, instance)).isFalse();
+        assertThat(jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                createdSellerId)).isEqualTo("DISCONNECTED_MANUAL");
+        assertThat(redisTemplate.opsForValue().get("smarttijara:wa:status:" + createdSellerId)).isEqualTo("DISCONNECTED_MANUAL");
+        assertThat(given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/auth/session").jsonPath().getString("redirectTo")).isEqualTo("/dashboard");
+        given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/conversations/" + conversationId).then().statusCode(200);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM conversations WHERE id = ?", Integer.class,
+                conversationId)).isEqualTo(1);
+        WireMock.verify(0, WireMock.deleteRequestedFor(urlEqualTo("/instance/delete/" + instance)));
+
+        stubFor(get(urlEqualTo("/instance/connectionState/" + instance))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+                        .withBody("{\"instance\":{\"state\":\"close\"}}")));
+        Response reconnect = givenWithCsrf(port).header("Authorization", "Bearer " + token)
+                .post("/api/auth/whatsapp/reconnect");
+        assertThat(reconnect.getStatusCode()).isEqualTo(200);
+        assertThat(reconnect.jsonPath().getString("status")).isEqualTo("QR_READY");
+        assertThat(sellerPersistenceService.activateSellerOnboarding(createdSellerId, instance)).isTrue();
+        assertThat(jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                createdSellerId)).isEqualTo("READY");
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM conversations WHERE id = ?", Integer.class,
+                conversationId)).isEqualTo(1);
+    }
+
+    @Test
+    void unexpectedDisconnectIsIdempotentAndKeepsDashboardAccessible() {
+        String token = registerReadySyntheticSeller();
+        assertThat(sellerPersistenceService.markSellerDisconnected(createdSellerId)).isTrue();
+        assertThat(sellerPersistenceService.markSellerDisconnected(createdSellerId)).isFalse();
+        assertThat(jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                createdSellerId)).isEqualTo("DISCONNECTED");
+        given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/conversations").then().statusCode(200);
+        assertThat(given().baseUri("http://localhost").port(port).header("Authorization", "Bearer " + token)
+                .get("/api/auth/session").jsonPath().getString("redirectTo")).isEqualTo("/dashboard");
+    }
+
+    private static String issuedJwt(Response response) {
+        io.restassured.http.Cookie cookie = response.getDetailedCookie("jwt");
+        assertThat(cookie).isNotNull();
+        assertThat(cookie.isHttpOnly()).isTrue();
+        String token = cookie.getValue();
+        assertThat(token).matches("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$");
+        assertThat(response.getBody().asString()).doesNotContain(token);
+        assertThat(response.jsonPath().getString("token")).isNull();
+        assertThat(response.jsonPath().getString("sessionMarker")).matches("s1_[0-9a-f]{32}");
+        return token;
+    }
+
+    private String registerReadySyntheticSeller() {
+        Response response = givenWithCsrf(port).contentType(JSON)
+                .body(Map.of("email", "offline-" + UUID.randomUUID() + "@test.invalid", "name", "Offline test seller",
+                        "password", "synthetic-password-123"))
+                .post("/api/auth/register");
+        assertThat(response.getStatusCode()).isEqualTo(201);
+        createdSellerId = UUID.fromString(response.jsonPath().getString("sellerId"));
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(
+                jdbcTemplate.queryForObject("SELECT whatsapp_status FROM sellers WHERE id = ?", String.class,
+                        createdSellerId)).isEqualTo("AWAITING_SCAN"));
+        assertThat(sellerPersistenceService.activateSellerOnboarding(createdSellerId, "smarttijara-" + createdSellerId)).isTrue();
+        return issuedJwt(response);
+    }
+
+    @Test
     @DisplayName("POST /api/auth/register commits seller immediately and onboarding is completed asynchronously")
     void registerCommitsSellerThenCompletesOnboardingAsync() {
         String name = "QA Seller";
@@ -132,8 +221,7 @@ class RegistrationOnboardingTest {
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
 
-        assertThat(registerResponse.jsonPath().getString("token")).isNull();
-        String token = registerResponse.cookie("jwt");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         String qrCodeBase64 = registerResponse.jsonPath().getString("qrCodeBase64");
         String provisioningStatus = registerResponse.jsonPath().getString("whatsappProvisioningStatus");
@@ -159,7 +247,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .cookie("jwt", token)
+                    .header("Authorization", "Bearer " + token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -170,7 +258,7 @@ class RegistrationOnboardingTest {
             Response sellerScopedOnboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .cookie("jwt", token)
+                    .header("Authorization", "Bearer " + token)
                     .when()
                     .get("/api/whatsapp/onboarding/{sellerId}", sellerId);
 
@@ -202,8 +290,7 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        assertThat(registerResponse.jsonPath().getString("token")).isNull();
-        String token = registerResponse.cookie("jwt");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -214,7 +301,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .cookie("jwt", token)
+                    .header("Authorization", "Bearer " + token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -271,8 +358,7 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        assertThat(registerResponse.jsonPath().getString("token")).isNull();
-        String token = registerResponse.cookie("jwt");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -280,7 +366,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .cookie("jwt", token)
+                    .header("Authorization", "Bearer " + token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -323,8 +409,7 @@ class RegistrationOnboardingTest {
                 .post("/api/auth/register");
 
         assertThat(registerResponse.getStatusCode()).isEqualTo(201);
-        assertThat(registerResponse.jsonPath().getString("token")).isNull();
-        String token = registerResponse.cookie("jwt");
+        String token = issuedJwt(registerResponse);
         String sellerId = registerResponse.jsonPath().getString("sellerId");
         createdSellerId = UUID.fromString(sellerId);
 
@@ -332,7 +417,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .cookie("jwt", token)
+                    .header("Authorization", "Bearer " + token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 
@@ -349,7 +434,7 @@ class RegistrationOnboardingTest {
                                 """)));
 
         Response retryResponse = givenWithCsrf(port)
-                .cookie("jwt", token)
+                .header("Authorization", "Bearer " + token)
                 .when()
                 .post("/api/auth/whatsapp/onboarding/retry");
 
@@ -359,7 +444,7 @@ class RegistrationOnboardingTest {
             Response onboardingResponse = given()
                     .baseUri("http://localhost")
                     .port(port)
-                    .cookie("jwt", token)
+                    .header("Authorization", "Bearer " + token)
                     .when()
                     .get("/api/auth/whatsapp/onboarding");
 

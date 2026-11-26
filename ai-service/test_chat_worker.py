@@ -2,10 +2,9 @@ import asyncio
 import pytest
 import time
 import json
-import os
 from unittest.mock import AsyncMock, patch, MagicMock, ANY
 from app.chat_worker import chat_worker, STREAM_KEY, GROUP_NAME, GUARDIAN_SET, MESSAGE_BUFFER_MAX_SIZE, CHAT_LOCK_TIMEOUT_SECONDS
-from app.main import BufferedMessage, GeminiMaxQuotaExhaustedError
+from app.main import BufferedMessage, GeminiMaxQuotaExhaustedError, GeminiDailyQuotaExceededError, GeminiServerUnavailableError
 
 @pytest.fixture
 def mock_redis_lock():
@@ -56,12 +55,12 @@ async def test_chat_worker_buffer_addition_and_timer():
 
         mock_redis.xack.assert_called_once_with(STREAM_KEY, GROUP_NAME, msg_id_1)
         mock_redis.set.assert_not_called()  # deadline is refreshed atomically with buffer append
-        assert mock_redis.eval.call_args.args[1] == 4
+        assert mock_redis.eval.call_args.args[1] == 5
         mock_spawn.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_chat_worker_force_flush_on_max_size(mock_redis_lock):
+async def test_chat_worker_size_threshold_does_not_bypass_quiet_window(mock_redis_lock):
     msg_id = "111111111-0"
     data = {
         "sellerId": "a75fb482-5acc-4c21-9086-e093666814d1",
@@ -72,18 +71,18 @@ async def test_chat_worker_force_flush_on_max_size(mock_redis_lock):
     }
 
     with patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
-         patch.object(chat_worker, "_execute_batch", new_callable=AsyncMock) as mock_execute_batch:
+         patch.object(chat_worker, "_execute_batch", new_callable=AsyncMock) as mock_execute_batch, \
+         patch.object(chat_worker, "_spawn_debounce_task") as spawn:
 
         mock_redis.set = AsyncMock(return_value=True)
-        # First call is LUA_BUFFER_ADD, second (inside _run_locked_pipeline) is LUA_ATOMIC_FLUSH
-        mock_redis.eval = AsyncMock(side_effect=[MESSAGE_BUFFER_MAX_SIZE, ["msg1"]])
+        mock_redis.eval = AsyncMock(return_value=MESSAGE_BUFFER_MAX_SIZE)
         mock_redis.xack = AsyncMock()
 
         await chat_worker._process_single_message(msg_id, data)
 
-        # Assert lock was called with user-scoped key
-        assert any(call.args[0] == f"lock:chat:{data['sellerId']}:{data['senderPhone']}" for call in mock_redis.set.call_args_list)
-        mock_execute_batch.assert_called_once_with(["msg1"], deadline=ANY)
+        mock_redis.set.assert_not_awaited()
+        mock_execute_batch.assert_not_awaited()
+        spawn.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -216,40 +215,63 @@ async def test_execute_batch_success():
         assert chat_request.message_id == "msg-execute-success"
         assert chat_request.conversation_id == "11111111-1111-1111-1111-111111111111"
         assert mock_post.call_count == 2 # log-message and send-reply
+        assert mock_post.call_args.kwargs["json"]["escalationNotice"] is False
+
 
 @pytest.mark.asyncio
-async def test_execute_batch_managed_fallback_on_quota_exhausted():
-    msg = BufferedMessage(
-        type="text",
-        content="hello",
-        timestamp=111111.0,
-        seller_id="a75fb482-5acc-4c21-9086-e093666814d1",
-        sender_phone="212658957078",
-        message_id="msg-quota-fallback",
-    )
-    raw_msgs = [msg.model_dump_json()]
+async def test_explicit_terminal_notice_metadata_survives_the_shared_worker_dispatch():
+    msg = BufferedMessage(type="text", content="synthetic customer turn", timestamp=1000,
+                          seller_id="a75fb482-5acc-4c21-9086-e093666814d1", sender_phone="212600000001",
+                          message_id="synthetic-source")
+    with patch.object(chat_worker, "_upsert_conversation", AsyncMock(return_value={"id": "11111111-1111-1111-1111-111111111111", "status": "AI_HANDLING"})), \
+         patch.object(chat_worker, "_fetch_custom_prompt", AsyncMock(return_value="")), \
+         patch.object(chat_worker, "_log_customer_message_to_gateway", AsyncMock()), \
+         patch("app.main.chat_with_agent", AsyncMock(return_value={"agent_reply": "synthetic quota notice", "escalation_notice": True})), \
+         patch.object(chat_worker, "_post", AsyncMock(return_value=MagicMock(status_code=200))) as post:
+        await chat_worker._execute_batch([msg.model_dump_json()])
+    payload = post.call_args.kwargs["json"]
+    assert payload["escalationNotice"] is True
+    assert payload["sourceMessageId"] == "synthetic-source"
 
-    with patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
-         patch.object(chat_worker, "_fetch_custom_prompt", new_callable=AsyncMock) as mock_prompt, \
-         patch("app.main.chat_with_agent", side_effect=GeminiMaxQuotaExhaustedError("Quota hit")) as mock_chat_agent, \
-         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post, \
-         patch.object(chat_worker, "redis", new_callable=MagicMock):
 
-        mock_upsert.return_value = {"status": "AI_HANDLING"}
-        mock_prompt.return_value = "custom instruction"
-        mock_post.return_value = MagicMock(status_code=200)
+@pytest.mark.asyncio
+async def test_failed_managed_notice_is_not_written_as_sent_ai_history():
+    with patch.object(chat_worker, "_sync_terminal_failure", AsyncMock()) as sync, \
+         patch.object(chat_worker, "_post", AsyncMock(side_effect=TimeoutError())) as post, \
+         patch.object(chat_worker, "_upsert_conversation", AsyncMock()) as upsert:
+        await chat_worker._send_managed_error_reply("a75fb482-5acc-4c21-9086-e093666814d1", "212600000001", "synthetic-source")
+    sync.assert_awaited_once()
+    post.assert_awaited_once()
+    assert post.call_args.args[0].endswith("/send-reply")
+    assert post.call_args.kwargs["json"]["escalationNotice"] is True
+    assert post.call_args.kwargs["json"]["sourceMessageId"] == "synthetic-source"
+    upsert.assert_not_awaited()
 
-        await chat_worker._execute_batch(raw_msgs, deadline=time.time() + 10)
-
-        mock_upsert.assert_called_once()
-        mock_chat_agent.assert_called_once()
-        
-        # Verify Managed Fallback reply was sent
-        # Call 1: log-message
-        # Call 2: send-reply (fallback)
-        assert mock_post.call_count == 2
-        last_call_json = mock_post.call_args_list[-1].kwargs.get("json")
-        assert "سأجيبك بعد لحظات قليلة" in last_call_json["agentReply"]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_class", [GeminiDailyQuotaExceededError, GeminiMaxQuotaExhaustedError, GeminiServerUnavailableError])
+@pytest.mark.parametrize("batch_size", [1, 2])
+async def test_execute_batch_untyped_legacy_provider_failure_fails_closed_without_independent_fallback(error_class, batch_size, caplog):
+    messages = [BufferedMessage(type="text", content="synthetic question", timestamp=111111.0 + index,
+                               seller_id="a75fb482-5acc-4c21-9086-e093666814d1", sender_phone="212600000001",
+                               message_id=f"synthetic-legacy-source-{index}")
+                for index in range(batch_size)]
+    private_error = "synthetic-provider-body-that-must-not-be-logged"
+    with patch.object(chat_worker, "_upsert_conversation", AsyncMock(return_value={"status": "AI_HANDLING"})) as upsert, \
+         patch.object(chat_worker, "_fetch_custom_prompt", AsyncMock(return_value="")), \
+         patch.object(chat_worker, "_log_customer_message_to_gateway", AsyncMock()), \
+         patch("app.main.chat_with_agent", AsyncMock(side_effect=error_class(private_error))) as single, \
+         patch("app.main.chat_with_agent_batch", AsyncMock(side_effect=error_class(private_error))) as batch, \
+         patch.object(chat_worker, "_post", AsyncMock()) as post, \
+         patch.object(chat_worker, "_sync_terminal_failure", AsyncMock()) as sync, \
+         patch.object(chat_worker, "_send_managed_error_reply", AsyncMock()) as managed:
+        await chat_worker._execute_batch([message.model_dump_json() for message in messages], deadline=time.time() + 10)
+    assert single.await_count + batch.await_count == 1
+    upsert.assert_awaited_once()
+    sync.assert_awaited_once_with("a75fb482-5acc-4c21-9086-e093666814d1", "212600000001")
+    post.assert_not_awaited()
+    managed.assert_not_awaited()
+    assert "AI_LEGACY_PROVIDER_FAILURE channel=WHATSAPP result=FAILED reason=UNTYPED_PROVIDER_EXCEPTION" in caplog.text
+    assert private_error not in caplog.text
 
 @pytest.mark.asyncio
 async def test_execute_batch_inference_engine_error_moves_to_dlq_and_syncs_state():
@@ -845,12 +867,13 @@ async def test_execute_batch_media_url_dispatch():
 
 
 @pytest.mark.asyncio
-async def test_internal_auth_header_injection_in_chat_worker():
+async def test_internal_auth_header_injection_in_chat_worker(monkeypatch):
     from app.chat_worker import _inject_internal_auth_headers, get_gateway_internal_headers
 
+    monkeypatch.setenv("SMARTTIJARA_INTERNAL_API_SECRET", "synthetic-header-injection-test")
     headers = get_gateway_internal_headers()
     assert "X-SmartTijara-Internal-Secret" in headers
-    assert headers["X-SmartTijara-Internal-Secret"] == os.environ["SMARTTIJARA_INTERNAL_API_SECRET"]
+    assert headers["X-SmartTijara-Internal-Secret"] == "synthetic-header-injection-test"
 
     # Gateway internal endpoint
     kwargs = _inject_internal_auth_headers("http://api-gateway:8080/api/internal/chat/log-message", {})
@@ -985,45 +1008,35 @@ async def test_xautoclaim_recovers_orphaned_pel_messages():
 
 
 @pytest.mark.asyncio
-async def test_execute_batch_timeout_sends_fallback_and_records_dlq():
-    raw_msgs = [
-        json.dumps({
-            "seller_id": "a75fb482-5acc-4c21-9086-e093666814d1",
-            "sender_phone": "212658957078",
-            "type": "text",
-            "content": "Salam",
-            "timestamp": time.time(),
-            "message_id": "msg-123",
-        })
-    ]
-
-    with patch("app.main.chat_with_agent", side_effect=asyncio.TimeoutError()), \
-         patch("app.main.chat_with_agent_batch", side_effect=asyncio.TimeoutError()), \
+@pytest.mark.parametrize("batch_size", [1, 2])
+async def test_execute_batch_whole_worker_timeout_fails_closed_without_notice_and_records_dlq(batch_size, caplog):
+    raw_msgs = [json.dumps({"seller_id": "a75fb482-5acc-4c21-9086-e093666814d1",
+                            "sender_phone": "212600000001", "type": "text", "content": "Synthetic question",
+                            "timestamp": time.time() + index, "message_id": f"synthetic-timeout-{index}"})
+                for index in range(batch_size)]
+    private_diagnostic = "synthetic-timeout-detail-not-for-logging"
+    with patch("app.main.chat_with_agent", AsyncMock(side_effect=asyncio.TimeoutError(private_diagnostic))) as single, \
+         patch("app.main.chat_with_agent_batch", AsyncMock(side_effect=asyncio.TimeoutError(private_diagnostic))) as batch, \
          patch.object(chat_worker, "redis", new_callable=MagicMock) as mock_redis, \
-         patch.object(chat_worker, "_post", new_callable=AsyncMock) as mock_post, \
-         patch.object(chat_worker, "_upsert_conversation", new_callable=AsyncMock) as mock_upsert, \
-         patch.object(chat_worker, "_log_customer_message_to_gateway", new_callable=AsyncMock) as mock_log_cust, \
-         patch.object(chat_worker, "_sync_terminal_failure", new_callable=AsyncMock) as mock_sync:
+         patch.object(chat_worker, "_post", new_callable=AsyncMock) as post, \
+         patch.object(chat_worker, "_fetch_custom_prompt", AsyncMock(return_value="")), \
+         patch.object(chat_worker, "_upsert_conversation", AsyncMock(return_value={"status": "AI_HANDLING"})), \
+         patch.object(chat_worker, "_log_customer_message_to_gateway", AsyncMock()), \
+         patch.object(chat_worker, "_send_managed_error_reply", AsyncMock()) as managed, \
+         patch.object(chat_worker, "_sync_terminal_failure", AsyncMock()) as sync:
         mock_redis.xadd = AsyncMock()
-        mock_upsert.return_value = {"status": "AI_HANDLING"}
-
-
         await chat_worker._execute_batch(raw_msgs)
-
-        # 1. Polite Arabic fallback sent to customer via Gateway
-        mock_post.assert_awaited_once()
-        sent_payload = mock_post.call_args.kwargs.get("json")
-        assert "عذراً" in sent_payload["agentReply"]
-        assert sent_payload["phone"] == "212658957078"
-
-        # 2. DLQ entry recorded
-        mock_redis.xadd.assert_awaited_once()
-        dlq_args = mock_redis.xadd.call_args
-        assert dlq_args[0][0] == "chat:dead"
-
-        # 3. Terminal state synced to DB
-        mock_sync.assert_awaited_once()
-
+    assert single.await_count + batch.await_count == 1
+    post.assert_not_awaited()
+    managed.assert_not_awaited()
+    mock_redis.xadd.assert_awaited_once()
+    dlq_args = mock_redis.xadd.call_args
+    assert dlq_args.args[0] == "chat:dead"
+    assert dlq_args.args[1]["final_error"] == "WORKER_DEADLINE_EXCEEDED"
+    assert dlq_args.args[1]["batch_size"] == str(batch_size)
+    sync.assert_awaited_once_with("a75fb482-5acc-4c21-9086-e093666814d1", "212600000001")
+    assert "AI_WORKER_FAILURE channel=WHATSAPP result=FAILED reason=WORKER_DEADLINE_EXCEEDED" in caplog.text
+    assert private_diagnostic not in caplog.text
 
 
 def test_arabic_unicode_escape_mojibake_immunity():
@@ -1036,3 +1049,17 @@ def test_arabic_unicode_escape_mojibake_immunity():
     assert "حاسوب" in text
     assert "بوصة" in text
     assert pid == "p1"
+
+
+@pytest.mark.asyncio
+async def test_fetch_custom_prompt_preserves_max_discount_percent_from_gateway():
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.return_value = {
+        "customPrompt": "Livraison gratuite sur Casablanca.",
+        "maxDiscountPercent": 20,
+    }
+    with patch.object(chat_worker, "_get", AsyncMock(return_value=mock_resp)):
+        prompt = await chat_worker._fetch_custom_prompt("a75fb482-5acc-4c21-9086-e093666814d1")
+    assert "Livraison gratuite sur Casablanca." in prompt
+    assert "[MAX_DISCOUNT_PERCENT: 20%]" in prompt

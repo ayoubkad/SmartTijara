@@ -54,7 +54,7 @@ class InternalConversationControllerTest {
                 .contains("تنبيه عاجل من SmartTijara: عطل تقني")
                 .contains("تفاصيل الخطأ: Gemini terminal failure")
                 .contains("المحادثة تحولت الآن إلى الوضع اليدوي");
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -200,7 +200,7 @@ class InternalConversationControllerTest {
         assertThat(conversationService.sellerId).isEqualTo(sellerId);
         assertThat(conversationService.customerPhone).isEqualTo(userId);
         assertThat(evolutionApiService.calls).isEqualTo(1);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -223,7 +223,7 @@ class InternalConversationControllerTest {
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         assertThat(evolutionApiService.calls).isZero();
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -275,6 +275,31 @@ class InternalConversationControllerTest {
         assertThat(response.getBody().reason()).isEqualTo(ConversationDTOs.EscalationResponse.REASON_UNSUPPORTED_STATUS);
         assertThat(conversationService.calls).isZero();
         assertThat(evolutionApiService.calls).isZero();
+    }
+
+    @Test
+    void escalateRecordsPersistentInAppSellerNotificationWhenConfigured() throws Exception {
+        UUID sellerId = UUID.randomUUID();
+        String userId = "212600000000";
+        InternalConversationController.EscalationRequest request = new InternalConversationController.EscalationRequest(
+                sellerId, userId, MessageClassifier.REQUIRES_ATTENTION, "COMPLAINT-42", "مشكل في الطلبية");
+        CapturingConversationService conversationService = new CapturingConversationService();
+        CapturingEvolutionApiService evolutionApiService = new CapturingEvolutionApiService();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        var inAppNotifications = mock(com.smarttijara.notification.SellerNotificationService.class);
+        InternalConversationController controller = controller(
+                conversationService, sellerRepositoryReturning(Optional.of(seller(sellerId, "212611111111"))),
+                evolutionApiService, redisTemplate);
+        controller.setSellerNotificationService(inAppNotifications);
+
+        ResponseEntity<ConversationDTOs.EscalationResponse> response = controller.escalate(request);
+        controller.notifyFuture.get();
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(inAppNotifications).recordUrgentEscalation(org.mockito.ArgumentMatchers.argThat(alert ->
+                sellerId.equals(alert.sellerId())
+                        && "COMPLAINT".equals(alert.motif())
+                        && "مشكل في الطلبية".equals(alert.reason())));
     }
 
     private static InternalConversationController controller(
@@ -343,7 +368,8 @@ class InternalConversationControllerTest {
                 MessageClassifier.REQUIRES_ATTENTION,
                 50,
                 0,
-                Instant.now()
+                Instant.now(),
+                "WHATSAPP", null, null, null, null, null
         );
     }
 
@@ -389,7 +415,7 @@ class InternalConversationControllerTest {
         }
 
         @Override
-        public void sendTextMessage(UUID sellerId, String userId, String text) {
+        public boolean sendTextMessage(UUID sellerId, String userId, String text) {
             calls++;
             if (failure != null) {
                 throw failure;
@@ -397,6 +423,7 @@ class InternalConversationControllerTest {
             this.sellerId = sellerId;
             this.userId = userId;
             this.text = text;
+            return true;
         }
     }
 }

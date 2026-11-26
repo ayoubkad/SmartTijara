@@ -1,53 +1,85 @@
+'use client';
+
+import { useI18n } from '@/lib/i18n';
 import React, { memo } from 'react';
 import { ChatMessage } from '@/lib/api';
-import { formatTime } from '../utils/formatTime';
-import { isRtlText } from '../utils/isRtlText';
 import { MarkdownText } from './MarkdownText';
+import { MessageAttachment } from './MessageAttachment';
+import { ProductMediaCarousel } from './ProductMediaCarousel';
 import styles from './conversation-components.module.css';
+
+function MessageMedia({ attachments, conversationId }: {
+  attachments: ChatMessage['attachments'];
+  conversationId?: string;
+}) {
+  const items = attachments ?? [];
+  const videos = items.filter((attachment) => attachment.mediaType === 'video');
+  const images = items.filter((attachment) => attachment.mediaType !== 'video');
+  return (
+    <div className={styles.messageAttachments}>
+      {images.length > 1 ? (
+        <ProductMediaCarousel attachments={images} conversationId={conversationId} />
+      ) : images.map((attachment) => (
+        <MessageAttachment key={`${conversationId ?? ''}:${attachment.id}`} attachment={attachment} conversationId={conversationId} />
+      ))}
+      {videos.map((attachment) => (
+        <MessageAttachment key={`${conversationId ?? ''}:${attachment.id}`} attachment={attachment} conversationId={conversationId} />
+      ))}
+    </div>
+  );
+}
 
 export const ChatBubble = memo(function ChatBubble({
   message,
+  conversationId,
   continuation = false,
   groupEnd = true,
 }: {
   message: ChatMessage;
+  conversationId?: string;
   continuation?: boolean;
   groupEnd?: boolean;
 }) {
+  const { t, formatDate } = useI18n();
   const isCustomer = message.role === 'CUSTOMER';
   const isHuman = message.role === 'HUMAN' || message.senderType === 'MERCHANT';
-  const isRtl = isRtlText(message.content);
-  const senderLabel = isCustomer ? 'Client' : isHuman ? 'Vous' : 'Agent IA';
-  const tone = isCustomer ? styles.customerBubble : isHuman ? styles.humanBubble : styles.aiBubble;
   const isAi = !isCustomer && !isHuman;
-  const compact = !message.content.includes('\n') && message.content.length <= 80;
+  const senderLabel = isCustomer ? t("customers.ui.client") : isHuman ? t("customers.ui.vous") : t("customers.ui.agent_ia");
+  const tone = isCustomer
+    ? styles.customerBubble
+    : isHuman
+      ? styles.humanBubble
+      : `${styles.aiBubble} bg-slate-100/90 border border-slate-200/80 text-slate-900 dark:bg-slate-800/70 dark:border-white/10 dark:text-slate-100`;
+  const deliveryLabel = isCustomer ? null : message.deliveryStatus === 'SENDING' ? t("customers.ui.envoi_en_cours")
+    : message.deliveryStatus === 'SENT' ? t("customers.ui.envoye")
+    : message.deliveryStatus === 'FAILED' ? t("customers.ui.echec_de_lenvoi")
+    : null;
 
   return (
     <div
       className={`${styles.message} ${isCustomer ? styles.incoming : styles.outgoing} ${continuation ? styles.continuation : ''}`}
-      aria-label={`Message de ${senderLabel}`}
+      aria-label={t("customers.message.from", { sender: senderLabel })}
       data-continuation={continuation}
       data-group-end={groupEnd}
+      data-message-role={message.role}
+      data-message-id={message.id}
     >
-      <div className={`${styles.bubble} ${tone} ${compact ? styles.compactBubble : ''} ${continuation ? styles.continuationBubble : ''} ${!groupEnd ? styles.groupContinues : ''}`}>
-        <span className={styles.senderLabel}>{senderLabel}</span>
-        <div dir="auto" className={`${styles.messageContent} ${isRtl ? styles.rtl : ''}`}>
-          <MarkdownText content={message.content} isRtl={isRtl} />
+      <div className={`${styles.bubble} ${tone} ${continuation ? styles.continuationBubble : ''} ${!groupEnd ? styles.groupContinues : ''}`}>
+        {message.attachments && message.attachments.length > 0 && (
+          <MessageMedia attachments={[...message.attachments].sort((previous, current) => previous.position - current.position)} conversationId={conversationId} />
+        )}
+        <div dir="auto" style={{ unicodeBidi: 'plaintext' }} className={styles.messageContent}>
+          <MarkdownText content={message.content} />
         </div>
-        <div className={styles.messageMetadata} dir="ltr">
-          {isAi && <span className={styles.aiLabel} aria-hidden="true">IA</span>}
+        <div className={styles.messageMetadata}>
+          <span dir="auto" className={`${styles.senderLabel} ${isAi ? 'text-slate-500 dark:text-slate-400' : ''}`}>{senderLabel}</span>
+          {deliveryLabel && <span role="status" className={message.deliveryStatus === 'FAILED' ? styles.deliveryFailed : undefined}>{deliveryLabel}</span>}
           {message.createdAt && (
-            <time dateTime={message.createdAt} className={styles.messageTime}>
-              {formatTime(message.createdAt)}
+            <time dir="auto" dateTime={message.createdAt} className={styles.messageTime}>
+              {formatDate(message.createdAt, { hour: '2-digit', minute: '2-digit' })}
             </time>
           )}
         </div>
-        {groupEnd && (
-          <svg className={styles.bubbleTail} viewBox="0 0 14 14" aria-hidden="true" focusable="false">
-            <path d="M0 0C0 6 4 11 12 14H0Z" className={styles.tailFill} />
-            <path d="M.5 0C.5 6 4.5 11 12.5 13.5H0" className={styles.tailEdge} />
-          </svg>
-        )}
       </div>
     </div>
   );

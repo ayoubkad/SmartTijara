@@ -1,7 +1,18 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+
+const subscribeToHydration = () => () => {};
+const clientHydrationSnapshot = () => true;
+const serverHydrationSnapshot = () => false;
+
+// Match the server's first render before applying a browser-only motion preference.
+function useHydratedReducedMotion() {
+  const preference = useReducedMotion();
+  const hydrated = useSyncExternalStore(subscribeToHydration, clientHydrationSnapshot, serverHydrationSnapshot);
+  return hydrated && preference;
+}
 
 interface ScrollRevealProps {
   children: ReactNode;
@@ -24,7 +35,7 @@ export function ScrollReveal({
   'aria-labelledby': ariaLabelledby,
   'aria-label': ariaLabel,
 }: ScrollRevealProps) {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useHydratedReducedMotion();
 
   const variants = {
     'fade-up': {
@@ -80,7 +91,7 @@ export function StaggerContainer({
   id?: string;
   'aria-label'?: string;
 }) {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useHydratedReducedMotion();
   const Component = as === 'ol' ? motion.ol : as === 'ul' ? motion.ul : motion.div;
 
   return (
@@ -113,7 +124,7 @@ export function StaggerItem({
   as?: 'div' | 'li' | 'article';
   id?: string;
 }) {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useHydratedReducedMotion();
   const Component = as === 'li' ? motion.li : as === 'article' ? motion.article : motion.div;
 
   return (
@@ -150,7 +161,7 @@ export function HeroEntrance({
   duration?: number;
   variant?: 'fade-up' | 'scale-up' | 'fade-in' | 'eyebrow' | 'headline' | 'description' | 'cta' | 'note' | 'product';
 }) {
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useHydratedReducedMotion();
 
   const variantConfigs = {
     'fade-up': {

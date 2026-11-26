@@ -31,6 +31,26 @@ public class GlobalExceptionHandler {
 
     private final ApiProblemFactory apiProblemFactory;
 
+    private static final java.util.Set<String> INSTAGRAM_PUBLIC_CODES = java.util.Set.of(
+            "INSTAGRAM_REPLY_WINDOW_CLOSED", "INSTAGRAM_MESSAGE_TOO_LONG", "INSTAGRAM_RECONNECT_REQUIRED",
+            "INSTAGRAM_RATE_LIMITED", "INSTAGRAM_TEMPORARILY_UNAVAILABLE", "INSTAGRAM_NOT_CONFIGURED",
+            "INSTAGRAM_UNAVAILABLE", "INSTAGRAM_STORIES_NOT_VERIFIED",
+            "INSTAGRAM_AI_ORDER_UNSUPPORTED", "INSTAGRAM_CHECKOUT_PHONE_REQUIRED",
+            "CHECKOUT_NOT_READY", "CHECKOUT_SOURCE_UNAVAILABLE", "CHECKOUT_CONNECTION_CHANGED",
+            "CHECKOUT_NEW_PURCHASE_REQUIRED", "CHECKOUT_NAME_REQUIRED", "CHECKOUT_CITY_REQUIRED",
+            "CHECKOUT_ADDRESS_REQUIRED", "CHECKOUT_PHONE_NOT_PROVIDED", "CHECKOUT_CONFIRMATION_REQUIRED",
+            "CHECKOUT_EXPIRED", "CHECKOUT_RECEIPT_INVALID", "CHECKOUT_SUMMARY_TOO_LONG",
+            "CHECKOUT_SUMMARY_UNAVAILABLE", "CHECKOUT_PURCHASE_INTENT_REQUIRED", "CHECKOUT_SOURCE_SUPERSEDED",
+            "CHECKOUT_CANCELLED", "CHECKOUT_REVIEW_CHANGED", "CHECKOUT_STATE_CHANGED",
+            "INVALID_PRODUCT", "INVALID_QUANTITY", "OUT_OF_STOCK", "PRICE_CHANGED",
+            "PURCHASE_INVALID_SOURCE", "PURCHASE_STALE_SOURCE", "PURCHASE_INVALID_BASKET",
+            "PURCHASE_CONSUMED", "PURCHASE_STATE_CHANGED", "PURCHASE_NEW_ID_REQUIRED",
+            "PURCHASE_CONFIRMATION_REQUIRED", "PURCHASE_SOURCE_GAP", "PURCHASE_INVALID_DECISION",
+            "PURCHASE_APPROVAL_NOT_ELIGIBLE", "PURCHASE_DELIVERY_CHANGED", "PURCHASE_PRICE_OR_BASKET_CHANGED",
+            "PURCHASE_SOURCE_REQUIRED", "PURCHASE_OWNER_MISMATCH", "PURCHASE_STATE_UNAVAILABLE",
+            "PURCHASE_EXPIRED", "PURCHASE_PROOF_REQUIRED", "PURCHASE_STATE_LIMIT", "PURCHASE_SUMMARY_LIMIT",
+            "PURCHASE_NEW_ID_SERVER_GENERATED", "PURCHASE_AUTH_UNAVAILABLE");
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ProblemDetail> handleValidationException(MethodArgumentNotValidException exception,
                                                                    HttpServletRequest request) {
@@ -65,11 +85,31 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<?> handleResponseStatusException(ResponseStatusException exception) {
-        if (HttpStatus.CONFLICT.equals(exception.getStatusCode())
-                && EmailAlreadyExistsResponse.ERROR_CODE.equals(exception.getReason())) {
+        String reason = exception.getReason();
+        if (isDuplicateEmailConflict(exception, reason)) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(EmailAlreadyExistsResponse.duplicateEmail());
         }
+        if (reason != null && INSTAGRAM_PUBLIC_CODES.contains(reason)) {
+            return ResponseEntity.status(exception.getStatusCode()).body(Map.of("code", reason));
+        }
+        if (reason != null && reason.startsWith("MEDIA_")) {
+            return buildMediaProblemResponse(exception, reason);
+        }
         return ResponseEntity.status(exception.getStatusCode()).build();
+    }
+
+    private static boolean isDuplicateEmailConflict(ResponseStatusException exception, String reason) {
+        return HttpStatus.CONFLICT.equals(exception.getStatusCode())
+                && EmailAlreadyExistsResponse.ERROR_CODE.equals(reason);
+    }
+
+    private static ResponseEntity<Map<String, String>> buildMediaProblemResponse(
+            ResponseStatusException exception, String reason) {
+        String message = com.smarttijara.product.ProductMediaErrors.describe(reason);
+        return ResponseEntity.status(exception.getStatusCode()).body(Map.of(
+                "message", message,
+                "detail", message,
+                "code", reason));
     }
 
     @ExceptionHandler(SellerAlreadyExistsException.class)
@@ -87,37 +127,50 @@ public class GlobalExceptionHandler {
         ));
     }
 
+    @ExceptionHandler(com.smarttijara.order.DiscountNotAllowedException.class)
+    public ResponseEntity<Map<String, String>> handleDiscountNotAllowed() {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("code", "DISCOUNT_NOT_ALLOWED"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<?> handleException(Exception exception, HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        String acceptHeader = request.getHeader("Accept");
-        if ((uri != null && uri.contains("/actuator/prometheus"))
-                || (acceptHeader != null && (acceptHeader.contains("openmetrics-text") || acceptHeader.contains("text/plain")))) {
-            log.error("Unhandled gateway error for text/prometheus endpoint requestId={} errorType={}",
-                    RequestLoggingFilter.getRequestId(request), exception.getClass().getSimpleName());
+        if (isPlainTextMetricsRequest(request)) {
+            log.error("Unhandled gateway error for text/prometheus endpoint requestId={}",
+                    RequestLoggingFilter.getRequestId(request), exception);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .contentType(org.springframework.http.MediaType.TEXT_PLAIN)
                     .body("Internal server error.");
         }
-
         ErrorMapping mapping = mapException(exception);
-
-        if (mapping.logLevel() == LogLevel.ERROR) {
-            if (exception instanceof EvolutionApiException evolutionException) {
-                log.error("Evolution downstream request failed requestId={} status={} errorType={}",
-                        RequestLoggingFilter.getRequestId(request),
-                        evolutionException.status(),
-                        exception.getClass().getSimpleName());
-            } else {
-                log.error("Unhandled gateway error requestId={} errorType={}",
-                        RequestLoggingFilter.getRequestId(request), exception.getClass().getSimpleName());
-            }
-        } else if (mapping.logLevel() == LogLevel.WARN) {
-            log.warn("Client error requestId={}: {}", RequestLoggingFilter.getRequestId(request), LogSanitizer.sanitize(mapping.detail()));
-        }
-
+        logMappedException(exception, mapping, request);
         return ResponseEntity.status(mapping.status())
                 .body(apiProblemFactory.create(mapping.status(), mapping.code(), mapping.detail(), request));
+    }
+
+    private static boolean isPlainTextMetricsRequest(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        if (uri != null && uri.contains("/actuator/prometheus")) {
+            return true;
+        }
+        String acceptHeader = request.getHeader("Accept");
+        if (acceptHeader == null) {
+            return false;
+        }
+        return acceptHeader.contains("openmetrics-text") || acceptHeader.contains("text/plain");
+    }
+
+    private static void logMappedException(Exception exception, ErrorMapping mapping, HttpServletRequest request) {
+        String requestId = RequestLoggingFilter.getRequestId(request);
+        if (mapping.logLevel() == LogLevel.WARN) {
+            log.warn("Client error requestId={}: {}", requestId, LogSanitizer.sanitize(mapping.detail()));
+            return;
+        }
+        if (exception instanceof EvolutionApiException evolutionException) {
+            log.error("Evolution downstream request failed requestId={} status={} errorType={}",
+                    requestId, evolutionException.status(), exception.getClass().getSimpleName());
+            return;
+        }
+        log.error("Unhandled gateway error requestId={}", requestId, exception);
     }
 
     private static ErrorMapping mapException(Exception exception) {

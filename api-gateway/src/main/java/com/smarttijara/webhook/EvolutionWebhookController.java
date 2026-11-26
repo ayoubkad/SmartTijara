@@ -3,6 +3,7 @@ package com.smarttijara.webhook;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.common.LogSanitizer;
+import com.smarttijara.conversation.RealtimeDiagnostics;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +40,7 @@ public class EvolutionWebhookController {
             rawNode = objectMapper.readTree(sanitizedBody);
             payload = objectMapper.treeToValue(rawNode, EvolutionWebhookPayload.class);
         } catch (Exception e) {
-            log.warn("Failed to parse Evolution webhook payload sellerId={} errorType={}", sellerId, e.getClass().getSimpleName());
+            log.warn("Failed to parse Evolution webhook payload sellerId={} error={}", sellerId, LogSanitizer.sanitize(e.getMessage()));
             return ResponseEntity.ok().build();
         }
 
@@ -64,9 +65,14 @@ public class EvolutionWebhookController {
 
         log.info("📩 Webhook received for seller [{}]. Event: {}", sellerId, LogSanitizer.sanitize(payload != null ? payload.event() : null));
 
+        Object receivedAt = request.getAttribute(RealtimeDiagnostics.RECEIVED_AT_ATTRIBUTE);
+        MessageProcessingService.markMessageTiming("webhook_received_at", sellerId, payload,
+                receivedAt instanceof Long value ? value : System.currentTimeMillis());
+
         // Pass the full raw webhook payload so downstream code can match each message by key.id.
         try {
-            messageProcessingService.processIncomingMessage(sellerId, payload, rawNode);
+            messageProcessingService.processIncomingMessage(sellerId, payload, rawNode,
+                    java.time.Instant.ofEpochMilli(receivedAt instanceof Long value ? value : System.currentTimeMillis()));
         } catch (TaskRejectedException rejected) {
             // Explicit overload response lets Evolution retry instead of forcing
             // the servlet thread to execute webhook work via CallerRunsPolicy.
@@ -78,7 +84,7 @@ public class EvolutionWebhookController {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Void> handleMalformedPayload(HttpMessageNotReadableException exception) {
-        log.warn("Malformed Evolution webhook payload received errorType={}", exception.getClass().getSimpleName());
+        log.warn("Malformed Evolution webhook payload received", exception);
         return ResponseEntity.ok().build();
     }
 

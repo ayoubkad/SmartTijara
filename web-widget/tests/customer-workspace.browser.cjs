@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_BROWSER_CHANNEL ? { channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL } : {}) });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined });
   const page = await browser.newPage({
     viewport: { width: 1600, height: 1000 },
   });
@@ -35,7 +35,8 @@ const { chromium } = require('playwright');
     orderNumber: 1042 - index,
     sellerId: 'seller-test',
     conversationId: first.id,
-    customerPhone: first.customerPhone,
+    deliveryName: first.customerName,
+    deliveryPhone: first.customerPhone,
     shippingCity: 'Casablanca',
     shippingAddress: '12 rue des Fleurs, appartement 4',
     status: index === 1 ? 'SHIPPED' : index === 2 ? 'CANCELLED' : 'CONFIRMED',
@@ -65,6 +66,7 @@ const { chromium } = require('playwright');
     createdAt: new Date(Date.now() - (12 - index) * 60000).toISOString(),
   }));
   await page.addInitScript(() => {
+    localStorage.setItem('token', 'ui-test-token');
     localStorage.setItem('sellerId', 'seller-test');
     window.testStreams = [];
     window.EventSource = class extends EventTarget {
@@ -82,6 +84,7 @@ const { chromium } = require('playwright');
   });
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname.startsWith('/ai-api/')) url.pathname = url.pathname.slice('/ai-api'.length);
     if (!url.pathname.startsWith('/api/') && url.pathname !== '/health')
       return route.continue();
     const reply = (value) => route.fulfill({ json: value });
@@ -93,6 +96,7 @@ const { chromium } = require('playwright');
         whatsappStatus: 'READY',
       });
     if (url.pathname === '/health') return reply({ status: 'UP' });
+    if (url.pathname === '/api/v1/settings/whatsapp-status') return reply({ whatsapp_connected: true, connectivity_state: 'CONNECTED' });
     if (url.pathname === '/api/conversations/counts')
       return reply({
         all: 2,
@@ -152,6 +156,7 @@ const { chromium } = require('playwright');
       process.env.CUSTOMER_TEST_URL ||
         'http://127.0.0.1:3100/dashboard/customers',
     );
+    await page.getByRole('button', { name: new RegExp(first.customerName) }).first().click();
     await visible(chat.getByRole('heading', { name: first.customerName }));
     assert.equal(await context.count(), 0, 'Context is closed by default on desktop');
     const chatBox = await chat.boundingBox();
@@ -207,7 +212,20 @@ const { chromium } = require('playwright');
     const orderRefresh = page.waitForResponse((response) =>
       response.url().includes('/api/orders/customer'),
     );
-    await page.evaluate((conversationId) => {
+    const liveMessage = {
+      id: 'live-1',
+      role: 'CUSTOMER',
+      content: 'Nouveau message en direct',
+      createdAt: new Date().toISOString(),
+    };
+    Object.assign(first, {
+      lastMessage: liveMessage.content,
+      lastMessageRole: liveMessage.role,
+      lastMessageId: liveMessage.id,
+      lastActivity: liveMessage.createdAt,
+    });
+    messages.push(liveMessage);
+    await page.evaluate(({ conversationId, message }) => {
       const source = window.testStreams.find(
         (stream) =>
           stream.readyState === 1 &&
@@ -217,30 +235,23 @@ const { chromium } = require('playwright');
         new MessageEvent('message', {
           data: JSON.stringify({
             conversationId,
-            message: {
-              id: 'live-1',
-              role: 'CUSTOMER',
-              content: 'Nouveau message en direct',
-              createdAt: new Date().toISOString(),
-            },
+            message,
           }),
         }),
       );
-    }, first.id);
+    }, { conversationId: first.id, message: liveMessage });
     await visible(chat.getByText('Nouveau message en direct'));
     await orderRefresh;
     assert.ok(
       orderReads > readsBeforeEvent,
       'SSE refreshes orders while Customer Info is active',
     );
-    assert.equal(
-      await page.evaluate(
-        () =>
-          window.testStreams.filter((stream) => stream.readyState === 1).length,
-      ),
-      1,
-      'Only one live subscription',
-    );
+    const subscriptions = await page.evaluate(() => ({
+      conversations: window.testStreams.filter(stream => stream.readyState === 1 && stream.url.includes('/api/conversations/stream')).length,
+      whatsapp: window.testStreams.filter(stream => stream.readyState === 1 && stream.url.includes('/api/v1/settings/whatsapp-events')).length,
+      total: window.testStreams.filter(stream => stream.readyState === 1).length,
+    }));
+    assert.deepEqual(subscriptions, { conversations: 1, whatsapp: 1, total: 2 }, 'One physical subscription per dashboard stream');
     await context.getByRole('tab', { name: 'Commandes' }).click();
     await visible(context.getByRole('tabpanel', { name: 'Commandes' }));
     await context.locator('summary').first().click();
@@ -267,6 +278,7 @@ const { chromium } = require('playwright');
     await visible(chat);
     assert.equal(await chat.getByRole('button', { name: 'Afficher le contexte client' }).evaluate(element => element === document.activeElement), true, 'Focus returns to context toggle');
     await page.setViewportSize({ width: 390, height: 844 });
+    await chat.getByRole('button', { name: 'Retour à la liste des conversations' }).click();
     await page
       .getByRole('button', { name: /Salma Benali/ })
       .first()
@@ -307,7 +319,7 @@ const { chromium } = require('playwright');
     await visible(context.getByText('Aucune commande pour ce client.'));
     assert.deepEqual(errors, [], 'No browser runtime errors');
     console.log(
-      'PASS: responsive layout, compact orders, status mutation, keyboard tabs, customer edit, takeover/send/resolve/release, SSE message and order invalidation, single subscription, customer switch and empty orders.',
+      'PASS: responsive layout, compact orders, status mutation, keyboard tabs, customer edit, takeover/send/resolve/release, SSE message and order invalidation, one subscription per stream, customer switch and empty orders.',
     );
   } finally {
     await browser.close();

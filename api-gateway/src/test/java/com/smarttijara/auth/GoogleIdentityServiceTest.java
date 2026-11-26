@@ -9,6 +9,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.smarttijara.instagram.SellerIntegrationStore;
+import com.smarttijara.security.JwtUtils;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,12 +29,14 @@ class GoogleIdentityServiceTest {
     @Mock SellerRepository repository;
     @Mock SellerPersistenceService persistence;
     @Mock PlatformTransactionManager transactionManager;
+    @Mock SellerIntegrationStore integrationStore;
+    @Mock JwtUtils jwtUtils;
     private GoogleIdentityService service;
 
     @BeforeEach
     void setUp() {
         when(transactionManager.getTransaction(any())).thenAnswer(ignored -> new SimpleTransactionStatus());
-        service = new GoogleIdentityService(repository, persistence, transactionManager);
+        service = new GoogleIdentityService(repository, persistence, transactionManager, integrationStore, jwtUtils);
     }
 
     @Test
@@ -52,26 +56,48 @@ class GoogleIdentityServiceTest {
     }
 
     @Test
-    void verifiedEmailLinksExistingPasswordAccountWithoutChangingItsState() {
+    void verifiedEmailSupersedesUnverifiedPreSeededAccountAndWipesCredentials() {
         Seller seller = seller();
-        Instant dismissed = Instant.now();
-        seller.setOnboardingDismissedAt(dismissed);
+        seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING);
+        seller.setWhatsAppSetupAt(null);
+        seller.setOnboardingDismissedAt(Instant.now());
         when(repository.findByGoogleSubject("subject-123")).thenReturn(Optional.empty());
         when(repository.findByEmailForUpdate("seller@example.com")).thenReturn(Optional.of(seller));
+        when(integrationStore.seller(seller.getId())).thenReturn(Optional.empty());
         when(repository.saveAndFlush(seller)).thenReturn(seller);
 
         Seller resolved = service.resolve("subject-123", " SELLER@EXAMPLE.COM ", true, "Google Name");
 
         assertThat(resolved.getId()).isEqualTo(seller.getId());
         assertThat(resolved.getGoogleSubject()).isEqualTo("subject-123");
-        assertThat(resolved.getPassword()).isEqualTo("existing-hash");
-        assertThat(resolved.getName()).isEqualTo("Original Name");
-        assertThat(resolved.getPersonalPhone()).isEqualTo("212612345678");
-        assertThat(resolved.getWhatsAppStatus()).isEqualTo(AuthDTOs.WhatsAppProvisioningStatus.READY);
-        assertThat(resolved.getOnboardingDismissedAt()).isEqualTo(dismissed);
-        assertThat(resolved.isPhoneCompletionRequired()).isFalse();
+        assertThat(resolved.getPassword()).isNull();
+        assertThat(resolved.getPersonalPhone()).isNull();
+        assertThat(resolved.getOnboardingDismissedAt()).isNull();
+        assertThat(resolved.getName()).isEqualTo("Google Name");
+        assertThat(resolved.isPhoneCompletionRequired()).isTrue();
+        verify(jwtUtils).revokeAllSellerTokens(seller.getId());
         verify(repository, never()).deleteById(any());
         verify(persistence, never()).createGoogleSeller(any(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void establishedPasswordAccountWithActiveWhatsAppRejectsSilentUnauthenticatedMerge() {
+        Seller seller = seller();
+        seller.setWhatsAppStatus(AuthDTOs.WhatsAppProvisioningStatus.READY);
+        seller.setWhatsAppSetupAt(Instant.now());
+        when(repository.findByGoogleSubject("subject-123")).thenReturn(Optional.empty());
+        when(repository.findByEmailForUpdate("seller@example.com")).thenReturn(Optional.of(seller));
+
+        assertThatThrownBy(() -> service.resolve("subject-123", " SELLER@EXAMPLE.COM ", true, "Google Name"))
+                .isInstanceOf(GoogleIdentityService.GoogleIdentityException.class)
+                .satisfies(error -> assertThat(((GoogleIdentityService.GoogleIdentityException) error).category())
+                        .isEqualTo("linking_conflict"));
+
+        assertThat(seller.getGoogleSubject()).isNull();
+        assertThat(seller.getPassword()).isEqualTo("existing-hash");
+        assertThat(seller.getPersonalPhone()).isEqualTo("212612345678");
+        verify(repository, never()).saveAndFlush(any());
+        verify(jwtUtils, never()).revokeAllSellerTokens(any());
     }
 
     @Test

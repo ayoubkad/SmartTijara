@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/lib/i18n';
+
 import { useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 import { AlertCircle, ArrowRight, Loader2 } from 'lucide-react';
 import PasswordInput from './password-input';
@@ -14,6 +16,7 @@ type AuthFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'id'> & {
 };
 
 export function AuthField({ id, label, icon, error, hint, hintId, type = 'text', className = '', ...inputProps }: AuthFieldProps) {
+  const { t: translate, formatNumber } = useI18n();
   const [nativeError, setNativeError] = useState('');
   const message = error || nativeError;
   const errorId = `${id}-error`;
@@ -32,12 +35,12 @@ export function AuthField({ id, label, icon, error, hint, hintId, type = 'text',
     onInvalid: (event: React.InvalidEvent<HTMLInputElement>) => {
       const input = event.currentTarget;
       setNativeError(input.validity.valueMissing
-        ? 'Ce champ est requis.'
+        ? 'auth.required'
         : input.validity.typeMismatch && type === 'email'
-          ? 'Saisissez une adresse e-mail valide.'
+          ? 'auth.invalidEmail'
           : input.validity.tooShort
-            ? `Utilisez au moins ${input.minLength} caractères.`
-            : input.validationMessage);
+            ? 'auth.minLength'
+            : 'auth.invalidValue');
       inputProps.onInvalid?.(event);
     },
   };
@@ -50,14 +53,14 @@ export function AuthField({ id, label, icon, error, hint, hintId, type = 'text',
       ) : (
         <div className="auth-input-wrap">
           {icon && <span className="auth-field-icon" aria-hidden="true">{icon}</span>}
-          <input {...props} type={type} className={`input-premium ${icon ? 'auth-input-with-icon' : ''} ${props.className}`} />
+          <input {...props} dir={['email', 'tel', 'url', 'number'].includes(type) ? 'ltr' : 'auto'} type={type} className={`input-premium ${icon ? 'auth-input-with-icon' : ''} ${props.className}`} />
         </div>
       )}
       <div className="auth-field-feedback">
         {message ? (
-          <p id={errorId} role="status" className="auth-field-error"><AlertCircle size={14} aria-hidden="true" />{message}</p>
+          <p id={errorId} role="alert" className="auth-field-error text-rose-600"><AlertCircle size={14} aria-hidden="true" />{translate(message, { count: formatNumber(inputProps.minLength ?? 8) })}</p>
         ) : hint ? (
-          <p id={helpId} className="auth-hint">{hint}</p>
+          <div id={helpId} className="auth-hint">{hint}</div>
         ) : null}
       </div>
     </div>
@@ -77,7 +80,7 @@ export function AuthButton({ children, loading = false, loadingLabel, leadingIco
       {loading ? (
         <><Loader2 className="animate-spin" aria-hidden="true" />{loadingLabel ?? children}</>
       ) : (
-        <>{leadingIcon}{children}{showArrow && <ArrowRight aria-hidden="true" />}</>
+        <>{leadingIcon}{children}{showArrow && <ArrowRight className="rtl:rotate-180" aria-hidden="true" />}</>
       )}
     </button>
   );

@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, patch, MagicMock
 import pytest
 import redis.asyncio as redis
 
+from app.channel_capabilities import OrderToolOutcome
 from app.chat_worker import ChatWorker, LUA_ATOMIC_FLUSH, GUARDIAN_SET, MESSAGE_DEBOUNCE_SECONDS
 from app.main import BufferedMessage
 from app.conversation_intent import message_order_key
 from test_conversation_intent import SELLER, CONV, PRODUCT, response
+from test_wa_purchase_support import install_approved_wa_purchase
 
 
 @pytest.mark.asyncio
@@ -42,19 +44,20 @@ async def test_real_redis_debounce_fragments_reach_gemini_and_purchase_as_one_tu
             for index, text in enumerate(["wakha bghit HP Pavilion 15", "Joj"]):
                 await worker._process_single_message(f"{1000000 + 3000 * index}-0", {
                     "sellerId": SELLER, "senderPhone": "212661223344", "messageType": "text",
-                    "messageText": text, "messageId": f"M{index+1}",
+                    "messageText": text, "messageId": f"M{index+1}", "aiEpoch": "0", "conversationId": CONV,
                 })
             assert len(timers) == 2 and timers[0] != timers[1]
-            buffer = f"buffer:{SELLER}:212661223344"
-            timer = f"timer:{SELLER}:212661223344"
+            lane = worker._conversation_lane("WHATSAPP", CONV, "212661223344")
+            buffer = f"buffer:{SELLER}:{lane}"
+            timer = f"timer:{SELLER}:{lane}"
             # Even after obtaining the chat lock, a stale timer must not drain newer messages.
             assert await client.eval(LUA_ATOMIC_FLUSH, 3, timer, buffer, GUARDIAN_SET, timers[0]) == []
             assert await client.llen(buffer) == 2
             with patch("app.chat_worker.asyncio.sleep", new_callable=AsyncMock) as sleep, patch.object(worker, "_run_locked_pipeline", new_callable=AsyncMock) as pipeline:
-                await worker._debounce_task(SELLER, "212661223344", timers[0])
+                await worker._debounce_task(SELLER, lane, timers[0])
                 pipeline.assert_not_awaited()
-                await worker._debounce_task(SELLER, "212661223344", timers[1])
-                pipeline.assert_awaited_once_with(SELLER, "212661223344", timers[1])
+                await worker._debounce_task(SELLER, lane, timers[1])
+                pipeline.assert_awaited_once_with(SELLER, lane, timers[1])
                 assert all(call.args == (MESSAGE_DEBOUNCE_SECONDS,) for call in sleep.call_args_list)
             raw = await client.eval(LUA_ATOMIC_FLUSH, 3, timer, buffer, GUARDIAN_SET, timers[1])
             assert [json.loads(m)["message_id"] for m in raw] == ["M1", "M2"]
@@ -67,14 +70,16 @@ async def test_real_redis_debounce_fragments_reach_gemini_and_purchase_as_one_tu
             llm = mock("call_gemini_with_retry", side_effect=[response("submit_order", {
                 "delivery_name": "Client", "delivery_phone": "0612345678", "city": "Casa", "address": "Centre",
                 "items": [{"product_id": PRODUCT, "product_name": "HP Pavilion 15", "quantity": 1}],
+                "confirmation": dict(intent="CONFIRM_ORDER", explicit_approval=True, requested_changes=False, ambiguous=False),
             }), response()])
             mock("get_seller_catalog_context", return_value=("HP Pavilion 15", "pc", []))
             mock("get_active_orders_context", return_value="")
             mock("redis_store.get_history", return_value=[])
             mock("redis_store.get_value", return_value=None)
             mock("redis_store.set_value")
-            mock("postgres_db.get_seller_products", return_value=[{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
-            submit = mock("submit_order_to_gateway", return_value="created")
+            mock("postgres_db.get_products_by_ids", return_value=[{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
+            install_approved_wa_purchase(stack, [{"id": PRODUCT, "name": "HP Pavilion 15", "price": 100}])
+            submit = mock("submit_order_to_gateway", return_value=OrderToolOutcome("created", outcome="SUCCESS"))
             # Exercise real worker -> batch -> Gemini boundary -> quantity validation -> dispatch.
             await worker._execute_batch(list(reversed(raw)))
             assert submit.call_args.kwargs["items"][0]["quantity"] == 2

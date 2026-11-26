@@ -1,0 +1,31 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e185]:
+    - link "Aller au formulaire" [ref=e186] [cursor=pointer]:
+      - /url: "#auth-form"
+    - generic [ref=e289]:
+      - banner [ref=e290]:
+        - link "SmartTijara — accueil" [ref=e358] [cursor=pointer]:
+          - /url: /
+          - text: SmartTijara
+          - generic [ref=e365]: .
+        - navigation "Accès au compte" [ref=e291]:
+          - link "Se connecter" [ref=e293] [cursor=pointer]:
+            - /url: /auth/login
+      - main [ref=e296]:
+        - generic [ref=e297]:
+          - generic [ref=e298]:
+            - heading "Connectez votre WhatsApp" [level=1] [ref=e347]
+            - paragraph [ref=e306]: Votre compte est créé. Scannez ce code pour connecter vos conversations.
+          - generic [ref=e348]:
+            - img "Code QR à scanner avec WhatsApp" [ref=e380]
+            - list [ref=e381]:
+              - listitem [ref=e382]: Ouvrez WhatsApp sur votre téléphone.
+              - listitem [ref=e383]: Dans le menu ou les réglages, choisissez « Appareils connectés ».
+              - listitem [ref=e384]: Appuyez sur « Associer un appareil », puis scannez le code.
+          - paragraph [ref=e334]: Votre espace, accessible en toute sécurité.
+      - contentinfo [ref=e338]:
+        - link "Retour au site" [ref=e339] [cursor=pointer]:
+          - /url: /
+        - generic [ref=e342]: © 2026 SmartTijara
+  - button "Open Next.js Dev Tools" [ref=e165] [cursor=pointer]
+  - alert [ref=e153]

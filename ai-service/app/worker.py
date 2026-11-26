@@ -4,6 +4,7 @@ import logging
 import os
 import socket
 import time
+import traceback
 import random
 import uuid
 from typing import List, Dict, Any, Tuple, Optional
@@ -65,7 +66,7 @@ class IngestionWorker:
             if "BUSYGROUP" in str(e):
                 log.info(f"Redis Stream consumer group {GROUP_NAME} already exists.")
             else:
-                log.error(f"Failed to setup Redis Stream group: {type(e).__name__}")
+                log.error(f"Failed to setup Redis Stream group: {e}")
 
     async def start(self):
         self._running = True
@@ -115,7 +116,7 @@ class IngestionWorker:
                     await self._process_batch(messages)
 
             except Exception as e:
-                log.error(f"Error in ingestion worker loop: {type(e).__name__}")
+                log.error(f"Error in ingestion worker loop: {e}")
                 self.consecutive_batch_failures += 1
                 await asyncio.sleep(5)  # Backoff on error
 
@@ -127,7 +128,7 @@ class IngestionWorker:
         try:
             groups = await self.redis.xinfo_groups(STREAM_KEY)
         except Exception as exc:
-            log.debug("Unable to record ingestion stream metrics: %s", type(exc).__name__)
+            log.debug("Unable to record ingestion stream metrics: %s", exc)
             return
 
         for group in groups:
@@ -147,6 +148,9 @@ class IngestionWorker:
         Fast-Path: Process batch for performance.
         Fallback-Path: Process individual items if the batch fails to isolate poison messages.
         """
+        if not messages:
+            return
+
         items_to_upsert = []
         msg_ids = []
         msg_data_map = {}
@@ -190,7 +194,7 @@ class IngestionWorker:
                     msg_data_map[msg_id] = data
 
                 except Exception as e:
-                    log.error(f"Early parse error for {msg_id}: {type(e).__name__}")
+                    log.error(f"Early parse error for {msg_id}: {e}")
                     await self._handle_failure(msg_id, data, str(e))
 
             if not items_to_upsert:
@@ -215,7 +219,7 @@ class IngestionWorker:
                     if embed_cm:
                         exit_langfuse_observation(embed_cm)
             except Exception as e:
-                log.error(f"Batch embedding computation failed: {type(e).__name__}. Falling back to individual processing.")
+                log.error(f"Batch embedding computation failed: {e}. Falling back to individual processing.")
                 embeddings = None  # Signal fallback to compute individually
 
             if embeddings:
@@ -250,7 +254,7 @@ class IngestionWorker:
 
                 except Exception as batch_error:
                     # 🛡️ ATTEMPT 2: INDIVIDUAL (Safe Path / Fallback)
-                    log.warning("Batch processing failed. Falling back to individual processing: %s", type(batch_error).__name__)
+                    log.warning("Batch processing failed. Falling back to individual processing: %s", batch_error)
 
             # Execute Individual Fallback (if batch failed OR embeddings failed)
             success_count = 0
@@ -272,7 +276,7 @@ class IngestionWorker:
                     log.error(
                         "Individual processing failed for product_id=%s: %s",
                         product_id,
-                        type(individual_error).__name__,
+                        individual_error,
                     )
                     await self._handle_failure(msg_id, data, str(individual_error))
 
@@ -328,7 +332,7 @@ class IngestionWorker:
                 await asyncio.shield(_requeue_and_ack())
 
         except Exception as e:
-            log.error(f"Critical error in failure handler for {msg_id}: {type(e).__name__}")
-
+            log.error(f"Critical error in failure handler for {msg_id}: {e}")
+            traceback.print_exc()
 
 ingestion_worker = IngestionWorker()

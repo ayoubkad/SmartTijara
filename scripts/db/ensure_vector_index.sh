@@ -3,13 +3,12 @@
 # ensure_vector_index.sh
 # Robust HNSW index repair for pgvector search.
 # Handles race conditions, ensures CI/CD failure on errors, and waits for locks.
-set -euo pipefail
 
 # 1. Environment Setup
 export PGHOST=${PGHOST:-"localhost"}
 export PGPORT=${PGPORT:-"5432"}
 export PGUSER=${PGUSER:-"testuser"}
-export PGPASSWORD=${PGPASSWORD:?PGPASSWORD must be configured}
+export PGPASSWORD=${PGPASSWORD:-"testpassword"}
 export PGDATABASE=${PGDATABASE:-"testdb"}
 
 INDEX_NAME="idx_product_embeddings_hnsw"
@@ -20,13 +19,7 @@ PSQL_CMD="psql -t -v ON_ERROR_STOP=1"
 echo "🐘 Database: $PGUSER@$PGHOST:$PGPORT/$PGDATABASE"
 
 # 2. Readiness Check
-READY_ATTEMPTS=0
 until pg_isready -h "$PGHOST" -p "$PGPORT"; do
-  READY_ATTEMPTS=$((READY_ATTEMPTS + 1))
-  if [ "$READY_ATTEMPTS" -ge 60 ]; then
-    echo "PostgreSQL did not become ready" >&2
-    exit 1
-  fi
   echo "⏳ Waiting for PostgreSQL..."
   sleep 2
 done
@@ -55,7 +48,7 @@ if [ "$IS_VALID" = "f" ]; then
             exit 1
         fi
         sleep 2
-        RETRY_COUNT=$((RETRY_COUNT + 1))
+        ((RETRY_COUNT++))
     done
     echo "🧹 Cleanup verified."
     IS_VALID="" # Mark as needing creation

@@ -11,6 +11,9 @@ spring:
   flyway:
     enabled: true
     clean-on-validation-error: true
+    execute-in-transaction: false
+    postgresql:
+      transactional-lock: false
 
 smarttijara:
   security:

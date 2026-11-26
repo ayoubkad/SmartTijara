@@ -32,13 +32,14 @@ class ConversationInternalControllerTest {
 
         when(conversationService.upsert(any(), any(), any(), any(), any(), any(), anyInt(), any(Boolean.class), any(), any()))
                 .thenReturn(new ConversationDTOs.ConversationSummary(
-                        UUID.randomUUID(), "phone", "name", "msg", "USER", "msgId", "AI_HANDLING", 0, 0, Instant.now()
+                        UUID.randomUUID(), "phone", "name", "msg", "USER", "msgId", "AI_HANDLING", 0, 0, Instant.now(),
+                        "WHATSAPP", null, null, null, null, null
                 ));
 
         ResponseEntity<ConversationDTOs.ConversationSummary> response = controller.upsert(request);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test

@@ -56,6 +56,12 @@ public class Seller implements Persistable<UUID> {
     @Column(name = "custom_prompt", columnDefinition = "TEXT")
     private String customPrompt;
 
+    @Column(name = "max_discount_percent")
+    private Integer maxDiscountPercent;
+
+    @Column(name = "studio_config_json", columnDefinition = "TEXT")
+    private String studioConfigJson;
+
     @Column(nullable = false, length = 20)
     @Enumerated(EnumType.STRING)
     private SellerPlan plan = SellerPlan.FREE;
@@ -72,6 +78,12 @@ public class Seller implements Persistable<UUID> {
 
     @Column(name = "onboarding_dismissed_at")
     private Instant onboardingDismissedAt;
+
+    @Column(name = "whatsapp_ai_enabled", nullable = false)
+    private boolean whatsappAiEnabled = true;
+
+    @Column(name = "instagram_ai_enabled", nullable = false)
+    private boolean instagramAiEnabled = true;
 
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -135,6 +147,12 @@ public class Seller implements Persistable<UUID> {
     public String getCustomPrompt() { return customPrompt; }
     public void setCustomPrompt(String customPrompt) { this.customPrompt = customPrompt; }
 
+    public Integer getMaxDiscountPercent() { return maxDiscountPercent; }
+    public void setMaxDiscountPercent(Integer maxDiscountPercent) { this.maxDiscountPercent = maxDiscountPercent; }
+
+    public String getStudioConfigJson() { return studioConfigJson; }
+    public void setStudioConfigJson(String studioConfigJson) { this.studioConfigJson = studioConfigJson; }
+
     public SellerPlan getPlan() { return plan; }
     public void setPlan(SellerPlan plan) { this.plan = plan; }
 
@@ -149,6 +167,12 @@ public class Seller implements Persistable<UUID> {
 
     public Instant getOnboardingDismissedAt() { return onboardingDismissedAt; }
     public void setOnboardingDismissedAt(Instant onboardingDismissedAt) { this.onboardingDismissedAt = onboardingDismissedAt; }
+
+    public boolean isWhatsappAiEnabled() { return whatsappAiEnabled; }
+    public void setWhatsappAiEnabled(boolean whatsappAiEnabled) { this.whatsappAiEnabled = whatsappAiEnabled; }
+
+    public boolean isInstagramAiEnabled() { return instagramAiEnabled; }
+    public void setInstagramAiEnabled(boolean instagramAiEnabled) { this.instagramAiEnabled = instagramAiEnabled; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

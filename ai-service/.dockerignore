@@ -1,0 +1,17 @@
+.env
+.env.*
+venv/
+venv_311/
+.venv/
+env/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+models/
+chroma_data/
+logs/
+output/
+test_*.py
+tests/

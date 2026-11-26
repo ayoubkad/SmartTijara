@@ -45,14 +45,10 @@ The project is structured as a microservices architecture managed via Docker Com
     cp .env.example .env
     # Fill in GEMINI_API_KEY, EVOLUTION_API_KEY, and other secrets
     ```
-2.  Start the core stack:
+2.  Start the entire stack:
     ```bash
-    docker compose up -d
+    docker-compose up -d
     ```
-
-Optional crawling and Langfuse infrastructure use the `crawl` and `observability`
-Compose profiles. See [Docker deployment](docs/docker-deployment.md) for secrets,
-production cookie settings, and profile commands.
 
 ### Service-Specific Commands
 
@@ -94,7 +90,7 @@ Configuration is located in `.ai/mcp/mcp.json` and local CLI settings in `.gemin
 ### Testing
 *   **Python**: `pytest` is used for the AI service. Includes specialized tests for chat workers and database interactions.
 *   **Java**: JUnit and Mockito for unit tests; Spring Boot Test for integration tests.
-*   **Scripts**: `ci_full_test.sh` provides integration checks; reusable diagnostics live in `scripts/debug/` and database maintenance lives in `scripts/db/`.
+*   **Scripts**: Several helper scripts in the root directory (e.g., `ci_full_test.sh`, `reproduce_crash.py`) aid in CI/CD and debugging.
 
 ---
 

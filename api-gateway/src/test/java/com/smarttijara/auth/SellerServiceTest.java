@@ -51,6 +51,46 @@ class SellerServiceTest {
         assertThat(savedSeller.get()).isSameAs(seller);
     }
 
+    @Test
+    void updatePromptConfigPersistsMaxDiscountAndCompilesInternalPrompt() {
+        UUID sellerId = UUID.randomUUID();
+        Seller seller = new Seller();
+        seller.setId(sellerId);
+        AtomicReference<Seller> savedSeller = new AtomicReference<>();
+        SellerService sellerService = new SellerService(sellerRepositoryFor(seller, savedSeller));
+
+        UpdatePromptRequest request = new UpdatePromptRequest(
+                "Livraison gratuite dès 500 MAD.",
+                20,
+                java.util.Map.of(
+                        "agentName", "Ayoub · SmartTijara",
+                        "tone", "darija",
+                        "deliveryInfo", "24h Casa, 48h Hors-Casa",
+                        "avoidTopics", "Concurrents",
+                        "maxDiscount", 20
+                )
+        );
+
+        sellerService.updatePromptConfig(sellerId, request);
+
+        assertThat(seller.getMaxDiscountPercent()).isEqualTo(20);
+        assertThat(seller.getStudioConfigJson()).isNotBlank();
+
+        PromptResponse uiConfig = sellerService.getPromptConfig(sellerId);
+        assertThat(uiConfig.customPrompt()).isEqualTo("Livraison gratuite dès 500 MAD.");
+        assertThat(uiConfig.maxDiscountPercent()).isEqualTo(20);
+        assertThat(uiConfig.studioConfig()).containsEntry("agentName", "Ayoub · SmartTijara");
+
+        PromptResponse internalConfig = sellerService.getInternalPromptConfig(sellerId);
+        assertThat(internalConfig.maxDiscountPercent()).isEqualTo(20);
+        assertThat(internalConfig.customPrompt())
+                .contains("Livraison gratuite dès 500 MAD.")
+                .contains("Ayoub · SmartTijara")
+                .contains("24h Casa, 48h Hors-Casa")
+                .contains("Concurrents")
+                .contains("[MAX_DISCOUNT_PERCENT: 20%]");
+    }
+
     private static SellerRepository sellerRepositoryFor(Seller seller, AtomicReference<Seller> savedSeller) {
         return (SellerRepository) Proxy.newProxyInstance(
                 SellerRepository.class.getClassLoader(),

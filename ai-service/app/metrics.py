@@ -59,6 +59,46 @@ CHAT_DEAD_LETTER_LENGTH = Gauge(
     "Total count of dead letters in chat:dead stream"
 )
 
+# AI Generation outcome, provider rate limit, retry, and fallback counters
+AI_GENERATION_SUCCESS_TOTAL = Counter(
+    "smarttijara_ai_generation_success_total",
+    "Total count of successful normal AI generations",
+    labelnames=["channel", "failure_category"]
+)
+
+AI_GENERATION_DEGRADED_TOTAL = Counter(
+    "smarttijara_ai_generation_degraded_total",
+    "Total count of degraded AI generations using safe fallback",
+    labelnames=["channel", "failure_category"]
+)
+
+AI_GENERATION_FAILED_TOTAL = Counter(
+    "smarttijara_ai_generation_failed_total",
+    "Total count of failed AI generations",
+    labelnames=["channel", "failure_category"]
+)
+
+AI_PROVIDER_429_TOTAL = Counter(
+    "smarttijara_ai_provider_429_total",
+    "Total count of provider HTTP 429 rate limit errors",
+    labelnames=["channel", "failure_category"]
+)
+
+AI_RETRY_TOTAL = Counter(
+    "smarttijara_ai_retry_total",
+    "Total count of AI model invocation retries",
+    labelnames=["channel", "failure_category"]
+)
+
+AI_FALLBACK_CREATED_TOTAL = Counter(
+    "smarttijara_ai_fallback_created_total",
+    "Total count of fallback responses created",
+    labelnames=["channel", "failure_category"]
+)
+
+# Sent/failed transport counters are emitted by the gateway's AiReplyMetrics
+# after provider acceptance, never inferred here from an internal HTTP 200.
+
 class InstrumentedPipeline:
     """
     Transparent proxy wrapping aioredis pipelines to measure batch execute latency and errors.

@@ -17,14 +17,16 @@ public class AiServiceRecoveryHandler {
     @Recover
     public AiModels.IngestResponse recoverIngest(
             Throwable t, AiModels.IngestRequest request) {
-        log.error("AI Ingest Recovery triggered: {}", t.getMessage());
+        log.error("ai_ingest_recovery {}", AiFailureDiagnostics.describe(t).safeSummary());
         if (t instanceof HttpServerErrorException ex) {
-            String detail = sanitize(ex.getResponseBodyAsString());
-            throw new AiServiceException(ex.getStatusCode(), detail);
+            throw ex;
+        }
+        if (t instanceof ResourceAccessException ex) {
+            throw ex;
         }
         throw new AiServiceException(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                "AI service error during ingest: " + sanitize(t.getMessage())
+                AiFailureDiagnostics.describe(t).safeSummary()
         );
     }
 

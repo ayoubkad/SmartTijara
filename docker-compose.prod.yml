@@ -1,6 +1,5 @@
 services:
   vllm-server:
-    profiles: [llm]
     image: vllm/vllm-openai:latest
     container_name: smarttijara_vllm
     restart: unless-stopped
@@ -26,7 +25,6 @@ services:
 
   fastapi:
     environment:
-      ENVIRONMENT: production
       LLM_SERVER_URL: "http://vllm-server:8000/v1/chat/completions"
       LLM_MODEL_NAME: "/models/Turath_V1_Final"
       LLM_MAX_TOKENS: 4096
@@ -34,25 +32,10 @@ services:
     depends_on:
       vllm-server:
         condition: service_started
-        required: false
+      chromadb:
+        condition: service_healthy
       redis:
         condition: service_healthy
-
-  fastapi-worker:
-    environment:
-      ENVIRONMENT: production
-
-  api-gateway:
-    environment:
-      SPRING_PROFILES_ACTIVE: prod
-      SMARTTIJARA_AUTH_COOKIE_SECURE: "true"
-      SMARTTIJARA_FRONTEND_URL: ${SMARTTIJARA_FRONTEND_URL:?SMARTTIJARA_FRONTEND_URL must be configured}
-
-  web-widget:
-    build:
-      args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL must be configured}
-        NEXT_PUBLIC_AI_API_URL: ${NEXT_PUBLIC_AI_API_URL:?NEXT_PUBLIC_AI_API_URL must be configured}
 
 networks:
   smarttijara_network:

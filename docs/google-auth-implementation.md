@@ -7,7 +7,7 @@ Date: 2026-10-01. This change extends the existing Spring Boot authentication au
 SmartTijara has a single `Seller` account/tenant entity, password login and registration,
 12-hour HS256 SmartTijara JWTs, bearer authentication, an existing HttpOnly `jwt` cookie,
 CSRF cookies, tenant enrichment, rate limiting, and WhatsApp onboarding. The browser stores
-only non-sensitive seller metadata in local storage; JWT authentication uses the HttpOnly cookie. There is no refresh-token endpoint,
+the existing JWT/seller identity in local storage. There is no refresh-token endpoint,
 external identity model, separate User entity, or disabled-account flag.
 
 The personal merchant contact is `Seller.personalPhone`, mapped to `sellers.personal_phone`.
@@ -63,8 +63,10 @@ session and OIDC security context are cleared on success/failure.
 
 Missing/invalid SmartTijara personal phone routes to `/auth/phone`; a complete phone resumes
 existing WhatsApp onboarding or the dashboard. The phone screen restores the existing
-session metadata through protected `GET /api/auth/session`, using cookie authentication. It starts with an empty phone input.
-The session read returns seller metadata and redirect state without exposing the JWT; it does not renew the validated JWT expiry or introduce a refresh-token mechanism.
+browser JWT state through protected `GET /api/auth/session`, using cookie authentication
+without reusing a stale bearer token. It starts with an empty phone input.
+The session read returns the already validated JWT; it does not renew its 12-hour expiry
+or introduce a refresh-token mechanism.
 
 `POST /api/auth/profile/phone` accepts only `{ "personalPhone": "..." }`. The controller
 uses the authenticated seller; request user IDs never choose the target. A transaction
@@ -237,7 +239,8 @@ or running application containers were changed by the isolated tests/builds.
 
 Tests mock Google identity and use isolated test databases; live account selection and consent
 on Google's site require a manual local test. Google Cloud credentials and redirect registration
-must match the documented local URLs. Production frontend and API browser traffic must share the same hostname, normally through an HTTPS reverse proxy. Different ports work on localhost. Different subdomains are not sufficient: the frontend must be able to read the host-only `XSRF-TOKEN` cookie. Authentication and CSRF cookies default to Secure independently of the request scheme, and the production profile rejects disabling Secure authentication cookies. Plain HTTP development requires `SMARTTIJARA_AUTH_COOKIE_SECURE=false`. Configure both `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_AI_API_URL` before building the frontend image; keep internal AI endpoints behind authenticated proxy routes.
+must match the documented local URLs. Production frontend/API hosts need compatible same-site
+cookie deployment and HTTPS; Secure cookie flags follow the trusted request scheme.
 
 The repository has no disabled-account field or refresh-token mechanism. No new account status
 or refresh architecture is invented. Missing/deleted accounts are rejected. Logout removes the

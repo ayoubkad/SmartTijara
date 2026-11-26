@@ -1,17 +1,35 @@
+import { translate } from '@/lib/i18n/core';
 import axios, {
   AxiosError,
   InternalAxiosRequestConfig,
   AxiosResponse,
 } from 'axios';
 import { installReadRateLimitRetry } from './rateLimitRetry';
-import { closeEventStreams } from './eventStream';
 
 // ─── Auth Storage ────────────────────────────────────────────────────────────
-
+// Raw JWTs are never persisted in localStorage; authentication uses the HttpOnly `jwt` cookie.
 const LEGACY_TOKEN_KEY = 'token';
+const SESSION_MARKER_KEY = 'smarttijara_session';
 const SELLER_ID_KEY = 'sellerId';
 const SELLER_NAME_KEY = 'seller_name';
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+const configuredApiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
+
+function browserApiBaseUrl(): string {
+  if (typeof window === 'undefined') return configuredApiBaseUrl;
+  try {
+    const page = new URL(window.location.origin);
+    const configured = new URL(configuredApiBaseUrl);
+    // Dev quick tunnels rotate independently of Next's inlined build values.
+    // The public dashboard already proxies Spring under its own /api routes.
+    if (page.protocol === 'https:' && page.hostname.endsWith('.trycloudflare.com')
+      && configured.hostname.endsWith('.trycloudflare.com')) return page.origin;
+  } catch {
+    // Preserve the configured API contract for ordinary deployments and SSR.
+  }
+  return configuredApiBaseUrl;
+}
+
+export const API_BASE_URL = browserApiBaseUrl();
 const XSRF_COOKIE_NAME = 'XSRF-TOKEN';
 const XSRF_HEADER_NAME = 'X-XSRF-TOKEN';
 const UNSAFE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
@@ -59,49 +77,106 @@ async function ensureCsrfCookie(): Promise<void> {
 
 // FIX[5]: guard SSR pour tous les accès localStorage
 const isBrowserEnv = typeof window !== 'undefined';
+export const AUTH_SESSION_CHANGE_EVENT = 'smarttijara:session-change';
 
-/** Remove JWTs left by older frontend versions without ever reading them. */
-function clearLegacyBrowserToken(): void {
-  if (!isBrowserEnv) return;
-  try { localStorage.removeItem(LEGACY_TOKEN_KEY); } catch {}
-  try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); } catch {}
+export interface SessionSnapshot {
+  generation: number;
+  sellerId: string | null;
+  token: string | null;
 }
 
-clearLegacyBrowserToken();
+function computeOpaqueSessionMarker(sellerId: string, credentialHint?: string | null): string {
+  // Non-reversible 64-bit FNV-1a fingerprint used solely for cross-tab session-generation tracking.
+  const input = `${sellerId}:${credentialHint ?? ''}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `s1_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+function purgeLegacyTokenStorage(): void {
+  if (!isBrowserEnv) return;
+  try {
+    localStorage.removeItem?.(LEGACY_TOKEN_KEY);
+  } catch {}
+}
+
+purgeLegacyTokenStorage();
+
+let sessionGeneration = 0;
+let observedSellerId = isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null;
+let observedMarker = isBrowserEnv
+    ? (localStorage.getItem(SESSION_MARKER_KEY) ?? (observedSellerId ? computeOpaqueSessionMarker(observedSellerId) : null))
+    : null;
+
+function syncSessionIdentity(): SessionSnapshot {
+  const sellerId = isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null;
+  const rawMarker = isBrowserEnv ? localStorage.getItem(SESSION_MARKER_KEY) : null;
+  const marker = sellerId ? (rawMarker ?? computeOpaqueSessionMarker(sellerId)) : null;
+  if (marker !== observedMarker || sellerId !== observedSellerId) {
+    observedMarker = marker;
+    observedSellerId = sellerId;
+    sessionGeneration += 1;
+    // Metadata refreshes deliberately leave the identity generation unchanged.
+    window.dispatchEvent?.(new Event(AUTH_SESSION_CHANGE_EVENT));
+  }
+  return { generation: sessionGeneration, sellerId, token: null };
+}
 
 if (isBrowserEnv) {
-  window.addEventListener('storage', event => {
-    if (event.key === SELLER_ID_KEY || event.key === null) {
-      closeEventStreams();
-      // Re-establish the cookie-authoritative identity and discard old caches.
-      window.location.reload();
+  window.addEventListener?.('storage', (event: StorageEvent) => {
+    if (event.key === null || event.key === SESSION_MARKER_KEY || event.key === SELLER_ID_KEY || event.key === LEGACY_TOKEN_KEY) {
+      if (event.key === LEGACY_TOKEN_KEY) purgeLegacyTokenStorage();
+      syncSessionIdentity();
     }
   });
 }
 
-/** UI metadata only; authentication is established by the HttpOnly cookie. */
 export const authStorage = {
-  getSellerId: (): string | null =>
-      isBrowserEnv ? localStorage.getItem(SELLER_ID_KEY) : null,
+  getToken: (): string | null => {
+    syncSessionIdentity();
+    return null;
+  },
 
-  setSession: (sellerId: string, name?: string): void => {
-    clearLegacyBrowserToken();
+  getSellerId: (): string | null =>
+      syncSessionIdentity().sellerId,
+
+  getSessionSnapshot: (): SessionSnapshot => syncSessionIdentity(),
+
+  getGeneration: (): number => syncSessionIdentity().generation,
+
+  isCurrentSession: (snapshot: SessionSnapshot): boolean => {
+    const current = syncSessionIdentity();
+    return snapshot.generation === current.generation
+        && snapshot.sellerId === current.sellerId;
+  },
+
+  setSession: (token: string | null | undefined, sellerId: string, name?: string): void => {
     if (isBrowserEnv) {
-      if (localStorage.getItem(SELLER_ID_KEY) !== sellerId) closeEventStreams();
+      purgeLegacyTokenStorage();
+      const marker = token
+          ? computeOpaqueSessionMarker(sellerId, token)
+          : (localStorage.getItem(SESSION_MARKER_KEY) ?? computeOpaqueSessionMarker(sellerId));
+      localStorage.setItem(SESSION_MARKER_KEY, marker);
       localStorage.setItem(SELLER_ID_KEY, sellerId);
       if (name) {
         localStorage.setItem(SELLER_NAME_KEY, name);
       }
+      syncSessionIdentity();
     }
   },
 
   clearSession: (): void => {
-    closeEventStreams();
-    clearLegacyBrowserToken();
     if (isBrowserEnv) {
+      purgeLegacyTokenStorage();
+      localStorage.removeItem?.(SESSION_MARKER_KEY);
       localStorage.removeItem(SELLER_ID_KEY);
       localStorage.removeItem(SELLER_NAME_KEY);
-      try { sessionStorage.removeItem('seller_whatsapp_status'); } catch {}
+      syncSessionIdentity();
     }
   },
 };
@@ -122,6 +197,7 @@ export type WhatsAppProvisioningStatus =
     | 'AWAITING_SCAN'
     | 'READY'
     | 'DISCONNECTED'
+    | 'DISCONNECTED_MANUAL'
     | 'FAILED';
 
 /** Public state machine returned by /api/whatsapp/onboarding/{sellerId}. */
@@ -140,6 +216,7 @@ export interface RegisterRequest {
 }
 
 export interface RegisterResponse {
+  sessionMarker?: string | null;
   sellerId: string;
   name: string;
   qrCodeBase64: string | null;
@@ -153,6 +230,7 @@ export interface LoginRequest {
 }
 
 export interface LoginResponse {
+  sessionMarker?: string | null;
   sellerId: string;
   name: string;
   whatsappProvisioningStatus?: WhatsAppProvisioningStatus;
@@ -177,8 +255,11 @@ export interface ProfileResponse {
   personalPhone: string | null;
   plan: 'FREE' | 'STARTER' | 'PRO';
   whatsappStatus: WhatsAppProvisioningStatus | null;
+  lastConnectedAt?: string | null;
   onboardingDismissed?: boolean;
   phoneCompletionRequired: boolean;
+  whatsappAiEnabled?: boolean;
+  instagramAiEnabled?: boolean;
 }
 
 export const ONBOARDING_REASON_PARAM = 'reason';
@@ -186,7 +267,7 @@ export const ONBOARDING_REASON_REQUIRED = 'onboarding_required';
 
 export const ONBOARDING_REASON_MESSAGES: Record<string, string> = {
   [ONBOARDING_REASON_REQUIRED]:
-      'Terminez la configuration de WhatsApp avant d’accéder à votre tableau de bord.',
+      'integrations.whatsapp.completeSetup',
 };
 
 /** Builds a tab-safe onboarding URL (query params work across concurrent browser tabs). */
@@ -197,9 +278,10 @@ export function buildOnboardingRedirectUrl(
   return `/auth/onboarding?${params.toString()}`;
 }
 
-export function resolveOnboardingBannerMessage(reason: string | null): string | null {
+export function resolveOnboardingBannerMessage(reason: string | null, t: typeof translate = translate): string | null {
   if (!reason) return null;
-  return ONBOARDING_REASON_MESSAGES[reason] ?? null;
+  const key = ONBOARDING_REASON_MESSAGES[reason];
+  return key ? t(key) : null;
 }
 
 export function normalizePostLoginRedirect(redirectTo: string): string {
@@ -228,6 +310,7 @@ export type ConversationStatus =
     | 'REQUIRES_ATTENTION'
     | 'HOT_LEAD'
     | 'AI_HANDLING'
+    | 'ORDER_CONFIRMED'
     | 'HUMAN_TAKEN'
     | 'RESOLVED';
 
@@ -242,9 +325,14 @@ export interface PageResponse<T> {
   last: boolean;
 }
 
+export type ConversationChannel = 'WHATSAPP' | 'INSTAGRAM';
+
 export interface ConversationSummary {
   id: string;
-  customerPhone: string;
+  channel?: ConversationChannel;
+  providerExternalId?: string | null;
+  integrationId?: string | null;
+  customerPhone: string | null;
   customerName: string | null;
   lastMessage: string | null;
   lastMessageRole?: 'AI' | 'CUSTOMER' | 'HUMAN';
@@ -253,6 +341,8 @@ export interface ConversationSummary {
   priorityScore: number;
   unreadCount: number;
   lastActivity: string;
+  instagramUsername?: string | null;
+  customerAvatarUrl?: string | null;
 }
 
 export interface ChatMessage {
@@ -262,6 +352,30 @@ export interface ChatMessage {
   content: string;
   createdAt: string | null;
   clientSideCorrelationId?: string;
+  deliveryStatus?: 'SENDING' | 'SENT' | 'FAILED' | null;
+  attachments?: MessageAttachmentDTO[];
+  mediaRevision?: number;
+}
+
+export interface MessageAttachmentDTO {
+  id: string;
+  position: number;
+  providerType: string;
+  mediaType: string | null;
+  status: 'PENDING' | 'PROCESSING' | 'READY' | 'UNSUPPORTED' | 'FAILED' | 'EXPIRED';
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  failureReason?: string | null;
+  revision: number;
+  productId?: string | null;
+  thumbnailUrl?: string | null;
+  durationSeconds?: number | null;
+  deliveryUrl?: string | null;
+}
+
+export interface MessageAttachmentAccess {
+  url: string;
+  expiresAt: string;
 }
 
 export interface ConversationDetail {
@@ -287,6 +401,7 @@ export interface ConversationCounts {
   aiHandling: number;
   humanTaken: number;
   resolved: number;
+  orderConfirmed?: number;
 }
 
 // ─── Axios Instance ──────────────────────────────────────────────────────────
@@ -306,8 +421,13 @@ const api = axios.create({
 
 /** Restores the same browser session used by password login from the JWT cookie. */
 export async function restoreAuthenticatedSession(): Promise<LoginResponse> {
-  const { data } = await api.get<LoginResponse>('/api/auth/session');
-  authStorage.setSession(data.sellerId, data.name);
+  const session = authStorage.getSessionSnapshot();
+  const { data } = await api.get<LoginResponse>('/api/auth/session', {
+    // A previous tab's bearer must not supersede the OAuth callback's cookie.
+    headers: { Authorization: false },
+  });
+  if (!authStorage.isCurrentSession(session)) throw new axios.CanceledError('Session changed');
+  authStorage.setSession(data.sessionMarker, data.sellerId, data.name);
   return data;
 }
 
@@ -338,9 +458,26 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
 
 // ─── Request Interceptor ─────────────────────────────────────────────────────
 
+type SessionRequestConfig = InternalAxiosRequestConfig & { authSession?: SessionSnapshot };
+
 [api, longRunningApi].forEach(instance => {
-  installReadRateLimitRetry(instance);
-  instance.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
+  installReadRateLimitRetry(instance, {
+    isCurrentRequest: (config) => !((config as SessionRequestConfig).authSession)
+        || authStorage.isCurrentSession((config as SessionRequestConfig).authSession!),
+    getSessionKey: (config) => {
+      const session = (config as SessionRequestConfig).authSession;
+      return session ? `${session.generation}:${session.sellerId ?? 'anonymous'}` : 'anonymous';
+    },
+    subscribeSessionChange: (listener) => {
+      if (!isBrowserEnv) return () => undefined;
+      window.addEventListener?.(AUTH_SESSION_CHANGE_EVENT, listener);
+      return () => window.removeEventListener?.(AUTH_SESSION_CHANGE_EVENT, listener);
+    },
+  });
+  instance.interceptors.request.use(async (config: SessionRequestConfig) => {
+    // Capture credentials before CSRF warmup. A retry must retain its original identity.
+    config.authSession ??= authStorage.getSessionSnapshot();
+    if (!authStorage.isCurrentSession(config.authSession)) throw new axios.CanceledError('Session changed');
     if (isUnsafeMethod(config.method)) {
       await ensureCsrfCookie();
       const csrfToken = readCookie(XSRF_COOKIE_NAME);
@@ -349,6 +486,7 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
       }
     }
 
+    if (!authStorage.isCurrentSession(config.authSession)) throw new axios.CanceledError('Session changed');
     return config;
     // No error handler here; Axios naturally propagates the error.
   });
@@ -385,14 +523,19 @@ export function setupAxiosInterceptors() {
     instance.interceptors.response.use(
         (response: AxiosResponse) => response,
         (error: AxiosError<ProblemDetail | OnboardingRequiredError>) => {
-          if (error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
+          const requestSession = (error.config as SessionRequestConfig | undefined)?.authSession;
+          const currentRequest = !requestSession || authStorage.isCurrentSession(requestSession);
+          if (currentRequest && error.response?.status === 403 && isOnboardingRequiredError(error.response.data)) {
             redirectToOnboarding(error.response.data.redirect);
             return Promise.reject(error);
           }
 
           if (error.response?.status === 401) {
             const requestUrl = error.config?.url;
-            if (!isCredentialAuthRequest(requestUrl)) {
+            const authorization = error.config?.headers?.get?.('Authorization');
+            const usesCurrentCredentials = authorization === undefined || authorization === null
+                || authorization === false;
+            if (requestSession && currentRequest && usesCurrentCredentials && !isCredentialAuthRequest(requestUrl)) {
               authStorage.clearSession();
               if (typeof window !== 'undefined') {
                 window.location.href = '/auth/login';
@@ -410,16 +553,19 @@ export function setupAxiosInterceptors() {
 export async function listConversations(
     status: ConversationStatusFilter = 'ALL',
     page = 0,
-    size = 20
+    size = 20,
+    signal?: AbortSignal,
+    channel?: ConversationChannel
 ): Promise<PageResponse<ConversationSummary>> {
   const response = await api.get<PageResponse<ConversationSummary>>('/api/conversations', {
-    params: { status, page, size },
+    params: { status, page, size, ...(channel ? { channel } : {}) },
+    signal,
   });
   return response.data;
 }
 
-export async function listConversationCounts(): Promise<ConversationCounts> {
-  const response = await api.get<ConversationCounts>('/api/conversations/counts');
+export async function listConversationCounts(signal?: AbortSignal, channel?: ConversationChannel): Promise<ConversationCounts> {
+  const response = await api.get<ConversationCounts>('/api/conversations/counts', { signal, ...(channel ? { params: { channel } } : {}) });
   return response.data;
 }
 
@@ -427,14 +573,27 @@ export async function getConversationDetail(
     conversationId: string,
     before?: string | null,
     limit = 20,
-    cacheBuster?: number
+    cacheBuster?: number,
+    signal?: AbortSignal
 ): Promise<ConversationDetail> {
   const url = new URL(`/api/conversations/${conversationId}`, API_BASE_URL);
   if (before) url.searchParams.set('before', before);
   url.searchParams.set('limit', limit.toString());
   if (cacheBuster) url.searchParams.set('_t', cacheBuster.toString());
 
-  const response = await api.get<ConversationDetail>(url.toString());
+  const response = await api.get<ConversationDetail>(url.toString(), { signal });
+  return response.data;
+}
+
+export async function getConversationAttachmentAccess(
+    conversationId: string,
+    attachmentId: string,
+    signal?: AbortSignal
+): Promise<MessageAttachmentAccess> {
+  const response = await api.get<MessageAttachmentAccess>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}/access`,
+      { signal }
+  );
   return response.data;
 }
 
@@ -467,7 +626,8 @@ export async function sendConversationMessage(
 }
 
 export function conversationStreamUrl(): string {
-  return new URL('/api/conversations/stream', API_BASE_URL).toString();
+  const url = new URL('/api/conversations/stream', API_BASE_URL);
+  return url.toString();
 }
 
 // ─── Customers ──────────────────────────────────────────────────────────────
@@ -484,6 +644,10 @@ export async function updateCustomer(customerId: string, payload: UpdateCustomer
 
 export async function deleteCustomer(customerId: string): Promise<void> {
   await api.delete(`/api/customers/${customerId}`);
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await api.delete(`/api/conversations/${encodeURIComponent(conversationId)}`);
 }
 
 // ─── Orders ─────────────────────────────────────────────────────────────────
@@ -506,8 +670,8 @@ export interface OrderDTO {
   orderNumber: number | string;
   sellerId: string;
   conversationId?: string;
-  customerPhone: string;
-  customerName?: string;
+  deliveryPhone?: string | null;
+  deliveryName?: string | null;
   shippingAddress?: string;
   shippingCity?: string;
   status: 'CONFIRMED' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
@@ -526,6 +690,7 @@ export interface OrderDTO {
 
 export interface GetCustomerOrdersParams {
   conversationId: string;
+  signal?: AbortSignal;
 }
 
 export async function getCustomerOrders(
@@ -537,13 +702,19 @@ export async function getCustomerOrders(
   }
   const response = await api.get<OrderDTO[]>('/api/orders/customer', {
     params: { conversationId },
+    signal: typeof paramsOrId === 'string' ? undefined : paramsOrId.signal,
   });
   return response.data;
 }
 
-export async function listOrders(page = 0, size = 20): Promise<PageResponse<OrderDTO>> {
+export async function listOrders(
+  page = 0,
+  size = 20,
+  signal?: AbortSignal
+): Promise<PageResponse<OrderDTO>> {
   const response = await api.get<PageResponse<OrderDTO>>('/api/orders', {
     params: { page, size },
+    signal,
   });
   return response.data;
 }
@@ -557,6 +728,57 @@ export async function updateOrderStatus(
     status,
     cancellationReason,
   });
+  return response.data;
+}
+
+// ─── Notifications ──────────────────────────────────────────────────────────
+
+export type SellerNotificationType = 'ORDER_CONFIRMED' | 'URGENT_ESCALATION' | 'LOW_STOCK';
+
+export interface SellerNotificationDTO {
+  id: string;
+  type: SellerNotificationType;
+  title: string;
+  body: string;
+  referenceId: string | null;
+  channel: string | null;
+  metadata?: Record<string, unknown> | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface NotificationsResponse {
+  notifications: SellerNotificationDTO[];
+  unreadCount: number;
+}
+
+export interface NotificationReadResponse {
+  notification: SellerNotificationDTO;
+  unreadCount: number;
+}
+
+export interface MarkAllReadResponse {
+  updatedCount: number;
+  unreadCount: number;
+}
+
+export async function listNotifications(limit = 30, signal?: AbortSignal): Promise<NotificationsResponse> {
+  const response = await api.get<NotificationsResponse>('/api/notifications', {
+    params: { limit },
+    signal,
+  });
+  return response.data;
+}
+
+export async function markNotificationRead(notificationId: string): Promise<NotificationReadResponse> {
+  const response = await api.patch<NotificationReadResponse>(
+    `/api/notifications/${encodeURIComponent(notificationId)}/read`,
+  );
+  return response.data;
+}
+
+export async function markAllNotificationsRead(): Promise<MarkAllReadResponse> {
+  const response = await api.post<MarkAllReadResponse>('/api/notifications/read-all');
   return response.data;
 }
 

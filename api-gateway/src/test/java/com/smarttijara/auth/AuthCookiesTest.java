@@ -9,6 +9,7 @@ class AuthCookiesTest {
     @Test
     void defaultCookieIsSecureBehindTlsTerminatingProxyAndLogoutUsesSameAttributes() {
         MockHttpServletRequest internalHttpRequest = new MockHttpServletRequest();
+        assertThat(internalHttpRequest.isSecure()).isFalse();
         assertThat(AuthCookies.issue("test-token", internalHttpRequest).toString())
                 .contains("HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=43200");
         assertThat(AuthCookies.clear(internalHttpRequest).toString())
@@ -21,5 +22,6 @@ class AuthCookiesTest {
         assertThat(AuthCookies.issue("test-token", request, false).isSecure()).isFalse();
         request.setSecure(true);
         assertThat(AuthCookies.issue("test-token", request, false).isSecure()).isTrue();
+        assertThat(AuthCookies.clear(request, false).isSecure()).isTrue();
     }
 }

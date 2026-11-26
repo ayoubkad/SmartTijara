@@ -1,11 +1,31 @@
 import React from 'react';
-import { Loader2 } from 'lucide-react';
+import { ConversationRowsSkeleton, ChatMessageStreamSkeleton } from '@/components/skeletons/ConversationsSkeleton';
 
-export function LoadingState({ label }: { label: string }) {
+interface LoadingStateProps {
+  label: string;
+  variant?: 'conversations' | 'messages' | 'spinner';
+}
+
+export function LoadingState({ label, variant }: LoadingStateProps) {
+  // Infer variant if not explicitly provided
+  const isMessageLoading = variant === 'messages' || label.toLowerCase().includes('historique');
+
   return (
-    <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-sm font-semibold text-muted-foreground">
-      <Loader2 className="mb-3 h-6 w-6 animate-spin text-brand-600" />
-      {label}
+    <div
+      role="status"
+      aria-busy="true"
+      aria-live="polite"
+      className="h-full w-full min-h-[220px]"
+    >
+      <span className="sr-only">{label}</span>
+      {isMessageLoading ? (
+        <ChatMessageStreamSkeleton />
+      ) : (
+        <div className="p-1">
+          <ConversationRowsSkeleton count={6} />
+        </div>
+      )}
     </div>
   );
 }
+export default LoadingState;

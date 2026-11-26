@@ -6,9 +6,11 @@ groups:
 
       - record: gateway:http_errors:ratio1m
         expr: |
-          sum(rate(http_server_requests_seconds_count{job="smarttijara_api_gateway",status=~"5.."}[1m]))
+          (sum(rate(http_server_requests_seconds_count{job="smarttijara_api_gateway",status=~"5.."}[1m]))
+           or on() (sum(rate(http_server_requests_seconds_count{job="smarttijara_api_gateway"}[1m])) * 0))
           /
           (sum(rate(http_server_requests_seconds_count{job="smarttijara_api_gateway"}[1m])) > 0 or on() vector(1))
+          and on() (sum(up{job="smarttijara_api_gateway"}) > 0)
 
       - record: gateway:http_latency_p95:seconds
         expr: histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket{job="smarttijara_api_gateway"}[1m])) by (le))

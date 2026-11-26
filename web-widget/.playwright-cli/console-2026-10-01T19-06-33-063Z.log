@@ -1,0 +1,235 @@
+[    7031ms] Invalid or unexpected token
+[    7649ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[    7752ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:3100/favicon.ico:0
+[  127739ms] ChunkLoadError: Loading chunk app/layout failed.
+(timeout: http://127.0.0.1:3100/_next/static/chunks/app/layout.js)
+    at __webpack_require__.f.j (http://127.0.0.1:3100/_next/static/chunks/webpack.js?v=1790881599361:850:29)
+    at http://127.0.0.1:3100/_next/static/chunks/webpack.js?v=1790881599361:145:40
+    at Array.reduce (<anonymous>)
+    at __webpack_require__.e (http://127.0.0.1:3100/_next/static/chunks/webpack.js?v=1790881599361:144:67)
+    at fn.e (http://127.0.0.1:3100/_next/static/chunks/webpack.js?v=1790881599361:381:50)
+    at loadChunk (webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.browser.development.js:113:34)
+    at preloadModule (webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.browser.development.js:82:31)
+    at resolveModule (webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.browser.development.js:2130:20)
+    at processFullStringRow (webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.browser.development.js:2830:11)
+    at processFullBinaryRow (webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.browser.development.js:2825:7)
+    at processBinaryChunk (webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.browser.development.js:3028:15)
+    at progress (webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.browser.development.js:3294:13)
+[  458996ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[  460459ms] [WARNING] [Fast Refresh] performing full reload because your application had an unrecoverable error @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:113
+[  461604ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[  505482ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[  506391ms] [LOG] [Fast Refresh] done in 910ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13
+[  538686ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[  582168ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[  583158ms] [LOG] [Fast Refresh] done in 990ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13
+[  637579ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[  638187ms] [LOG] [Fast Refresh] done in 609ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13
+[  668839ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[  668975ms] [ERROR] A tree hydrated but some attributes of the server rendered HTML didn't match the client properties. This won't be patched up. This can happen if a SSR-ed Client Component used:
+
+- A server/client branch `if (typeof window !== 'undefined')`.
+- Variable input such as `Date.now()` or `Math.random()` which changes each time it's called.
+- Date formatting in a user's locale which doesn't match the server.
+- External changing data without sending a snapshot of it along with the HTML.
+- Invalid HTML tag nesting.
+
+It can also happen if the client has a browser extension installed which messes with the HTML before React loaded.
+
+%s%s https://react.dev/link/hydration-mismatch
+
+  ...
+    <SegmentViewNode type="page" pagePath="auth/regis...">
+      <SegmentTrieNode>
+      <ClientPageRoot Component={function RegisterPage} searchParams={{}} params={{}}>
+        <RegisterPage params={Promise} searchParams={Promise}>
+          <AuthShell mode="register" title="Créer un c..." subtitle="Un seul es...">
+            <div className="auth-exper...">
+              <a>
+              <aside>
+              <div className="auth-form-...">
+                <header>
+                <main className="auth-main" id="auth-form" tabIndex={-1}>
+                  <div className="auth-form-...">
+                    <div>
+                    <form className="auth-form" onSubmit={function RegisterPage.useCallback[handleSubmit]} ...>
+                      <Field id="name" label="Nom complet" icon={<User>} value="" ...>
+                        <div className="auth-field">
+                          <label>
+                          <div className="auth-input...">
+                            <span>
+                            <input
+                              id="name"
+                              name="name"
+                              type="text"
+                              required={true}
+                              value=""
+                              onChange={function RegisterPage.useCallback[handleChange]}
+                              placeholder="Nom et prénom"
+                              autoComplete="name"
+                              autoCapitalize={undefined}
+                              spellCheck={undefined}
+                              inputMode={undefined}
+                              minLength={2}
+                              className="input-premium pl-12"
+-                             style={{caret-color:"transparent"}}
+                            >
+                      <Field id="email" label="Adresse e-..." type="email" icon={<Mail>} value="" ...>
+                        <div className="auth-field">
+                          <label>
+                          <div className="auth-input...">
+                            <span>
+                            <input
+                              id="email"
+                              name="email"
+                              type="email"
+                              required={true}
+                              value=""
+                              onChange={function RegisterPage.useCallback[handleChange]}
+                              placeholder="nom@entreprise.com"
+                              autoComplete="email"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                              inputMode="email"
+                              minLength={undefined}
+                              className="input-premium pl-12"
+-                             style={{caret-color:"transparent"}}
+                            >
+                      <Field id="personalPhone" label="Téléphone ..." type="tel" icon={<Phone>} value="" ...>
+                        <div className="auth-field">
+                          <label>
+                          <div className="auth-input...">
+                            <span>
+                            <input
+                              id="personalPhone"
+                              name="personalPhone"
+                              type="tel"
+                              required={true}
+                              value=""
+                              onChange={function RegisterPage.useCallback[handleChange]}
+                              placeholder="+212 6 00 00 00 00"
+                              autoComplete="tel"
+                              autoCapitalize={undefined}
+                              spellCheck={undefined}
+                              inputMode="tel"
+                              minLength={5}
+                              className="input-premium pl-12"
+-                             style={{caret-color:"transparent"}}
+                            >
+                      <Field id="password" label="Mot de passe" type="password" icon={<Lock>} value="" ...>
+                        <div className="auth-field">
+                          <label>
+                          <PasswordInput id="password" name="password" required={true} value="" ...>
+                            <div className="auth-input...">
+                              <span>
+                              <input
+                                id="password"
+                                name="password"
+                                required={true}
+                                value=""
+                                onChange={function RegisterPage.useCallback[handleChange]}
+                                placeholder="Au moins 8 caractères"
+                                autoComplete="new-password"
+                                minLength={8}
+                                aria-describedby="register-password-hint"
+                                type="password"
+                                className={"input-premium auth-password-input pl-12 "}
+-                               style={{caret-color:"transparent"}}
+                              >
+                              ...
+                          ...
+                      ...
+                    ...
+                    ...
+                ...
+    ...
+ @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/next-devtools/userspace/app/errors/intercept-console-error.js:56
+[  669986ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[  670117ms] [ERROR] A tree hydrated but some attributes of the server rendered HTML didn't match the client properties. This won't be patched up. This can happen if a SSR-ed Client Component used:
+
+- A server/client branch `if (typeof window !== 'undefined')`.
+- Variable input such as `Date.now()` or `Math.random()` which changes each time it's called.
+- Date formatting in a user's locale which doesn't match the server.
+- External changing data without sending a snapshot of it along with the HTML.
+- Invalid HTML tag nesting.
+
+It can also happen if the client has a browser extension installed which messes with the HTML before React loaded.
+
+%s%s https://react.dev/link/hydration-mismatch
+
+  ...
+    <InnerLayoutRouter url="/auth/login" tree={[...]} cacheNode={{lazyData:null, ...}} segmentPath={[...]}>
+      <SegmentViewNode type="page" pagePath="auth/login...">
+        <SegmentTrieNode>
+        <ClientPageRoot Component={function LoginPage} searchParams={{}} params={{}}>
+          <LoginPage params={Promise} searchParams={Promise}>
+            <AuthShell mode="login" title="Heureux de..." subtitle="Connectez-...">
+              <div className="auth-exper...">
+                <a>
+                <aside>
+                <div className="auth-form-...">
+                  <header>
+                  <main className="auth-main" id="auth-form" tabIndex={-1}>
+                    <div className="auth-form-...">
+                      <div>
+                      <form className="auth-form" onSubmit={function handleSubmit} noValidate={true} aria-busy={false}>
+                        <div className="auth-field">
+                          <label>
+                          <div className="auth-input...">
+                            <div>
+                            <input
+                              id="email"
+                              name="email"
+                              type="email"
+                              required={true}
+                              autoComplete="email"
+                              inputMode="email"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                              placeholder="nom@entreprise.com"
+                              value=""
+                              onChange={function onChange}
+                              className={"input-premium pl-12 "}
+                              aria-invalid={false}
+                              aria-describedby={undefined}
+-                             style={{caret-color:"transparent"}}
+                            >
+                        <div className="auth-field">
+                          <label>
+                          <PasswordInput id="password" name="password" required={true} autoComplete="current-pa..." ...>
+                            <div className="auth-input...">
+                              <span>
+                              <input
+                                id="password"
+                                name="password"
+                                required={true}
+                                autoComplete="current-password"
+                                placeholder="Votre mot de passe"
+                                value=""
+                                onChange={function onChange}
+                                aria-invalid={false}
+                                aria-describedby={undefined}
+                                type="password"
+                                className={"input-premium auth-password-input pl-12 "}
+-                               style={{caret-color:"transparent"}}
+                              >
+                              ...
+                        ...
+                      ...
+                      ...
+                  ...
+      ...
+ @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/next-devtools/userspace/app/errors/intercept-console-error.js:56
+[  818802ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[  819937ms] [LOG] [Fast Refresh] done in 1136ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13
+[  821003ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[  867945ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[  868334ms] [LOG] [Fast Refresh] done in 389ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13
+[  917907ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[  918470ms] [LOG] [Fast Refresh] done in 563ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13
+[  919811ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[  922894ms] [INFO] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:25630
+[ 1013754ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[ 1017609ms] [LOG] [Fast Refresh] done in 3856ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13
+[ 1017828ms] [LOG] [Fast Refresh] rebuilding @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/hot-reloader/app/hot-reloader-app.js:196
+[ 1018792ms] [LOG] [Fast Refresh] done in 965ms @ webpack-internal:///(app-pages-browser)/./node_modules/next/dist/client/dev/report-hmr-latency.js:13

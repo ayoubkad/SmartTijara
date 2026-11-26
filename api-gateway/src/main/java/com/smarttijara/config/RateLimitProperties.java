@@ -19,8 +19,12 @@ public record RateLimitProperties(
         @Valid RedisProperties redis,
         @Valid PlanProperties free,
         @Valid PlanProperties starter,
-        /** Token-bucket capacity (burst ceiling) and refill rate for authenticated merchants. */
-        @Valid TokenBucketProperties authenticated,
+        /** Common dashboard protection, independent of a merchant's commercial plan. */
+        @NotNull @Valid TokenBucketProperties authenticated,
+        /** Each SSE handshake consumes one token; stream events do not consume tokens. */
+        @NotNull @Valid TokenBucketProperties sse,
+        /** Explicit WhatsApp actions share a separate, bounded budget. */
+        @NotNull @Valid TokenBucketProperties whatsappControl,
         /** Token-bucket capacity (burst ceiling) and refill rate for anonymous clients (IP-keyed). */
         @Valid TokenBucketProperties anonymous,
         @DurationMin(millis = 1) Duration counterTtl,

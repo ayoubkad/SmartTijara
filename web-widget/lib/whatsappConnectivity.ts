@@ -1,4 +1,17 @@
-export type WhatsAppConnectivityState = 'CONNECTED' | 'AWAITING_SCAN' | 'DISCONNECTED';
+import { translate } from '@/lib/i18n';
+export type WhatsAppConnectivityState = 'CONNECTED' | 'AWAITING_SCAN' | 'CONNECTING' | 'DISCONNECTED' | 'DISCONNECTED_MANUAL' | 'ERROR';
+
+/** PostgreSQL seller profile is canonical; Redis supplies ephemeral QR artifacts. */
+export function connectivityFromProvisioning(status: string | null): WhatsAppConnectivityState {
+  switch (status) {
+    case 'READY': return 'CONNECTED';
+    case 'DISCONNECTED_MANUAL': return 'DISCONNECTED_MANUAL';
+    case 'PENDING': case 'PENDING_ONBOARDING': case 'PROVISIONING': return 'CONNECTING';
+    case 'AWAITING_SCAN': return 'AWAITING_SCAN';
+    case 'FAILED': return 'ERROR';
+    default: return 'DISCONNECTED';
+  }
+}
 
 export interface WhatsAppConnectivityFields {
   whatsappConnected: boolean;
@@ -7,6 +20,24 @@ export interface WhatsAppConnectivityFields {
   stateRevision: number;
   qrUpdatedAt: string | null;
   qrStale: boolean;
+  lastConnectedAt?: string | null;
+}
+
+export function getConnectivityLabel(state: WhatsAppConnectivityState, t: typeof translate = translate): string {
+  switch (state) {
+    case 'CONNECTED': return t('integrations.whatsapp.connected');
+    case 'DISCONNECTED_MANUAL': return t('integrations.whatsapp.manual');
+    case 'AWAITING_SCAN': return t('integrations.whatsapp.awaitScan');
+    case 'CONNECTING': return t('integrations.whatsapp.connecting');
+    case 'ERROR': return t('integrations.whatsapp.unavailable');
+    default: return t('integrations.whatsapp.lost');
+  }
+}
+
+export const WHATSAPP_RECONNECT_EVENT = 'smarttijara:whatsapp-reconnect';
+
+export function requestWhatsAppReconnect(): void {
+  window.dispatchEvent(new Event(WHATSAPP_RECONNECT_EVENT));
 }
 
 export const QR_DISPLAY_STALE_MS = 130_000;
@@ -29,21 +60,22 @@ export function getQrStatusMessage(
     'whatsappConnected' | 'whatsappQrcode' | 'qrStale' | 'connectivityState'
   >,
   options?: { isFetching?: boolean },
+  t: typeof translate = translate,
 ): string {
   if (fields.whatsappConnected) {
     return '';
   }
   if (options?.isFetching && fields.whatsappQrcode) {
-    return 'Actualisation du QR code…';
+    return t('integrations.qr.refreshing');
   }
   if (fields.qrStale) {
-    return 'Le QR code a expiré. Utilisez « Régénérer » ou attendez le prochain code.';
+    return t('integrations.qr.stale');
   }
   if (!fields.whatsappQrcode) {
     if (fields.connectivityState === 'DISCONNECTED') {
-      return 'En attente du QR code depuis Evolution API…';
+      return t('integrations.qr.providerWaiting');
     }
-    return 'Génération du QR code en cours…';
+    return t('integrations.qr.generatingFull');
   }
-  return 'Le code se renouvelle automatiquement toutes les quelques secondes.';
+  return t('integrations.qr.renews');
 }

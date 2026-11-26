@@ -6,9 +6,83 @@ import asyncpg
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from httpx import AsyncClient
-from app.main import app, get_redis, get_db, read_whatsapp_qrcode
+from app.main import (
+    app, get_redis, get_db, read_whatsapp_qrcode,
+    build_dashboard_metrics_cache_payload, decode_dashboard_urgent_conversations,
+    load_dashboard_metrics_cache, DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX,
+)
 
 SELLER_ID = "a75fb482-5acc-4c21-9086-e093666814d1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cache_hit", [False, True])
+async def test_dashboard_urgent_instagram_keeps_null_phone_and_separate_provider_identity(client: AsyncClient, cache_hit):
+    provider_id = "123456789012345678901234567890"
+    actual_whatsapp_phone = "212612345678"
+    urgent_rows = [
+        {"id": str(uuid.uuid4()), "customer_name": None, "phone": None,
+         "channel": "INSTAGRAM", "provider_external_id": provider_id,
+         "last_message_content": None, "classification": "REQUIRES_ATTENTION",
+         "updated_at": "2026-10-04T00:00:00Z"},
+        {"id": str(uuid.uuid4()), "customer_name": "Synthetic WhatsApp client", "phone": actual_whatsapp_phone,
+         "channel": "WHATSAPP", "provider_external_id": None,
+         "last_message_content": None, "classification": "REQUIRES_ATTENTION",
+         "updated_at": "2026-10-03T23:00:00Z"},
+    ]
+    aggregate = {"requires_attention_count": 2, "customers_count": 2,
+                 "urgent_conversations": json.dumps(urgent_rows)}
+    cached_payload = build_dashboard_metrics_cache_payload(aggregate).model_dump_json()
+    cache_key = f"{DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX}{SELLER_ID}"
+    mock_redis = AsyncMock()
+    mock_redis.get.side_effect = lambda key: cached_payload if cache_hit and key == cache_key else None
+    mock_pool = MagicMock()
+    mock_conn = AsyncMock()
+    mock_cm = AsyncMock()
+    mock_cm.__aenter__.return_value = mock_conn
+    mock_pool.acquire.return_value = mock_cm
+    mock_conn.fetchrow.return_value = aggregate
+    mock_conn.fetch.return_value = []
+    app.dependency_overrides[get_redis] = lambda: mock_redis
+    app.dependency_overrides[get_db] = lambda: mock_pool
+    try:
+        result = await client.get(f"/api/v1/dashboard/overview?merchant_id={SELLER_ID}")
+        assert result.status_code == 200
+        rows = result.json()["urgent_conversations"]
+        assert rows[0]["channel"] == "INSTAGRAM"
+        assert rows[0]["phone"] is None
+        assert rows[0]["provider_external_id"] == provider_id
+        assert rows[1]["channel"] == "WHATSAPP"
+        assert rows[1]["phone"] == actual_whatsapp_phone
+        assert rows[1]["provider_external_id"] is None
+        assert all(row["phone"] != provider_id for row in rows)
+        if cache_hit:
+            mock_conn.fetchrow.assert_not_awaited()
+            mock_redis.setex.assert_not_awaited()
+        else:
+            mock_conn.fetchrow.assert_awaited_once()
+            stored = json.loads(mock_redis.setex.call_args.args[2])
+            assert stored["urgent_conversations"][0]["phone"] is None
+            assert stored["urgent_conversations"][0]["provider_external_id"] == provider_id
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_urgent_instagram_missing_phone_remains_absent_without_identity_fallback():
+    row = {"id": str(uuid.uuid4()), "customer_name": None,
+           "channel": "INSTAGRAM", "provider_external_id": "123456789012345678901234567890",
+           "classification": "REQUIRES_ATTENTION", "updated_at": "2026-10-04T00:00:00Z"}
+    urgent = decode_dashboard_urgent_conversations([row])[0].model_dump(mode="json")
+    assert urgent["phone"] is None
+    assert urgent["channel"] == "INSTAGRAM"
+    assert urgent["provider_external_id"] == row["provider_external_id"]
+
+
+def test_phone_only_dashboard_cache_is_refreshed_for_channel_identity():
+    old_payload = build_dashboard_metrics_cache_payload({}).model_dump(mode="json")
+    old_payload["cache_version"] = 5
+    assert load_dashboard_metrics_cache(json.dumps(old_payload), SELLER_ID) is None
+
 
 @pytest.mark.asyncio
 async def test_read_whatsapp_qrcode_falls_back_to_legacy_webhook_key():
@@ -28,7 +102,7 @@ async def test_read_whatsapp_qrcode_falls_back_to_legacy_webhook_key():
 async def test_dashboard_overview_cache_hit_merges_live_whatsapp_state(client: AsyncClient):
     mock_redis = AsyncMock()
     cached_payload = {
-        "cache_version": 5,
+        "cache_version": 6,
         "last_message_at": "2026-05-31T12:00:00Z",
         "metrics": {
             "requires_attention_count": 5,
@@ -58,7 +132,7 @@ async def test_dashboard_overview_cache_hit_merges_live_whatsapp_state(client: A
     }
 
     def redis_get(key):
-        if key == f"smarttijara:dashboard:overview:v5:{SELLER_ID}":
+        if key == f"smarttijara:dashboard:overview:v6:{SELLER_ID}":
             return json.dumps(cached_payload)
         if key == f"smarttijara:wa:status:{SELLER_ID}":
             return "DISCONNECTED"
@@ -109,7 +183,7 @@ async def test_dashboard_overview_legacy_cache_is_treated_as_miss(client: AsyncC
         "urgent_conversations": [],
     }
     def redis_get(key):
-        if key == f"smarttijara:dashboard:overview:v5:{SELLER_ID}":
+        if key == f"smarttijara:dashboard:overview:v6:{SELLER_ID}":
             return json.dumps(legacy_cached_payload)
         if key == f"smarttijara:wa:status:{SELLER_ID}":
             return None
@@ -144,7 +218,7 @@ async def test_dashboard_overview_legacy_cache_is_treated_as_miss(client: AsyncC
         assert response.status_code == 200
         mock_redis.setex.assert_called_once()
         cached_written = json.loads(mock_redis.setex.call_args[0][2])
-        assert cached_written["cache_version"] == 5
+        assert cached_written["cache_version"] == 6
         assert mock_redis.setex.call_args[0][1] >= 1800
         assert "whatsapp_connected" not in cached_written
     finally:
@@ -208,7 +282,7 @@ async def test_dashboard_overview_cache_miss_and_integration(client: AsyncClient
         mock_redis.get.side_effect = lambda key: {
             f"smarttijara:wa:status:{SELLER_ID}": "READY",
             f"smarttijara:agent:status:{SELLER_ID}": "online",
-            f"smarttijara:dashboard:overview:v5:{SELLER_ID}": None
+            f"smarttijara:dashboard:overview:v6:{SELLER_ID}": None
         }.get(key, None)
 
         response = await client.get(f"/api/v1/dashboard/overview?merchant_id={SELLER_ID}")
@@ -237,7 +311,7 @@ async def test_dashboard_overview_cache_miss_and_integration(client: AsyncClient
         
         mock_redis.setex.assert_called_once()
         cached_written = json.loads(mock_redis.setex.call_args[0][2])
-        assert cached_written["cache_version"] == 5
+        assert cached_written["cache_version"] == 6
         assert mock_redis.setex.call_args[0][1] >= 1800
         assert "whatsapp_connected" not in cached_written
         assert "whatsapp_qrcode" not in cached_written
@@ -310,7 +384,7 @@ async def test_dashboard_overview_multi_order_scenario_19000_mad(client: AsyncCl
     mock_redis.get.side_effect = lambda key: {
         f"smarttijara:wa:status:{SELLER_ID}": "READY",
         f"smarttijara:agent:status:{SELLER_ID}": "online",
-        f"smarttijara:dashboard:overview:v5:{SELLER_ID}": None
+        f"smarttijara:dashboard:overview:v6:{SELLER_ID}": None
     }.get(key, None)
     mock_redis.setex = AsyncMock()
     app.dependency_overrides[get_redis] = lambda: mock_redis
@@ -365,7 +439,7 @@ async def test_revenue_survives_ship_transition(client: AsyncClient):
     mock_redis.get.side_effect = lambda key: {
         f"smarttijara:wa:status:{SELLER_ID}": "READY",
         f"smarttijara:agent:status:{SELLER_ID}": "online",
-        f"smarttijara:dashboard:overview:v5:{SELLER_ID}": None
+        f"smarttijara:dashboard:overview:v6:{SELLER_ID}": None
     }.get(key, None)
     mock_redis.setex = AsyncMock()
     app.dependency_overrides[get_redis] = lambda: mock_redis
@@ -661,7 +735,7 @@ def test_dashboard_zero_whatsapp_conversations_denominator():
 
 
 @pytest.mark.asyncio
-async def test_dashboard_postgres_query_scenarios():
+async def test_dashboard_postgres_query_scenarios(client: AsyncClient):
     """
     Validation complète de la requête SQL DASHBOARD_OVERVIEW_POSTGRES_QUERY:
     1. Même conversation + 2 numéros de livraison différents => 1 acheteur converti (conv1)
@@ -673,21 +747,22 @@ async def test_dashboard_postgres_query_scenarios():
     7. Conversation sans message exclue du dénominateur whatsapp_conversations_count
     """
     from app.main import DASHBOARD_OVERVIEW_POSTGRES_QUERY
-    from dotenv import load_dotenv
-    load_dotenv('../.env')
+    # This scenario writes synthetic rows and must never resolve a development
+    # database through .env or an implicit application default.
+    if os.getenv("SMARTTIJARA_ISOLATED_POSTGRES_TESTS") != "true":
+        pytest.skip("explicit disposable PostgreSQL fixture is required")
 
-    user = os.getenv('POSTGRES_USER', 'smarttijara_user')
-    password = os.getenv('POSTGRES_PASSWORD', 'smarttijara_secret')
-    db = os.getenv('POSTGRES_DB', 'smarttijara_db')
-    env_host = os.getenv('POSTGRES_HOST', '127.0.0.1')
-    host = '127.0.0.1' if env_host == 'postgres' else env_host
-    port = os.getenv('POSTGRES_PORT', '5432')
+    user = os.environ['POSTGRES_USER']
+    password = os.environ['POSTGRES_PASSWORD']
+    db = os.environ['POSTGRES_DB']
+    host = os.environ['POSTGRES_HOST']
+    port = os.environ['POSTGRES_PORT']
     dsn = f'postgres://{user}:{password}@{host}:{port}/{db}'
 
     try:
         conn = await asyncpg.connect(dsn)
-    except Exception as e:
-        pytest.skip(f"Local PostgreSQL not reachable: {e}")
+    except Exception:
+        pytest.fail("explicit disposable PostgreSQL fixture is unavailable")
 
     tr = conn.transaction()
     await tr.start()
@@ -824,7 +899,47 @@ async def test_dashboard_postgres_query_scenarios():
         assert row_b["converted_customers_count"] == 1
         assert row_b["confirmed_orders_count"] == 1
         assert float(row_b["confirmed_revenue"]) == 9999.00
+
+        # Real migrated PostgreSQL rows exercise the urgent aggregate, decoder,
+        # response validation and HTTP serialization together. Provider identity
+        # remains separate from both customer and checkout phone fields.
+        integration = uuid.uuid4()
+        ig_conversation = uuid.uuid4()
+        wa_conversation = uuid.uuid4()
+        provider_id = "123456789012345678901234567890"
+        wa_phone = "212666666666"
+        await conn.execute("""
+            INSERT INTO seller_integrations(id,seller_id,provider,provider_account_id,status)
+            VALUES ($1,$2,'INSTAGRAM',$3,'CONNECTED')
+        """, integration, seller_a, str(integration))
+        await conn.execute("""
+            INSERT INTO conversations(id,seller_id,channel,integration_id,provider_external_id,
+                customer_phone,status,last_message_id,created_at,updated_at)
+            VALUES ($1,$2,'INSTAGRAM',$3,$4,NULL,'REQUIRES_ATTENTION','synthetic-ig-mid',$5,$5)
+        """, ig_conversation, seller_a, integration, provider_id, now)
+        await conn.execute("""
+            INSERT INTO conversations(id,seller_id,customer_phone,status,last_message_id,created_at,updated_at)
+            VALUES ($1,$2,$3,'REQUIRES_ATTENTION','synthetic-wa-mid',$4,$4)
+        """, wa_conversation, seller_a, wa_phone, now)
+        pool = MagicMock()
+        acquired = AsyncMock()
+        acquired.__aenter__.return_value = conn
+        pool.acquire.return_value = acquired
+        app.dependency_overrides[get_db] = lambda: pool
+        app.dependency_overrides[get_redis] = lambda: None
+        result = await client.get(f"/api/v1/dashboard/overview?merchant_id={seller_a}")
+        assert result.status_code == 200
+        urgent_by_id = {item["id"]: item for item in result.json()["urgent_conversations"]}
+        instagram = urgent_by_id[str(ig_conversation)]
+        whatsapp = urgent_by_id[str(wa_conversation)]
+        assert instagram["channel"] == "INSTAGRAM"
+        assert instagram["phone"] is None
+        assert instagram["provider_external_id"] == provider_id
+        assert whatsapp["channel"] == "WHATSAPP"
+        assert whatsapp["phone"] == wa_phone
+        assert whatsapp["provider_external_id"] is None
+        assert all(item["phone"] != provider_id for item in urgent_by_id.values())
     finally:
+        app.dependency_overrides.clear()
         await tr.rollback()
         await conn.close()
-

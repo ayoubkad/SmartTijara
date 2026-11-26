@@ -4,11 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smarttijara.auth.SellerRepository;
+import com.smarttijara.conversation.ConversationDTOs;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarttijara.conversation.Conversation;
 import com.smarttijara.conversation.ConversationRepository;
 import com.smarttijara.product.Product;
@@ -44,6 +49,7 @@ class OrderIdentityTest {
     @Mock private ConversationRepository conversationRepository;
     @Mock private StringRedisTemplate redisTemplate;
     @Mock private EvolutionApiService evolutionApiService;
+    @Mock private WhatsAppPurchaseService whatsAppPurchases;
 
     private OrderService orderService;
     private UUID sellerId;
@@ -67,6 +73,8 @@ class OrderIdentityTest {
                 redisTemplate,
                 evolutionApiService
         );
+        orderService.setWhatsAppPurchases(whatsAppPurchases);
+        lenient().when(whatsAppPurchases.authorize(any())).thenAnswer(invocation -> invocation.getArgument(0));
         sellerId = UUID.randomUUID();
         conversationId = UUID.randomUUID();
         productId = UUID.randomUUID();
@@ -96,11 +104,56 @@ class OrderIdentityTest {
         assertThat(response.conversationId()).isEqualTo(conversationId);
         assertThat(response.deliveryName()).isEqualTo("Ayoub Kadoui");
         assertThat(response.deliveryPhone()).isEqualTo("212656348956");
+        assertThat(ConversationDTOs.ConversationSummary.fromEntity(conversation, 0).customerPhone())
+                .isEqualTo("212653219700");
         verify(conversationRepository).findBySellerIdAndId(sellerId, conversationId);
         verify(conversationRepository, never()).findBySellerIdAndCustomerPhone(any(), any());
         verify(conversationRepository, never()).save(any());
         verify(orderItemRepository).save(any(OrderItem.class));
         verify(productRepository).decrementStockAtomically(eq(productId), eq(sellerId), eq(1), any());
+    }
+
+    @Test
+    void sameNumberCanServeBothRolesWithoutChangingConversationIdentity() {
+        arrangeSuccessfulCreation("Same Recipient", "212653219700", "identity-same-phone");
+
+        OrderDTOs.OrderResponse response = orderService.createOrder(aiRequest(
+                conversationId, "identity-same-phone", "Same Recipient", "0653219700"));
+
+        assertThat(response.deliveryPhone()).isEqualTo(conversation.getCustomerPhone());
+        assertThat(response.conversationId()).isEqualTo(conversationId);
+        verify(conversationRepository, never()).save(any());
+    }
+
+    @Test
+    void merchantOrderApiKeepsTechnicalReferenceAndExistingDeliveryPhone() throws Exception {
+        Order order = savedOrder("Delivery Recipient", "212712345678");
+        order.setOrderNumber(69L);
+        var json = new ObjectMapper().findAndRegisterModules().valueToTree(OrderDTOs.OrderResponse.fromEntity(order, false));
+        var conversationJson = new ObjectMapper().findAndRegisterModules()
+                .valueToTree(ConversationDTOs.ConversationSummary.fromEntity(conversation, 0));
+
+        assertThat(json.path("orderNumber").asText()).isEqualTo("CMD-000069");
+        assertThat(json.path("deliveryPhone").asText()).isEqualTo("212712345678");
+        assertThat(json.path("conversationId").asText()).isEqualTo(conversationId.toString());
+        assertThat(conversationJson.path("customerPhone").asText()).isEqualTo("212653219700");
+    }
+
+    @Test
+    void sellerOrderAlertDelegatesWithoutChangingItsOperationalReference() {
+        arrangeSuccessfulCreation("Delivery Recipient", "212712345678", "identity-seller-alert");
+        Order order = savedOrder("Delivery Recipient", "212712345678");
+        order.setOrderNumber(69L);
+        when(orderRepository.findById(any())).thenReturn(Optional.of(order));
+        SellerOrderNotificationService notifications = mock(SellerOrderNotificationService.class);
+        orderService.setSellerOrderNotifications(notifications);
+
+        OrderDTOs.OrderResponse response = orderService.createOrder(aiRequest(
+                conversationId, "identity-seller-alert", "Delivery Recipient", "0712345678"));
+
+        verify(notifications).queueConfirmed(sellerId, order.getId());
+        verifyNoInteractions(evolutionApiService);
+        assertThat(response.orderNumber()).isEqualTo("CMD-000069");
     }
 
     @Test
@@ -117,6 +170,7 @@ class OrderIdentityTest {
     void twoOrdersWithDifferentDeliveryPhonesKeepTheSameConversationId() {
         when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
                 .thenReturn(Optional.of(conversation));
+        when(conversationRepository.lockBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
         Product product = product();
         when(productRepository.findBySellerIdAndId(sellerId, productId)).thenReturn(Optional.of(product));
         when(orderRepository.insertOrderIfAbsent(any(), eq(sellerId), eq(conversationId), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
@@ -220,6 +274,7 @@ class OrderIdentityTest {
     private void arrangeSuccessfulCreation(String deliveryName, String deliveryPhone, String idempotencyKey) {
         when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
                 .thenReturn(Optional.of(conversation));
+        when(conversationRepository.lockBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
         Product product = product();
         when(productRepository.findBySellerIdAndId(sellerId, productId)).thenReturn(Optional.of(product));
         when(orderRepository.insertOrderIfAbsent(
@@ -266,7 +321,7 @@ class OrderIdentityTest {
         orderService.createOrder(aiRequest(
                 conversationId, "identity-cache-1", "Ayoub Kadoui", "0656348956"));
 
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -279,7 +334,7 @@ class OrderIdentityTest {
 
         orderService.updateOrderStatus(sellerId, orderId, OrderStatus.CANCELLED);
 
-        verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+        verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
     }
 
     @Test
@@ -289,6 +344,7 @@ class OrderIdentityTest {
         try {
             when(conversationRepository.findBySellerIdAndId(sellerId, conversationId))
                     .thenReturn(Optional.of(conversation));
+            when(conversationRepository.lockBySellerIdAndId(sellerId, conversationId)).thenReturn(Optional.of(conversation));
             when(productRepository.findBySellerIdAndId(sellerId, productId))
                     .thenReturn(Optional.of(product()));
             when(orderRepository.insertOrderIfAbsent(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
@@ -357,7 +413,7 @@ class OrderIdentityTest {
             }
 
             // Strictly after commit, cache eviction and event publication occur
-            verify(redisTemplate).delete("smarttijara:dashboard:overview:v5:" + sellerId);
+            verify(redisTemplate).delete("smarttijara:dashboard:overview:v6:" + sellerId);
             verify(redisTemplate).convertAndSend(eq("inbox:pub:" + sellerId), any(String.class));
         } finally {
             if (TransactionSynchronizationManager.isSynchronizationActive()) {

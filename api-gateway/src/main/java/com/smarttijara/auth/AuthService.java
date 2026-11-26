@@ -88,7 +88,7 @@ public class AuthService {
 
             token = jwtUtils.generateToken(seller.getId(), seller.getName(), Set.of(DEFAULT_ROLE));
         } catch (RuntimeException registrationStateError) {
-            log.error("Registration setup failed sellerId={}, rolling back seller errorType={}", sellerId, registrationStateError.getClass().getSimpleName());
+            log.error("Registration setup failed sellerId={}, rolling back seller", sellerId, registrationStateError);
             compensateRegistrationSetup(sellerId);
             throw new RegistrationFailedException("Failed to complete registration.", registrationStateError);
         }
@@ -140,11 +140,22 @@ public class AuthService {
             if (status != null) {
                 redisTemplate.opsForValue().set(WHATSAPP_STATUS_KEY_PREFIX + seller.getId(), status.name());
             }
-            log.info("Login resume: seller={} status={} redirected to onboarding", seller.getId(), status);
-            return AuthDTOs.AuthResponse.afterLogin(token, seller, ONBOARDING_REDIRECT);
+            boolean integrationUnavailable = status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL
+                    || seller.getWhatsAppSetupAt() != null
+                    || seller.getOnboardingDismissedAt() != null;
+            return AuthDTOs.AuthResponse.afterLogin(token, seller,
+                    integrationUnavailable ? DASHBOARD_REDIRECT : ONBOARDING_REDIRECT);
         }
 
         return AuthDTOs.AuthResponse.afterLogin(token, seller, DASHBOARD_REDIRECT);
+    }
+
+    /** Revokes an active JWT on logout so captured tokens cannot be replayed for their remaining TTL. */
+    public void revokeSessionToken(String currentToken) {
+        if (StringUtils.hasText(currentToken)) {
+            jwtUtils.revokeToken(currentToken);
+        }
     }
 
     /** Reads authenticated state without extending the validated JWT's original lifetime. */
@@ -203,15 +214,23 @@ public class AuthService {
         // without supplying the current password.
         boolean isPhoneModified = !Objects.equals(newNormalizedPhone, currentPhone);
 
+        boolean hasPassword = StringUtils.hasText(seller.getPassword());
         if (isPhoneModified) {
-            if (!StringUtils.hasText(request.currentPassword())
-                    || !StringUtils.hasText(seller.getPassword())
-                    || !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+            if (hasPassword) {
+                if (!StringUtils.hasText(request.currentPassword())
+                        || !passwordEncoder.matches(request.currentPassword(), seller.getPassword())) {
+                    throw new InvalidLoginPasswordException();
+                }
+            } else if (seller.getGoogleSubject() != null) {
+                // Google-only accounts have no local password, but must never clear a completed phone.
+                if (!PhoneNumberUtils.isValid(newNormalizedPhone)) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_PERSONAL_PHONE");
+                }
+            } else {
                 throw new InvalidLoginPasswordException();
             }
         } else if (StringUtils.hasText(request.currentPassword())
-                && (!StringUtils.hasText(seller.getPassword())
-                    || !passwordEncoder.matches(request.currentPassword(), seller.getPassword()))) {
+                && (!hasPassword || !passwordEncoder.matches(request.currentPassword(), seller.getPassword()))) {
             throw new InvalidLoginPasswordException();
         }
 
@@ -224,6 +243,38 @@ public class AuthService {
         redisTemplate.delete(SELLER_NAME_KEY_PREFIX + sellerId);
 
         return AuthDTOs.ProfileResponse.fromEntity(saved);
+    }
+
+    @Transactional
+    public AuthDTOs.ProfileResponse toggleChannelAi(UUID sellerId, String channel, boolean enabled) {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seller not found"));
+        if ("WHATSAPP".equalsIgnoreCase(channel)) {
+            seller.setWhatsappAiEnabled(enabled);
+            log.info("event=CHANNEL_AI_TOGGLED channel=WHATSAPP seller_id={} enabled={}", sellerId, enabled);
+        } else if ("INSTAGRAM".equalsIgnoreCase(channel)) {
+            seller.setInstagramAiEnabled(enabled);
+            log.info("event=CHANNEL_AI_TOGGLED channel=INSTAGRAM seller_id={} enabled={}", sellerId, enabled);
+        } else {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported channel: " + channel);
+        }
+        Seller saved = sellerRepository.save(seller);
+        return AuthDTOs.ProfileResponse.fromEntity(saved);
+    }
+
+    public AuthDTOs.WhatsAppConnectionResponse disconnectWhatsApp(UUID sellerId) {
+        // This separate service transaction commits intention before provider I/O/webhooks.
+        Seller seller = sellerPersistenceService.markSellerManuallyDisconnected(sellerId);
+        String instanceName = StringUtils.hasText(seller.getWhatsAppInstanceName())
+                ? seller.getWhatsAppInstanceName() : INSTANCE_PREFIX + sellerId;
+        boolean providerDisconnected = evolutionOnboardingClient.logoutInstance(instanceName);
+        return new AuthDTOs.WhatsAppConnectionResponse(
+                AuthDTOs.WhatsAppProvisioningStatus.DISCONNECTED_MANUAL,
+                seller.getWhatsAppSetupAt(),
+                providerDisconnected,
+                providerDisconnected ? null
+                        : "Votre choix a été enregistré, mais WhatsApp n’a pas confirmé la déconnexion. Réessayez."
+        );
     }
 
     public AuthDTOs.WhatsAppOnboardingResponse getWhatsAppOnboarding(UUID sellerId) {
@@ -290,6 +341,9 @@ public class AuthService {
             );
         }
 
+        // An explicit retry is the only operation allowed to clear persisted manual intention.
+        sellerPersistenceService.reconnectDisconnectedSeller(sellerId);
+
         // ── 2. Fallback: Query Evolution API directly ──
         String instanceName = INSTANCE_PREFIX + sellerId;
         if (evolutionOnboardingClient.isInstanceConnected(instanceName)) {
@@ -304,14 +358,9 @@ public class AuthService {
             );
         }
 
-        // ── 3. Handle explicit reconnection from DISCONNECTED ──
-        // When a previously-connected seller drops their WhatsApp session,
-        // the DB still holds DISCONNECTED. Transition to AWAITING_SCAN so the
-        // onboarding page can display a fresh QR code and the OnboardingStatusFilter
-        // doesn't 403-block the retry request on a stale cache miss.
-        boolean reconnected = sellerPersistenceService.reconnectDisconnectedSeller(sellerId);
-        if (reconnected) {
-            log.info("Seller was DISCONNECTED — reconnected for QR regeneration sellerId={}", sellerId);
+        // A newer logout during provider I/O must win over this already-started retry.
+        if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+            return getWhatsAppOnboarding(sellerId);
         }
 
         if (!whatsAppRedisStatePublisher.resetForRetryUnlessReady(sellerId)) {
@@ -325,7 +374,7 @@ public class AuthService {
             // the browser while preserving the distributed provisioning lock.
             whatsAppProvisioningService.retrySellerInstance(sellerId, instanceName);
         } catch (RuntimeException provisioningStartError) {
-            log.error("Could not start WhatsApp provisioning retry sellerId={} errorType={}", sellerId, provisioningStartError.getClass().getSimpleName());
+            log.error("Could not start WhatsApp provisioning retry sellerId={}", sellerId, provisioningStartError);
             whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, WHATSAPP_PROVISIONING_FAILED_MESSAGE);
         }
 
@@ -337,7 +386,7 @@ public class AuthService {
         try {
             sellerPersistenceService.deleteSeller(sellerId);
         } catch (Exception ex) {
-            log.error("CRITICAL: compensation failed to delete seller={} — manual cleanup required errorType={}", sellerId, ex.getClass().getSimpleName());
+            log.error("CRITICAL: compensation failed to delete seller={} — manual cleanup required", sellerId, ex);
         }
     }
 
@@ -352,13 +401,19 @@ public class AuthService {
                     "smarttijara:wa:instance:" + sellerId
             ));
         } catch (Exception ex) {
-            log.error("Compensation: Redis cleanup failed sellerId={} errorType={}", sellerId, ex.getClass().getSimpleName());
+            log.error("Compensation: Redis cleanup failed sellerId={}", sellerId, ex);
         }
     }
 
     private static boolean isOnboardingIncomplete(Seller seller) {
         AuthDTOs.WhatsAppProvisioningStatus status = seller.getWhatsAppStatus();
-        return status != null && status != AuthDTOs.WhatsAppProvisioningStatus.READY;
+        return seller.getWhatsAppSetupAt() == null
+                && (status == AuthDTOs.WhatsAppProvisioningStatus.PENDING_ONBOARDING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.PENDING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.PROVISIONING
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.AWAITING_SCAN
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.EXPIRED
+                    || status == AuthDTOs.WhatsAppProvisioningStatus.FAILED);
     }
 
     private static boolean isAbandoned(Seller seller) {
@@ -413,7 +468,7 @@ public class AuthService {
         return switch (status) {
             case READY -> AuthDTOs.WhatsAppOnboardingStatus.CONNECTED;
             case AWAITING_SCAN -> AuthDTOs.WhatsAppOnboardingStatus.QR_READY;
-            case EXPIRED, DISCONNECTED -> AuthDTOs.WhatsAppOnboardingStatus.EXPIRED;
+            case EXPIRED, DISCONNECTED, DISCONNECTED_MANUAL -> AuthDTOs.WhatsAppOnboardingStatus.EXPIRED;
             case FAILED -> AuthDTOs.WhatsAppOnboardingStatus.FAILED;
             case PENDING_ONBOARDING, PENDING, PROVISIONING -> AuthDTOs.WhatsAppOnboardingStatus.INITIALIZING;
         };

@@ -28,11 +28,12 @@ async function setupPhone({ sessionRedirect = '/auth/phone', post } = {}) {
       authStorage: { clearSession: () => { cleared = true; } },
       normalizePostLoginRedirect: destination => destination,
       restoreAuthenticatedSession: async () => ({
-        sellerId: 'seller-test', name: 'Merchant',
+        sellerId: 'seller-test', name: 'Merchant', token: 'test-jwt',
         redirectTo: ++sessions === 1 ? sessionRedirect : '/auth/onboarding',
       }),
     },
     '@/lib/phone': phone,
+    '@/lib/sellerProfile': { invalidateSellerProfileCache() {} },
     'next/navigation': { useRouter: () => router },
     '../_components/auth-shell': ({ children }) => React.createElement('main', null, children),
     '../_components/auth-form': authForm,
@@ -114,7 +115,8 @@ test('server phone rejection remains associated with the field and permits corre
     act(() => state.view.root.findByType('input').props.onChange({ target: { value: '0612345678' } }));
     await act(async () => state.view.root.findByType('form').props.onSubmit(state.event));
     assert.equal(state.view.root.findByType('input').props['aria-invalid'], true);
-    assert.ok(JSON.stringify(state.view.toJSON()).includes('Numéro invalide.'));
+    assert.ok(JSON.stringify(state.view.toJSON()).includes('Vérifiez votre numéro de téléphone.'));
+    assert.ok(!JSON.stringify(state.view.toJSON()).includes('Numéro invalide.'));
     act(() => state.view.root.findByType('input').props.onChange({ target: { value: '0712345678' } }));
     assert.equal(state.view.root.findByType('input').props['aria-invalid'], undefined);
     assert.equal(state.view.root.findByType('form').props['aria-busy'], false);

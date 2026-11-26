@@ -270,7 +270,7 @@ AuthDTOs --> UpdateProfileRequest
   - Configures CSRF with cookie repository and SPA handler, CORS, headers, and public routes.
   - Enforces authentication for all other requests and adds logging, webhook, JWT, CSRF, tenant enrichment, rate limit, and onboarding filters.
 - JwtAuthFilter:
-  - Extracts Bearer token from an explicit Authorization header for non-browser clients or the HttpOnly JWT cookie.
+  - Extracts Bearer token from Authorization header or SSE access_token parameter.
   - Decodes JWT, validates tenant headers, builds authentication principal, and continues filter chain.
   - Writes standardized unauthorized responses on errors.
 - JwtUtils:
@@ -308,7 +308,7 @@ Chain-->>Client : Response
 
 #### Login Page
 - Implements client-side validation for email format and password presence.
-- Submits credentials to backend, retains only non-sensitive seller metadata; authentication uses the HttpOnly cookie, and redirects based on server-provided redirect target.
+- Submits credentials to backend, stores JWT in session storage, and redirects based on server-provided redirect target.
 - Parses error details to show field-specific or general errors.
 
 ```mermaid
@@ -331,7 +331,7 @@ Success --> |No| ParseErr["Parse error detail and show field/general error"]
 
 #### Registration Page
 - Collects name, email, password, and personal phone; normalizes inputs.
-- Submits registration request and retains only non-sensitive seller metadata upon success.
+- Submits registration request and stores JWT upon success.
 - Polls onboarding status periodically until terminal state (READY, FAILED, DISCONNECTED).
 - Handles retry onboarding and redirects to dashboard upon completion.
 

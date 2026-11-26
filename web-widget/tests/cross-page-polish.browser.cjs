@@ -9,7 +9,7 @@ const baseUrl = process.env.FRONTEND_URL || 'http://127.0.0.1:3100';
 fs.mkdirSync(output, { recursive: true });
 
 (async () => {
-  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_BROWSER_CHANNEL ? { channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL } : {}) });
+  const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const runtimeErrors = [];
   page.on('pageerror', (error) => runtimeErrors.push(error.message));
@@ -33,6 +33,7 @@ fs.mkdirSync(output, { recursive: true });
   ];
 
   await page.addInitScript(() => {
+    localStorage.setItem('token', 'ui-test-token');
     localStorage.setItem('sellerId', 'seller-test');
     localStorage.setItem('seller_name', 'Boutique Atlas');
     window.EventSource = class extends EventTarget {
@@ -48,6 +49,7 @@ fs.mkdirSync(output, { recursive: true });
 
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname.startsWith('/ai-api/')) url.pathname = url.pathname.slice('/ai-api'.length);
     if (!url.pathname.startsWith('/api/') && url.pathname !== '/health') return route.continue();
     const reply = (value) => route.fulfill({ json: value });
 
@@ -203,7 +205,7 @@ fs.mkdirSync(output, { recursive: true });
     await dialog.waitFor({ state: 'hidden' });
 
     console.log('5. Testing Sidebar persistence across all routes...');
-    // Initial state: expanded (w-56)
+    // Initial state: expanded navigation
     const aside = page.locator('aside.lg\\:flex');
     const toggleBtn = aside.getByRole('button', { name: /navigation/i });
     await toggleBtn.waitFor();
@@ -215,7 +217,7 @@ fs.mkdirSync(output, { recursive: true });
 
     await page.waitForFunction(() => {
       const el = document.querySelector('aside.lg\\:flex');
-      return el && el.classList.contains('w-20');
+      return el && el.getBoundingClientRect().width <= 85;
     });
     await page.waitForTimeout(350);
 
@@ -244,7 +246,7 @@ fs.mkdirSync(output, { recursive: true });
 
     await page.waitForFunction(() => {
       const el = document.querySelector('aside.lg\\:flex');
-      return el && el.classList.contains('w-56');
+      return el && el.getBoundingClientRect().width >= 200;
     });
     await page.waitForTimeout(350);
 

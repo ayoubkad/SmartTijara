@@ -1,5 +1,5 @@
 // Browser-side checks. Alpha colors are composited before measuring contrast.
-module.exports = function auditRenderedCommerce() {
+module.exports = function auditRenderedCommerce(selector = '.commerce-app *') {
   const rgb = value => (value.match(/[\d.]+/g) || []).map(Number);
   const blend = (fg,bg) => fg.slice(0,3).map((c,i)=>c*(fg[3]??1)+bg[i]*(1-(fg[3]??1)));
   const background = element => {
@@ -9,7 +9,7 @@ module.exports = function auditRenderedCommerce() {
   };
   const luminance = color => color.map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
   const findings=[];
-  for(const e of document.querySelectorAll('.commerce-app *')) {
+  for(const e of document.querySelectorAll(selector)) {
     const r=e.getBoundingClientRect(),s=getComputedStyle(e);
     if(!r.width || !r.height || s.visibility==='hidden' || e.closest('[aria-hidden="true"], [hidden]') || e.matches(':disabled') || !Array.from(e.childNodes).some(n=>n.nodeType===3 && n.textContent.trim())) continue;
     const fg=rgb(s.color); if(fg.length<3)continue;

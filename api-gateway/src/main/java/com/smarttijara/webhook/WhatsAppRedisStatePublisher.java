@@ -22,6 +22,7 @@ public class WhatsAppRedisStatePublisher {
     public static final String STATUS_PROVISIONING = "PROVISIONING";
     public static final String STATUS_READY = "READY";
     public static final String STATUS_DISCONNECTED = "DISCONNECTED";
+    public static final String STATUS_DISCONNECTED_MANUAL = "DISCONNECTED_MANUAL";
     public static final String STATUS_AWAITING_SCAN = "AWAITING_SCAN";
     public static final String STATUS_EXPIRED = "EXPIRED";
     public static final String STATUS_FAILED = "FAILED";
@@ -30,7 +31,7 @@ public class WhatsAppRedisStatePublisher {
     private static final String QR_KEY_PREFIX = "smarttijara:wa:qr:";
     private static final String ERROR_KEY_PREFIX = "smarttijara:wa:error:";
     private static final String LEGACY_QR_KEY_PREFIX = "smarttijara:whatsapp:qrcode:";
-    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v5:";
+    private static final String DASHBOARD_OVERVIEW_CACHE_KEY_PREFIX = "smarttijara:dashboard:overview:v6:";
     private static final String WHATSAPP_SETTINGS_STATUS_CACHE_KEY_PREFIX = "smarttijara:whatsapp:status:";
     private static final String REVISION_KEY_PREFIX = "smarttijara:wa:revision:";
     private static final String QR_UPDATED_AT_KEY_PREFIX = "smarttijara:wa:qr:updated_at:";
@@ -40,7 +41,7 @@ public class WhatsAppRedisStatePublisher {
     private static final RedisScript<Long> SET_STATUS_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
             """
             local current = redis.call('GET', KEYS[1])
-            if current == ARGV[1] then
+            if current == ARGV[1] or current == 'DISCONNECTED_MANUAL' then
                 return 0
             end
             redis.call('SET', KEYS[1], ARGV[2])
@@ -54,7 +55,7 @@ public class WhatsAppRedisStatePublisher {
     private static final RedisScript<Long> RESET_FOR_RETRY_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
             """
             local current = redis.call('GET', KEYS[1])
-            if current == ARGV[1] then
+            if current == ARGV[1] or current == 'DISCONNECTED_MANUAL' then
                 return 0
             end
             redis.call('SET', KEYS[1], ARGV[2])
@@ -67,7 +68,7 @@ public class WhatsAppRedisStatePublisher {
     private static final RedisScript<Long> STORE_QR_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
             """
             local current = redis.call('GET', KEYS[1])
-            if current == ARGV[1] then
+            if current == ARGV[1] or current == 'DISCONNECTED_MANUAL' then
                 return 0
             end
             redis.call('SET', KEYS[1], ARGV[2])
@@ -83,7 +84,7 @@ public class WhatsAppRedisStatePublisher {
     private static final RedisScript<Long> MARK_FAILED_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
             """
             local current = redis.call('GET', KEYS[1])
-            if current == ARGV[1] then
+            if current == ARGV[1] or current == 'DISCONNECTED_MANUAL' then
                 return 0
             end
             redis.call('SET', KEYS[1], ARGV[2])
@@ -96,6 +97,9 @@ public class WhatsAppRedisStatePublisher {
 
     private static final RedisScript<Long> MARK_CONNECTED_SCRIPT = new DefaultRedisScript<>(
             """
+            if redis.call('GET', KEYS[1]) == 'DISCONNECTED_MANUAL' then
+                return 0
+            end
             redis.call('SET', KEYS[1], ARGV[1])
             redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8])
             return 1
@@ -105,6 +109,9 @@ public class WhatsAppRedisStatePublisher {
 
     private static final RedisScript<Long> MARK_DISCONNECTED_SCRIPT = new DefaultRedisScript<>(
             """
+            if redis.call('GET', KEYS[1]) == 'DISCONNECTED_MANUAL' and ARGV[1] ~= 'DISCONNECTED_MANUAL' then
+                return 0
+            end
             redis.call('SET', KEYS[1], ARGV[1])
             redis.call('DEL', KEYS[2], KEYS[3], KEYS[4], KEYS[5])
             return 1
@@ -115,7 +122,7 @@ public class WhatsAppRedisStatePublisher {
     private static final RedisScript<Long> MARK_EXPIRED_UNLESS_READY_SCRIPT = new DefaultRedisScript<>(
             """
             local current = redis.call('GET', KEYS[1])
-            if current == ARGV[1] then
+            if current == ARGV[1] or current == 'DISCONNECTED_MANUAL' then
                 return 0
             end
             redis.call('SET', KEYS[1], ARGV[2])
@@ -265,7 +272,7 @@ public class WhatsAppRedisStatePublisher {
     /** @deprecated Prefer {@link #clearOnboardingArtifacts(UUID)} + {@link #evictStatusCache(UUID)} after DB commit. */
     @Deprecated
     public void markConnected(UUID sellerId) {
-        redisTemplate.execute(
+        Long updated = redisTemplate.execute(
                 MARK_CONNECTED_SCRIPT,
                 List.of(
                         statusKey(sellerId),
@@ -279,11 +286,28 @@ public class WhatsAppRedisStatePublisher {
                 ),
                 STATUS_READY
         );
-        publishStateChange(sellerId, "connection.connected");
+        if (changed(updated)) {
+            publishStateChange(sellerId, "connection.connected");
+        }
+    }
+
+    public void cacheReadyUnlessManuallyDisconnected(UUID sellerId, Duration ttl) {
+        redisTemplate.execute(new DefaultRedisScript<Long>(
+                "if redis.call('GET', KEYS[1]) == 'DISCONNECTED_MANUAL' then return 0 end "
+                        + "redis.call('SET', KEYS[1], 'READY', 'EX', ARGV[1]); return 1", Long.class),
+                List.of(statusKey(sellerId)), String.valueOf(ttl.toSeconds()));
     }
 
     public void markDisconnected(UUID sellerId) {
-        redisTemplate.execute(
+        markDisconnected(sellerId, STATUS_DISCONNECTED);
+    }
+
+    public void markManuallyDisconnected(UUID sellerId) {
+        markDisconnected(sellerId, STATUS_DISCONNECTED_MANUAL);
+    }
+
+    private void markDisconnected(UUID sellerId, String status) {
+        Long updated = redisTemplate.execute(
                 MARK_DISCONNECTED_SCRIPT,
                 List.of(
                         statusKey(sellerId),
@@ -292,9 +316,11 @@ public class WhatsAppRedisStatePublisher {
                         dashboardOverviewCacheKey(sellerId),
                         whatsappSettingsStatusCacheKey(sellerId)
                 ),
-                STATUS_DISCONNECTED
+                status
         );
-        publishStateChange(sellerId, "connection.disconnected");
+        if (changed(updated)) {
+            publishStateChange(sellerId, "connection.disconnected");
+        }
     }
 
     /**

@@ -2,169 +2,66 @@ import React from 'react';
 
 interface MarkdownTextProps {
   content: string;
+  /** Kept for existing callers; the browser determines direction from each block. */
   isRtl?: boolean;
 }
 
-const PHONE_REGEX = /^(?:\+\d{1,4}[\s.-]?)?(?:0[5-7](?:[\s.-]?\d{2}){4}|\+\d{1,4}(?:[\s.-]?\d{2,4}){2,})$/;
-const ORDER_REGEX = /^(?:#(?:CMD-)?\d+|CMD-\d+|ORD-\d+|(?:N°|n°)\s*\d+)$/i;
-const PRICE_REGEX = /^\d+(?:[\s.,]\d+)*\s*(?:MAD|DH|Dhs|EUR|USD|€|\$|dirhams?|درهم)$/i;
-const MODEL_REGEX = /^[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)+$/;
+// Recognize explicit formatting syntax only. Plain product names, prices, phone
+// numbers, URLs and mixed-language prose remain their original text nodes.
+const INLINE_MARKDOWN = /\*\*[^*\n]+\*\*|`[^`\n]+`|(?<!\S)\*[^*\n]+\*|(?<!\S)_[^_\n]+_/g;
+const LIST_ITEM = /^[\t ]*[-*][\t ]+(.*)$/;
 
-/**
- * Isolates mixed content tokens (phones, order IDs, prices, model numbers, and Latin product names)
- * within text, using explicit LTR isolation for numbers and bdi for bidirectional stability.
- */
-function isolateMixedContent(text: string, isRtl?: boolean): React.ReactNode[] {
-  if (!text) return [];
-
-  // If in RTL mode, also capture runs of Latin words/products so they don't perturb Arabic flow.
-  const tokenRegex = isRtl
-    ? /((?:\+\d{1,4}[\s.-]?)?(?:0[5-7](?:[\s.-]?\d{2}){4}|\+\d{1,4}(?:[\s.-]?\d{2,4}){2,})|#(?:CMD-)?\d+|CMD-\d+|ORD-\d+|(?:N°|n°)\s*\d+|\d+(?:[\s.,]\d+)*\s*(?:MAD|DH|Dhs|EUR|USD|€|\$|dirhams?|درهم)|[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)+|[A-Za-z][A-Za-z0-9&+'’.-]*(?:\s+[A-Za-z0-9&+'’.-]+)*)/gi
-    : /((?:\+\d{1,4}[\s.-]?)?(?:0[5-7](?:[\s.-]?\d{2}){4}|\+\d{1,4}(?:[\s.-]?\d{2,4}){2,})|#(?:CMD-)?\d+|CMD-\d+|ORD-\d+|(?:N°|n°)\s*\d+|\d+(?:[\s.,]\d+)*\s*(?:MAD|DH|Dhs|EUR|USD|€|\$|dirhams?|درهم)|[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)+)/gi;
-
-  const parts = text.split(tokenRegex);
-
-  return parts.map((part, idx) => {
-    if (!part) return null;
-
-    if (PHONE_REGEX.test(part)) {
-      return (
-        <bdi key={idx} dir="ltr" className="inline-block font-mono unicode-isolate">
-          {part}
-        </bdi>
-      );
+function renderInline(text: string): React.ReactNode {
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(INLINE_MARKDOWN)) {
+    const index = match.index!;
+    if (index > cursor) nodes.push(text.slice(cursor, index));
+    const token = match[0];
+    if (token.startsWith('**')) {
+      nodes.push(<strong key={index} className="font-semibold">{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith('`')) {
+      nodes.push(<code key={index} dir="auto" className="rounded bg-black/5 px-1 py-0.5 text-sm font-mono [unicode-bidi:isolate]">{token.slice(1, -1)}</code>);
+    } else {
+      nodes.push(<em key={index}>{token.slice(1, -1)}</em>);
     }
-    if (ORDER_REGEX.test(part)) {
-      return (
-        <bdi key={idx} dir="ltr" className="inline-block font-semibold unicode-isolate">
-          {part}
-        </bdi>
-      );
-    }
-    if (PRICE_REGEX.test(part)) {
-      return (
-        <bdi key={idx} dir="ltr" className="inline-block font-medium tabular-nums unicode-isolate">
-          {part}
-        </bdi>
-      );
-    }
-    if (MODEL_REGEX.test(part)) {
-      return (
-        <bdi key={idx} dir="ltr" className="inline-block font-mono unicode-isolate">
-          {part}
-        </bdi>
-      );
-    }
-    if (isRtl && /[A-Za-z]/.test(part)) {
-      return (
-        <bdi key={idx} dir="auto" className="unicode-isolate">
-          {part}
-        </bdi>
-      );
-    }
-
-    return part;
-  });
+    cursor = index + token.length;
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
 }
 
-/**
- * Parses inline formatting (**bold**, *italic*, `code`) into pure React elements.
- * 100% safe: No dangerouslySetInnerHTML, completely immune to XSS.
- */
-function renderInline(text: string, isRtl?: boolean): React.ReactNode[] {
-  // Regex matches:
-  // 1. **bold**
-  // 2. `code`
-  // 3. *italic* or _italic_
-  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|_[^_]+_)/g;
-  const parts = text.split(tokenRegex);
-
-  return parts.map((part, index) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
-      const inner = part.slice(2, -2);
-      return (
-        <strong key={index} className="font-bold">
-          <bdi dir="auto">{isolateMixedContent(inner, isRtl)}</bdi>
-        </strong>
-      );
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
-      const inner = part.slice(1, -1);
-      return (
-        <code key={index} dir="ltr" className="rounded bg-black/10 px-1 py-0.5 text-xs font-mono">
-          {inner}
-        </code>
-      );
-    }
-    if (
-      (part.startsWith('*') && part.endsWith('*') && part.length >= 2) ||
-      (part.startsWith('_') && part.endsWith('_') && part.length >= 2)
-    ) {
-      const inner = part.slice(1, -1);
-      return (
-        <em key={index} className="italic">
-          <bdi dir="auto">{isolateMixedContent(inner, isRtl)}</bdi>
-        </em>
-      );
-    }
-    return <React.Fragment key={index}>{isolateMixedContent(part, isRtl)}</React.Fragment>;
-  });
-}
-
-export function MarkdownText({ content, isRtl }: MarkdownTextProps) {
+export function MarkdownText({ content }: MarkdownTextProps) {
   if (!content) return null;
 
   const lines = content.split('\n');
-  const blocks: React.ReactNode[] = [];
-  let currentListItems: React.ReactNode[] = [];
+  const hasFormatting = lines.some(line => LIST_ITEM.test(line)) || [...content.matchAll(INLINE_MARKDOWN)].length > 0;
+  const proseClass = 'min-w-0 whitespace-pre-wrap break-words text-start [overflow-wrap:anywhere] [unicode-bidi:plaintext]';
 
+  // Native bidi processing keeps historical plain messages intact, including
+  // their spaces, newlines, punctuation and Latin product names inside Arabic.
+  if (!hasFormatting) return <div dir="auto" className={proseClass}>{content}</div>;
+
+  const blocks: React.ReactNode[] = [];
+  let list: React.ReactNode[] = [];
   const flushList = () => {
-    if (currentListItems.length > 0) {
-      blocks.push(
-        <ul
-          key={`ul-${blocks.length}`}
-          dir="auto"
-          className="my-1.5 space-y-1 list-disc list-inside"
-        >
-          {currentListItems}
-        </ul>
-      );
-      currentListItems = [];
-    }
+    if (!list.length) return;
+    blocks.push(<ul key={`list-${blocks.length}`} className="my-1 space-y-1 list-disc list-inside">{list}</ul>);
+    list = [];
   };
 
-  lines.forEach((line, lineIdx) => {
-    const trimmed = line.trim();
-    // Check if line is a bullet item (* or -)
-    const bulletMatch = trimmed.match(/^[-*]\s+(.*)$/);
-
-    if (bulletMatch) {
-      const itemText = bulletMatch[1];
-      currentListItems.push(
-        <li key={`li-${lineIdx}`} dir="auto" className="leading-relaxed">
-          {renderInline(itemText, isRtl)}
-        </li>
-      );
-    } else {
-      flushList();
-      if (trimmed === '') {
-        // Empty line -> vertical spacer
-        blocks.push(<div key={`space-${lineIdx}`} className="h-2" />);
-      } else {
-        blocks.push(
-          <div
-            key={`p-${lineIdx}`}
-            dir="auto"
-            className={`leading-relaxed ${isRtl ? 'text-right' : 'text-left'}`}
-          >
-            {renderInline(line, isRtl)}
-          </div>
-        );
-      }
+  lines.forEach((line, index) => {
+    const item = line.match(LIST_ITEM);
+    if (item) {
+      list.push(<li key={index} dir="auto" className={proseClass}>{renderInline(item[1])}</li>);
+      return;
     }
+    flushList();
+    blocks.push(line.length
+      ? <div key={index} dir="auto" className={proseClass}>{renderInline(line)}</div>
+      : <div key={index} className="h-2" aria-hidden="true" />);
   });
-
   flushList();
 
-  return <div className="space-y-0.5">{blocks}</div>;
+  return <div dir="auto" className="min-w-0 space-y-0.5">{blocks}</div>;
 }

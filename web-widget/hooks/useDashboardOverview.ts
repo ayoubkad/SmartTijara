@@ -1,8 +1,11 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api, { authStorage, conversationStreamUrl } from '@/lib/api';
+import { AI_API_BASE_URL } from '@/lib/aiApi';
 import type { WhatsAppConnectivityState } from '@/lib/whatsappConnectivity';
 import { subscribeToEventStream } from '@/lib/eventStream';
+import { useAuthSession } from '@/hooks/useAuthSession';
+import { createRefreshQueue, refreshQueriesAfterCurrentFetch } from '@/lib/refreshQueue';
 
 export interface MetricSummary {
   requires_attention_count: number;
@@ -14,6 +17,7 @@ export interface MetricSummary {
   confirmed_orders_count: number;
   orders_today_count: number;
   confirmed_revenue: number;
+  revenue_today?: number;
   average_order_value: number | null;
   trend_percentage?: number | null;
 }
@@ -26,8 +30,10 @@ export interface DailyPoint {
 
 export interface UrgentConversation {
   id: string;
+  channel: 'WHATSAPP' | 'INSTAGRAM';
+  providerExternalId: string | null;
   customerName: string;
-  phone: string;
+  phone: string | null;
   lastMessageContent: string;
   classification: string;
   updatedAt: string;
@@ -91,20 +97,21 @@ interface DashboardOverviewApiResponse {
   customers_count?: number;
   urgent_conversations?: Array<{
     id: string;
+    channel?: 'WHATSAPP' | 'INSTAGRAM';
+    provider_external_id?: string | null;
     customer_name: string | null;
-    phone: string;
+    phone: string | null;
     last_message_content: string | null;
     classification: string;
     updated_at: string;
   }>;
 }
 
-const AI_API_BASE = process.env.NEXT_PUBLIC_AI_API_URL ?? 'http://localhost:8001';
-
-async function fetchDashboardOverview(merchantId: string): Promise<DashboardOverview> {
+async function fetchDashboardOverview(merchantId: string, signal: AbortSignal): Promise<DashboardOverview> {
   const response = await api.get<DashboardOverviewApiResponse>('/api/v1/dashboard/overview', {
-    baseURL: AI_API_BASE,
+    baseURL: AI_API_BASE_URL,
     params: { merchant_id: merchantId },
+    signal,
   });
 
   const data = response.data;
@@ -140,6 +147,9 @@ async function fetchDashboardOverview(merchantId: string): Promise<DashboardOver
       confirmed_orders_count: confirmedOrders,
       orders_today_count: Number(data.metrics.orders_today_count ?? 0),
       confirmed_revenue: confirmedRev,
+      revenue_today: data.metrics.revenue_today !== undefined && data.metrics.revenue_today !== null
+        ? Number(data.metrics.revenue_today)
+        : undefined,
       average_order_value: confirmedOrders > 0
         ? (data.metrics.average_order_value !== undefined && data.metrics.average_order_value !== null
             ? Number(data.metrics.average_order_value)
@@ -164,8 +174,10 @@ async function fetchDashboardOverview(merchantId: string): Promise<DashboardOver
     customers_count: Number(data.customers_count ?? 0),
     urgent_conversations: (data.urgent_conversations ?? []).map((c) => ({
       id: c.id,
-      customerName: c.customer_name || c.phone || 'Client Inconnu',
-      phone: c.phone,
+      channel: c.channel ?? 'WHATSAPP',
+      providerExternalId: c.provider_external_id ?? null,
+      customerName: c.customer_name?.trim() || (c.channel === 'INSTAGRAM' ? '' : c.phone || ''),
+      phone: c.channel === 'INSTAGRAM' ? null : c.phone,
       lastMessageContent: c.last_message_content || '',
       classification: c.classification,
       updatedAt: c.updated_at,
@@ -176,7 +188,7 @@ async function fetchDashboardOverview(merchantId: string): Promise<DashboardOver
 /**
  * O1 / O2 : Zéro bouton Actualiser, réactivité par événements SSE debouncés (500 ms)
  */
-export function useDashboardRealtime(sellerId: string | null) {
+export function useDashboardRealtime(sellerId: string | null, generation?: number) {
   const qc = useQueryClient();
 
   // Keep subscriptions tied to the seller, not to a callback recreated on each
@@ -184,19 +196,22 @@ export function useDashboardRealtime(sellerId: string | null) {
   useEffect(() => {
     if (!sellerId || typeof window === 'undefined') return;
 
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const session = authStorage.getSessionSnapshot();
+    const refreshes = createRefreshQueue(async () => {
+      if (!authStorage.isCurrentSession(session)) return;
+      await Promise.all([
+        refreshQueriesAfterCurrentFetch(qc, ['dashboard', 'overview', sellerId, generation]),
+        refreshQueriesAfterCurrentFetch(qc, ['conversations', 'recent-overview', sellerId, generation]),
+      ]);
+    }, 500);
     const invalidate = () => {
-      if (disposed) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        void qc.invalidateQueries({ queryKey: ['dashboard', 'overview', sellerId] });
-        void qc.invalidateQueries({ queryKey: ['conversations', 'recent-overview'] });
-      }, 500);
+      if (authStorage.isCurrentSession(session)) void refreshes.request().catch(() => {});
     };
 
     const stopConversations = subscribeToEventStream(conversationStreamUrl(), {
-      scope: sellerId,
+      gracePeriodMs: 0,
+      // Redis replay is bounded; every connection reconciles authoritative data.
+      onOpen: invalidate,
       events: {
         'order.created': invalidate,
         'order.updated': invalidate,
@@ -205,30 +220,19 @@ export function useDashboardRealtime(sellerId: string | null) {
       },
     });
 
-    // WhatsApp / agent status shares the same debounce and lifecycle.
-    const stopWhatsApp = subscribeToEventStream(
-      `${AI_API_BASE}/api/v1/settings/whatsapp-events?merchant_id=${encodeURIComponent(sellerId)}`,
-      { scope: sellerId, events: { 'state-change': invalidate, ready: invalidate } },
-    );
-
     return () => {
-      disposed = true;
-      clearTimeout(timer);
+      refreshes.dispose();
       stopConversations();
-      stopWhatsApp();
     };
-  }, [sellerId, qc]);
+  }, [sellerId, generation, qc]);
 }
 
 export function useDashboardOverview() {
-  const sellerId = authStorage.getSellerId();
-
-  // Active le stream temps réel debouncé
-  useDashboardRealtime(sellerId);
+  const { sellerId, generation } = useAuthSession();
 
   const { data, isLoading, isError, error, refetch } = useQuery<DashboardOverview, Error>({
-    queryKey: ['dashboard', 'overview', sellerId],
-    queryFn: () => fetchDashboardOverview(sellerId!),
+    queryKey: ['dashboard', 'overview', sellerId, generation],
+    queryFn: ({ signal }) => fetchDashboardOverview(sellerId!, signal),
     enabled: !!sellerId,
     staleTime: 30_000,
     refetchOnWindowFocus: true,

@@ -1,1060 +1,302 @@
 'use client';
 
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Virtuoso } from 'react-virtuoso';
-import {
-  AlertCircle,
-  Bot,
-  CheckCircle2,
-  Loader2,
-  MessageCircle,
-  RefreshCw,
-  Search,
-  Send,
-  SlidersHorizontal,
-  UserCheck,
-  UserPlus,
-  Users,
-  X,
-} from 'lucide-react';
-import {
-  ChatMessage,
-  ConversationCounts,
-  ConversationDetail,
-  ConversationStatusFilter,
-  ConversationSummary,
-  createCustomer,
-  updateCustomer,
-  deleteCustomer,
-  getConversationDetail,
-  listConversationCounts,
-  listConversations,
-  releaseConversation,
-  resolveConversation,
-  sendConversationMessage,
-  takeoverConversation,
-} from '@/lib/api';
-
-import { TABS } from './types';
-import { conversationIdKey } from './utils/conversationIdKey';
-import { mergeConversation, mergeConversationLists } from './utils/mergeConversation';
-import { sortConversations } from './utils/sortConversations';
-import { getMessagePresentation } from './utils/messagePresentation';
+import { AlertCircle } from 'lucide-react';
+import { useI18n } from '@/lib/i18n';
+import { useWhatsAppStatus } from '@/hooks/useWhatsAppStatus';
+import { useInstagramIntegration } from '@/hooks/useInstagramIntegration';
+import { canReplyOnInstagram } from '@/lib/instagramIntegration';
+import { useAuthSession } from '@/hooks/useAuthSession';
+import type { ConversationSummary, SessionSnapshot } from '@/lib/api';
+import { useChannelConversations } from './hooks/useChannelConversations';
+import { useConversationDrafts } from './hooks/useConversationDrafts';
 import { useConversationStream } from './hooks/useConversationStream';
+import { useConversationThread } from './hooks/useConversationThread';
+import { useConversationActions } from './hooks/useConversationActions';
+import { conversationIdKey } from './utils/conversationIdKey';
+import { isInstagramConversation } from './utils/conversationIdentity';
+import { getMessagePresentation } from './utils/messagePresentation';
+import { filterConversationsByQuery } from './utils/messageThreadReducer';
 import { ConversationRow } from './components/ConversationRow';
 import { CustomerHeader } from './components/CustomerHeader';
 import { CustomerContextDialog } from './components/CustomerContextDialog';
-import styles from './customers.module.css';
 import { ChatBubble } from './components/ChatBubble';
 import { LoadingState } from './components/LoadingState';
 import { EmptyState } from './components/EmptyState';
 import { NewCustomerDialog } from './components/NewCustomerDialog';
 import { EditCustomerDialog } from './components/EditCustomerDialog';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
-import { normalizePhone } from '@/lib/phone';
-import { Button, Select } from '@/components/ui/commerce';
 import { ComposerGlass } from './components/ComposerGlass';
-
-const PAGE_SIZE = 20;
-const MAX_MESSAGES_IN_MEMORY = 200;
-const UNKNOWN_MESSAGE_TIMESTAMP = Number.POSITIVE_INFINITY;
-
-function coerceConversationStatusFilter(value: string | null): ConversationStatusFilter | null {
-  return TABS.some((tab) => tab.value === value)
-      ? value as ConversationStatusFilter
-      : null;
-}
-
-function coerceConversationFilter(value: string | null): ConversationStatusFilter | null {
-  const normalized = value?.trim().toLowerCase();
-  if (!normalized) {
-    return null;
-  }
-
-  const aliases: Record<string, ConversationStatusFilter> = {
-    ai_handling: 'AI_HANDLING',
-    all: 'ALL',
-    hot_lead: 'HOT_LEAD',
-    hot_leads: 'HOT_LEAD',
-    human_taken: 'HUMAN_TAKEN',
-    requires_attention: 'REQUIRES_ATTENTION',
-    resolved: 'RESOLVED',
-  };
-
-  return aliases[normalized] ?? coerceConversationStatusFilter(value);
-}
-
-function readStatusFromQuery(): ConversationStatusFilter | null {
-  const searchParams = new URLSearchParams(window.location.search);
-  return coerceConversationStatusFilter(searchParams.get('status'))
-      ?? coerceConversationFilter(searchParams.get('filter'));
-}
-
-function getMessageTimestamp(createdAt: string | null | undefined): number {
-  if (!createdAt) {
-    return UNKNOWN_MESSAGE_TIMESTAMP;
-  }
-
-  const timestamp = new Date(createdAt).getTime();
-  return Number.isFinite(timestamp) ? timestamp : UNKNOWN_MESSAGE_TIMESTAMP;
-}
-
-function findOldestMessageId(messagesMap: Map<string, ChatMessage>): string | null {
-  let oldestId: string | null = null;
-  let oldestTimestamp = UNKNOWN_MESSAGE_TIMESTAMP;
-
-  for (const [id, message] of messagesMap.entries()) {
-    const timestamp = getMessageTimestamp(message.createdAt);
-    if (timestamp < oldestTimestamp) {
-      oldestTimestamp = timestamp;
-      oldestId = id;
-    }
-  }
-
-  if (oldestId) {
-    return oldestId;
-  }
-
-  const firstKey = messagesMap.keys().next().value;
-  return typeof firstKey === 'string' ? firstKey : null;
-}
-
-function enforceMessagesCap(messagesMap: Map<string, ChatMessage>): void {
-  while (messagesMap.size > MAX_MESSAGES_IN_MEMORY) {
-    const oldestId = findOldestMessageId(messagesMap);
-    if (!oldestId) {
-      return;
-    }
-    messagesMap.delete(oldestId);
-  }
-}
-
-function formatMessageDate(dateStr: string | null): string {
-  if (!dateStr) return 'Unknown Date';
-  const date = new Date(dateStr);
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-
-  if (date.toDateString() === today.toDateString()) return 'Aujourd’hui';
-  if (date.toDateString() === yesterday.toDateString()) return 'Hier';
-
-  return new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
-}
-
-function toChatRole(lastMessageRole: ConversationSummary['lastMessageRole'] | string | null | undefined): ChatMessage['role'] {
-  if (!lastMessageRole) {
-    return 'AI';
-  }
-  const normalizedRole = lastMessageRole.trim().toUpperCase();
-  if (normalizedRole === 'CUSTOMER' || normalizedRole === 'USER') {
-    return 'CUSTOMER';
-  }
-  if (normalizedRole === 'HUMAN' || normalizedRole === 'MERCHANT' || normalizedRole === 'SELLER') {
-    return 'HUMAN';
-  }
-  return 'AI';
-}
-
-function normalizeMessageContent(content: string | undefined | null): string {
-  return (content ?? '')
-    .normalize('NFKC')
-    .replace(/[\u200B-\u200D\uFEFF]/g, '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLocaleLowerCase();
-}
-
-function isValidClientSideCorrelationId(value: string | null | undefined): value is string {
-  return Boolean(value && value !== 'null');
-}
-
-
-type MessagesAction =
-    | { type: 'INITIALIZE'; messages: ChatMessage[] }
-    | { type: 'SET_MESSAGES'; messages: ChatMessage[] }
-    | { type: 'UPSERT'; message: ChatMessage; conversationId: string }
-    | { type: 'OPTIMISTIC_ADD'; message: ChatMessage }
-    | { type: 'OPTIMISTIC_REMOVE'; id: string }
-    | { type: 'CLEAR' };
-
-function messagesReducer(state: Map<string, ChatMessage>, action: MessagesAction): Map<string, ChatMessage> {
-  switch (action.type) {
-    case 'INITIALIZE': {
-      const newMap = new Map<string, ChatMessage>();
-      action.messages.forEach((msg, idx) => {
-        const id = msg.id || `msg-init-${idx}-${msg.createdAt || Date.now()}`;
-        newMap.set(id, { ...msg, id });
-      });
-      return newMap;
-    }
-    case 'SET_MESSAGES': {
-      const newMap = new Map(state);
-      action.messages.forEach((msg, idx) => {
-        const id = msg.id || `msg-page-${idx}-${msg.createdAt || Date.now()}`;
-        newMap.set(id, { ...msg, id });
-      });
-      return newMap;
-    }
-    case 'UPSERT': {
-      const { message } = action;
-      if (!message.id) return state;
-      if (state.has(message.id)) return state;
-
-      const newMap = new Map(state);
-
-      // O(1) Exact ID replacement via clientSideCorrelationId
-      if (isValidClientSideCorrelationId(message.clientSideCorrelationId) && newMap.has(message.clientSideCorrelationId)) {
-        newMap.delete(message.clientSideCorrelationId);
-      } else {
-        // Fallback cleanup
-        const content = normalizeMessageContent(message.content);
-        for (const [id, msg] of newMap.entries()) {
-          if ((id.startsWith('temp-') || id.startsWith('stream-')) &&
-              normalizeMessageContent(msg.content) === content) {
-            newMap.delete(id);
-            break;
-          }
-        }
-      }
-
-      newMap.set(message.id, {
-        ...message,
-        senderType: message.role === 'HUMAN' ? 'MERCHANT' : message.role,
-      });
-
-      enforceMessagesCap(newMap);
-
-      return newMap;
-    }
-    case 'OPTIMISTIC_ADD': {
-      if (!action.message.id) return state;
-      const newMap = new Map(state);
-      newMap.set(action.message.id, action.message);
-      return newMap;
-    }
-    case 'OPTIMISTIC_REMOVE': {
-      if (!state.has(action.id)) return state;
-      const newMap = new Map(state);
-      newMap.delete(action.id);
-      return newMap;
-    }
-    case 'CLEAR':
-      return new Map();
-    default:
-      return state;
-  }
-}
+import { ConnectionNoticeBanner } from './components/ConnectionNoticeBanner';
+import { ConversationListPane } from './components/ConversationListPane';
+import { ConversationThreadPane } from './components/ConversationThreadPane';
+import { MessageComposer } from './components/MessageComposer';
+import { CustomerContextPanels, CustomerModals } from './components/CustomerModals';
+import styles from './customers.module.css';
 
 export default function CustomersPage() {
+  const session = useAuthSession();
+  return <CustomersWorkspace key={`${session.sellerId}:${session.generation}`} session={session} />;
+}
+
+function canReplyInSelectedChannel(
+  isInstagram: boolean,
+  selected: ConversationSummary | null,
+  instagram: ReturnType<typeof useInstagramIntegration>,
+  canSendWhatsApp: boolean,
+): boolean {
+  if (!isInstagram) return canSendWhatsApp;
+  return !instagram.isLoading && !instagram.isError && canReplyOnInstagram(selected, instagram.data);
+}
+
+function useCustomersController(session: SessionSnapshot) {
   const queryClient = useQueryClient();
+  const channelState = useChannelConversations(session);
+  const selectedIdRef = useRef(channelState.selectedId);
+  selectedIdRef.current = channelState.selectedId;
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const mobileViewRef = useRef<'list' | 'conversation'>('list');
 
-  const [activeStatus, setActiveStatus] = useState<ConversationStatusFilter>('ALL');
-  const activeStatusRef = useRef(activeStatus);
+  const whatsapp = useWhatsAppStatus();
+  const canSendWhatsApp = whatsapp.whatsappStatus.whatsappConnected && !whatsapp.isLoading && !whatsapp.isError;
+  const instagram = useInstagramIntegration();
 
-  useEffect(() => {
-    const statusFromUrl = readStatusFromQuery();
-    if (statusFromUrl) {
-      setActiveStatus(statusFromUrl);
-    }
-  }, []);
-
-  useEffect(() => {
-    activeStatusRef.current = activeStatus;
-  }, [activeStatus]);
-
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<ConversationDetail | null>(null);
-  const [messagesMap, dispatchMessages] = useReducer(messagesReducer, new Map<string, ChatMessage>());
-
-  const messages = useMemo(() => {
-    return Array.from(messagesMap.values())
-        .map((message, index) => ({ message, index }))
-        .sort((a, b) => {
-          const timestampA = getMessageTimestamp(a.message.createdAt);
-          const timestampB = getMessageTimestamp(b.message.createdAt);
-
-          if (timestampA !== timestampB) {
-            return timestampA < timestampB ? -1 : 1;
-          }
-
-          const idComparison = (a.message.id ?? '').localeCompare(b.message.id ?? '');
-          return idComparison !== 0 ? idComparison : a.index - b.index;
-        })
-        .map(({ message }) => message);
-  }, [messagesMap]);
-  const [page, setPage] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [isLoadingList, setIsLoadingList] = useState(true);
-  const [isLoadingDetail, setIsLoadingDetail] = useState(false);
-  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
-  const [isSending, setIsSending] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [isNewCustomerOpen, setIsNewCustomerOpen] = useState(false);
-  const [isEditCustomerOpen, setIsEditCustomerOpen] = useState(false);
-  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
-  const [activeCustomerContext, setActiveCustomerContext] = useState<ConversationSummary | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const deferredSearchQuery = useDeferredValue(searchQuery);
-  const [isContextOpen, setIsContextOpen] = useState(false);
-  const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
-  const [isConversationActionPending, setIsConversationActionPending] = useState(false);
-  const [counts, setCounts] = useState<ConversationCounts | null>(null);
-  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
-  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const followMessagesRef = useRef(true);
-  const messageViewportSizeRef = useRef<{ width: number; height: number } | null>(null);
-  const mobileViewportRef = useRef<{ id: string; top: number; follow: boolean } | null>(null);
-  const olderViewportRef = useRef<{ height: number; top: number } | null>(null);
-  const deletedConversationIds = useRef<Set<string>>(new Set());
-  const seenStreamMessageKeys = useRef<Map<string, Set<string>>>(new Map());
-
-  const selectedConversation = useMemo(() => {
-    if (!selectedId) return null;
-    const inList = conversations.find((c) => conversationIdKey(c.id) === conversationIdKey(selectedId));
-    if (inList) return inList;
-
-    if (detail && conversationIdKey(detail.summary.id) === conversationIdKey(selectedId)) {
-      return detail.summary;
-    }
-    return null;
-  }, [conversations, detail, selectedId]);
-
-  const resizeComposer = useCallback(() => {
-    const input = composerInputRef.current;
-    if (!input) return;
-    const style = window.getComputedStyle(input);
-    const minHeight = parseFloat(style.minHeight);
-    const maxHeight = parseFloat(style.maxHeight);
-    input.style.height = '0px';
-    const contentHeight = input.scrollHeight;
-    input.style.height = `${Math.min(maxHeight, Math.max(minHeight, contentHeight))}px`;
-    input.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
-  }, []);
-
-  useLayoutEffect(() => {
-    resizeComposer();
-  }, [draft, selectedId, selectedConversation?.status, resizeComposer]);
-
-  useEffect(() => {
-    const input = composerInputRef.current;
-    if (!input) return;
-    let width = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
-      resizeComposer();
-    });
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [selectedId, selectedConversation?.status, resizeComposer]);
-
-  useEffect(() => {
-    const container = messagesContainerRef.current;
-    if (!container) return;
-    let height = container.clientHeight;
-    let width = container.clientWidth;
-    messageViewportSizeRef.current = { width, height };
-    const observer = new ResizeObserver(() => {
-      const nextHeight = container.clientHeight;
-      const nextWidth = container.clientWidth;
-      if (nextHeight === height && nextWidth === width) return;
-      height = nextHeight;
-      width = nextWidth;
-      messageViewportSizeRef.current = { width, height };
-      if (height > 0 && width > 0 && followMessagesRef.current) {
-        container.scrollTop = container.scrollHeight;
-      }
-    });
-    observer.observe(container);
-    return () => {
-      observer.disconnect();
-      messageViewportSizeRef.current = null;
-    };
-  }, [selectedId, selectedConversation?.status, mobileView]);
-
-  const filteredConversations = useMemo(() => {
-    const query = deferredSearchQuery.trim().toLowerCase();
-    if (!query) {
-      return conversations;
-    }
-    return conversations.filter((conversation) => {
-      const haystack = [
-        conversation.customerName ?? '',
-        conversation.customerPhone ?? '',
-        conversation.lastMessage ?? '',
-      ]
-          .join(' ')
-          .toLowerCase();
-      return haystack.includes(query);
-    });
-  }, [conversations, deferredSearchQuery]);
-
-  const loadCounts = useCallback(async () => {
-    try {
-      const response = await listConversationCounts();
-      setCounts(response);
-    } catch {
-      // Silent failure
-    }
-  }, []);
-
-  const loadConversations = useCallback(async (pageToLoad = 0) => {
-    try {
-      setIsLoadingList(true);
-      setError(null);
-      const response = await listConversations(activeStatus, pageToLoad, PAGE_SIZE);
-      setConversations((current) => {
-        if (pageToLoad === 0) {
-          return mergeConversationLists(response.content, current, activeStatus);
-        }
-
-        // For subsequent pages, also ensure no duplicates are introduced
-        const seenIds = new Set(current.map((c) => conversationIdKey(c.id)));
-        const seenPhones = new Set(
-            current.map((c) => normalizePhone(c.customerPhone)).filter(Boolean) as string[]
-        );
-
-        const newItems = response.content.filter((c) => {
-          const id = conversationIdKey(c.id);
-          const phone = normalizePhone(c.customerPhone);
-          return !seenIds.has(id) && !(phone && seenPhones.has(phone));
-        });
-
-        return sortConversations([...current, ...newItems]);
-      });
-      setPage(pageToLoad);
-      setHasMore(!response.last);
-    } catch {
-      setError('Impossible de charger les conversations. Actualisez la liste pour réessayer.');
-    } finally {
-      setIsLoadingList(false);
-    }
-  }, [activeStatus]);
-
-  useEffect(() => {
-    setConversations([]);
-    setSelectedId(null);
-    setDetail(null);
-    setMobileView('list');
-    setIsContextOpen(false);
-    setPage(0);
-    setHasMore(false);
-    setSearchQuery('');
-    void loadConversations(0);
-  }, [activeStatus, loadConversations]);
-
-  useEffect(() => {
-    void loadCounts();
-  }, [loadCounts, activeStatus]);
-
-  useEffect(() => {
-    if (!selectedId && conversations.length > 0) {
-      setSelectedId(conversations[0].id);
-    }
-  }, [conversations, selectedId]);
-
-  useEffect(() => {
-    if (isLoadingDetail) {
-      return;
-    }
-    const container = messagesContainerRef.current;
-    if (!container) {
-      return;
-    }
-    const saved = mobileViewportRef.current;
-    const restoreReading = saved && saved.id === detail?.summary.id && !saved.follow;
-    followMessagesRef.current = !restoreReading;
-    olderViewportRef.current = null;
-    container.scrollTop = restoreReading ? saved.top : container.scrollHeight;
-  }, [detail?.summary.id, isLoadingDetail, mobileView]);
-
-  useLayoutEffect(() => {
-    const container = messagesContainerRef.current;
-    if (!container) return;
-    // History prepends retain the reader's position; live messages follow only
-    // when the reader was already near the bottom before the DOM changed.
-    const previous = olderViewportRef.current;
-    if (previous) {
-      container.scrollTop = previous.top + container.scrollHeight - previous.height;
-      olderViewportRef.current = null;
-    } else if (followMessagesRef.current) {
-      container.scrollTop = container.scrollHeight;
-    }
-  }, [messages]);
-
-  useEffect(() => {
-    dispatchMessages({ type: 'CLEAR' }); // FIX[9]: vider l'état avant tout changement de conversation
-    if (!selectedId) {
-      setDetail(null);
-      return;
-    }
-
-    const conversationId = selectedId;
-    let cancelled = false;
-    async function loadDetail() {
-      try {
-        setIsLoadingDetail(true);
-        const response = await getConversationDetail(conversationId, null, 20, Date.now());
-        if (!cancelled) {
-          setDetail(response);
-          dispatchMessages({ type: 'INITIALIZE', messages: response.messages });
-        }
-      } catch {
-        if (!cancelled) {
-          setError('Impossible de charger l’historique. Réessayez.');
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoadingDetail(false);
-        }
-      }
-    }
-
-    void loadDetail();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedId]);
-
-  const streamState = useConversationStream({
-    onConversation: useCallback((incomingSummary: ConversationSummary) => {
-      const convKey = conversationIdKey(incomingSummary.id);
-      if (deletedConversationIds.current.has(convKey)) {
-        return;
-      }
-      setConversations((current) => mergeConversation(current, incomingSummary, activeStatusRef.current));
-      setDetail((prev) => {
-        if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
-        return { ...prev, summary: incomingSummary };
-      });
-      void loadCounts();
-      void queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
-    }, [loadCounts, queryClient]),
-
-    onMessage: useCallback((conversationId: string, message: ChatMessage) => {
-      const convKey = conversationIdKey(conversationId);
-
-      setDetail((prev) => {
-        if (!prev || conversationIdKey(prev.summary.id) !== convKey) return prev;
-
-        const role = message.role;
-        const content = message.content?.trim() ?? '';
-        if (!role || !content) return prev;
-
-        dispatchMessages({ type: 'UPSERT', message, conversationId });
-        return prev;
-      });
-      void queryClient.invalidateQueries({ queryKey: ['customer-orders'] });
-    }, [queryClient])
+  const thread = useConversationThread({
+    session,
+    queryClient,
+    conversations: channelState.conversations,
+    activeChannel: channelState.activeChannel,
+    activeChannelRef: channelState.activeChannelRef,
+    selectedId: channelState.selectedId,
+    selectedIdRef,
+    mobileView: mobileViewRef.current,
+    setSelectedId: channelState.setSelectedId,
+    changeChannel: channelState.changeChannel,
+    updateConversation: channelState.updateConversation,
+    updateMessagePreview: channelState.updateMessagePreview,
+    reconcileAfterConnect: channelState.reconcileAfterConnect,
+    setError: channelState.setError,
   });
 
-  const loadNextPage = useCallback(() => {
-    if (!hasMore || isLoadingList) {
-      return;
-    }
-    void loadConversations(page + 1);
-  }, [hasMore, isLoadingList, loadConversations, page]);
+  const isInstagram = isInstagramConversation(thread.selectedConversation);
+  const canSend = canReplyInSelectedChannel(isInstagram, thread.selectedConversation, instagram, canSendWhatsApp);
+  const drafts = useConversationDrafts(channelState.selectedId, `${session.sellerId}:${session.generation}`);
 
-  const loadOlderMessages = useCallback(async () => {
-    if (!selectedId || !detail?.nextCursor || isLoadingOlder) {
-      return;
-    }
+  const actions = useConversationActions({
+    session,
+    activeChannel: channelState.activeChannel,
+    activeChannelRef: channelState.activeChannelRef,
+    selectedId: channelState.selectedId,
+    selectedIdRef,
+    selectedConversation: thread.selectedConversation,
+    isInstagram,
+    canSend,
+    draft: drafts.draft,
+    composerInputRef,
+    setSelectedId: channelState.setSelectedId,
+    setDetail: thread.setDetail,
+    dispatchMessages: thread.dispatchMessages,
+    changeChannel: channelState.changeChannel,
+    updateConversation: channelState.updateConversation,
+    removeConversation: channelState.removeConversation,
+    loadCounts: channelState.loadCounts,
+    setDraft: drafts.setDraft,
+    restoreDraft: drafts.restoreDraft,
+    setError: channelState.setError,
+    markDeletedConversation: thread.markDeletedConversation,
+    saveMobileViewport: thread.saveMobileViewport,
+  });
+  mobileViewRef.current = actions.mobileView;
 
-    try {
-      setIsLoadingOlder(true);
-      const response = await getConversationDetail(selectedId, detail.nextCursor);
-      setDetail((current) => {
-        if (!current || current.summary.id !== selectedId) {
-          return current;
-        }
-        return {
-          summary: response.summary,
-          messages: [],
-          nextCursor: response.nextCursor
-        };
-      });
-      const container = messagesContainerRef.current;
-      if (container) {
-        olderViewportRef.current = { height: container.scrollHeight, top: container.scrollTop };
-      }
-      dispatchMessages({ type: 'SET_MESSAGES', messages: response.messages });
-    } catch {
-      setError('Impossible de charger les messages précédents.');
-    } finally {
-      setIsLoadingOlder(false);
-    }
-  }, [detail?.nextCursor, isLoadingOlder, selectedId]);
+  const streamState = useConversationStream(thread.streamHandlers);
+  const deferredSearchQuery = useDeferredValue(channelState.searchQuery);
+  const filteredConversations = useMemo(
+    () => filterConversationsByQuery(channelState.conversations, deferredSearchQuery),
+    [channelState.conversations, deferredSearchQuery],
+  );
 
-  const handleMessagesScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
-    const container = event.currentTarget;
-    followMessagesRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < 140;
-    if (container.scrollTop < 48) {
-      void loadOlderMessages();
+  const { ready, selectedId, conversations, setSelectedId } = channelState;
+  useEffect(() => {
+    if (ready && !selectedId && conversations.length > 0) {
+      setSelectedId(conversations[0].id);
     }
-  }, [loadOlderMessages]);
+  }, [conversations, selectedId, ready, setSelectedId]);
 
-  const handleMessageViewportScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
-    const container = event.currentTarget;
-    const size = messageViewportSizeRef.current;
-    // Resizing can emit a scroll event before ResizeObserver runs. Retain the
-    // reader's intent until the observer reconciles the new viewport size.
-    if (size && (container.clientWidth !== size.width || container.clientHeight !== size.height)) return;
-    handleMessagesScroll(event);
-  }, [handleMessagesScroll]);
-
-  const updateSummary = useCallback((summary: ConversationSummary) => {
-    setConversations((current) => mergeConversation(current, summary, activeStatus));
-    setDetail((current) => current ? { ...current, summary } : current);
-  }, [activeStatus]);
-
-  const handleTakeover = useCallback(async () => {
-    if (!selectedConversation || isConversationActionPending) {
-      return;
-    }
-    try {
-      setIsConversationActionPending(true);
-      const summary = await takeoverConversation(selectedConversation.id);
-      updateSummary(summary);
-    } catch {
-      setError('Impossible de prendre en charge cette conversation.');
-    } finally {
-      setIsConversationActionPending(false);
-    }
-  }, [selectedConversation, isConversationActionPending, updateSummary]);
-
-  const handleRelease = useCallback(async () => {
-    if (!selectedConversation || isConversationActionPending) {
-      return;
-    }
-    try {
-      setIsConversationActionPending(true);
-      const summary = await releaseConversation(selectedConversation.id);
-      updateSummary(summary);
-      await loadCounts();
-    } catch {
-      setError('Impossible de rendre cette conversation à l’agent IA.');
-    } finally {
-      setIsConversationActionPending(false);
-    }
-  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts]);
-
-  const handleResolve = useCallback(async () => {
-    if (!selectedConversation || isConversationActionPending) {
-      return;
-    }
-    try {
-      setIsConversationActionPending(true);
-      const summary = await resolveConversation(selectedConversation.id);
-      updateSummary(summary);
-      await loadCounts();
-    } catch {
-      setError('Impossible de résoudre cette conversation.');
-    } finally {
-      setIsConversationActionPending(false);
-    }
-  }, [selectedConversation, isConversationActionPending, updateSummary, loadCounts]);
-
-  const handleCreateCustomer = async (payload: { name?: string | null; phone: string }) => {
-    const summary = await createCustomer({ name: payload.name || null, phone: payload.phone });
-    setConversations((current) => mergeConversation(current, summary, activeStatus));
-    setSelectedId(summary.id);
-    setIsNewCustomerOpen(false);
-    await loadCounts();
+  return {
+    channelState,
+    whatsapp,
+    canSendWhatsApp,
+    instagram,
+    thread,
+    isInstagram,
+    canSend,
+    draft: drafts.draft,
+    setDraft: drafts.setDraft,
+    composerInputRef,
+    actions,
+    streamState,
+    filteredConversations,
   };
+}
 
-  const handleUpdateCustomer = async (payload: { name?: string | null; phone: string }) => {
-    if (!activeCustomerContext) return;
-    try {
-      const summary = await updateCustomer(activeCustomerContext.id, { name: payload.name || null, phone: payload.phone });
-      setConversations((current) => mergeConversation(current, summary, activeStatus));
-      if (conversationIdKey(selectedId) === conversationIdKey(summary.id)) {
-        setDetail((current) => current ? { ...current, summary } : null);
-      }
-      setIsEditCustomerOpen(false);
-      await loadCounts();
-    } catch (e) {
-      throw e;
-    }
-  };
+type CustomersController = ReturnType<typeof useCustomersController>;
 
-  const handleDeleteCustomer = async () => {
-    if (!activeCustomerContext) return;
-    try {
-      await deleteCustomer(activeCustomerContext.id);
-      const convKey = conversationIdKey(activeCustomerContext.id);
-      deletedConversationIds.current.add(convKey);
-      seenStreamMessageKeys.current.delete(convKey);
-      setConversations((current) => current.filter(
-          (c) => conversationIdKey(c.id) !== convKey
-      ));
-      if (conversationIdKey(selectedId) === convKey) {
-        setSelectedId(null);
-        setDetail(null);
-      }
-      setIsDeleteConfirmOpen(false);
-      await loadCounts();
-    } catch (e) {
-      throw e;
-    }
-  };
-
-  const handleSend = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!selectedConversation || !draft.trim()) {
-      return;
-    }
-
-    const message = draft.trim();
-    const optimisticId = `temp-${Date.now()}`;
-    setDraft('');
-    setIsSending(true);
-
-    const optimisticMessage: ChatMessage = {
-      id: optimisticId,
-      role: 'HUMAN',
-      senderType: 'MERCHANT',
-      content: message,
-      createdAt: new Date().toISOString(),
-    };
-
-    dispatchMessages({ type: 'OPTIMISTIC_ADD', message: optimisticMessage });
-
-    try {
-      const summary = await sendConversationMessage(selectedConversation.id, message, optimisticId);
-      updateSummary(summary);
-
-      if (summary.lastMessageId) {
-        dispatchMessages({
-          type: 'UPSERT',
-          message: {
-            id: summary.lastMessageId,
-            role: toChatRole(summary.lastMessageRole),
-            senderType: 'MERCHANT',
-            content: summary.lastMessage ?? '',
-            createdAt: summary.lastActivity ?? new Date().toISOString()
-          },
-          conversationId: selectedConversation.id
-        });
-      }
-      // Remove optimistic message if official one was added or returned
-      dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
-    } catch {
-      dispatchMessages({ type: 'OPTIMISTIC_REMOVE', id: optimisticId });
-      setError('Envoi impossible. Votre message a été conservé.');
-      setDraft(message);
-    } finally {
-      setIsSending(false);
-    }
-  };
-
-  const handleSelectCustomer = useCallback((conversation: ConversationSummary) => {
-    setMobileView('conversation');
-    setIsContextOpen(false);
-    if (conversationIdKey(selectedId) !== conversationIdKey(conversation.id)) {
-      dispatchMessages({ type: 'CLEAR' });
-      setSelectedId(conversation.id);
-    }
-  }, [selectedId]);
-
-  const handleEditCustomer = useCallback((conversation: ConversationSummary) => {
-    setActiveCustomerContext(conversation);
-    setIsEditCustomerOpen(true);
-  }, []);
-
-  const handleDeleteCustomerPrompt = useCallback((conversation: ConversationSummary) => {
-    setActiveCustomerContext(conversation);
-    setIsDeleteConfirmOpen(true);
-  }, []);
-
-  const handleEditSelectedCustomer = useCallback(() => {
-    if (selectedConversation) handleEditCustomer(selectedConversation);
-  }, [selectedConversation, handleEditCustomer]);
-
-  const handleDeleteSelectedCustomer = useCallback(() => {
-    if (selectedConversation) handleDeleteCustomerPrompt(selectedConversation);
-  }, [selectedConversation, handleDeleteCustomerPrompt]);
-
-  const showContext = useCallback(() => setIsContextOpen(true), []);
-  const hideContext = useCallback(() => setIsContextOpen(false), []);
-  const showCustomerList = useCallback(() => {
-    const container = messagesContainerRef.current;
-    if (container && selectedId) {
-      mobileViewportRef.current = { id: selectedId, top: container.scrollTop, follow: followMessagesRef.current };
-    }
-    setMobileView('list');
-    setIsContextOpen(false);
-  }, [selectedId]);
-
-  const handleDraftKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter' || event.shiftKey) {
-      return;
-    }
-    event.preventDefault();
-    if (isSending || !selectedConversation || !draft.trim()) {
-      return;
-    }
-    event.currentTarget.form?.requestSubmit();
-  }, [draft, isSending, selectedConversation]);
+function CustomersWorkspaceColumns({ ctrl }: { ctrl: CustomersController }) {
+  const { t } = useI18n();
+  const { channelState, thread, actions, whatsapp, instagram } = ctrl;
+  const selected = thread.selectedConversation;
+  const hasComposer = selected?.status === 'HUMAN_TAKEN';
 
   return (
-      <div className={`commerce-conversations ${styles.workspace}`} data-view={mobileView}>
-        <div className={styles.pageHeader}>
-          <div className="flex min-w-0 items-center gap-3">
-            <Users className="h-5 w-5 shrink-0 text-communication" />
-            <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">Conversations</h1>
-            <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
-              <span className={`h-1.5 w-1.5 rounded-full ${streamState === 'live' ? 'bg-communication' : streamState === 'connecting' ? 'bg-warning/100' : 'bg-destructive/100'}`} />
-              {streamState === 'live' ? 'En direct' : streamState === 'connecting' ? 'Connexion…' : 'Reconnexion…'}
-            </span>
-          </div>
-          <button onClick={() => setIsNewCustomerOpen(true)} className={styles.newCustomer} aria-label="Nouveau client">
-            <UserPlus className="h-4 w-4" /><span className="hidden sm:inline">Nouveau client</span>
+    <div className={`${styles.columns} min-h-0 flex-1`} data-context-pane={Boolean(selected && actions.isDesktopPanelVisible)}>
+      <ConversationListPane
+        ready={channelState.ready}
+        initialized={channelState.initialized}
+        activeChannel={channelState.activeChannel}
+        activeStatus={channelState.activeStatus}
+        conversations={channelState.conversations}
+        filteredConversations={ctrl.filteredConversations}
+        selectedId={channelState.selectedId}
+        hasMore={channelState.hasMore}
+        isLoadingList={channelState.isLoadingList}
+        searchQuery={channelState.searchQuery}
+        counts={channelState.counts}
+        streamState={ctrl.streamState}
+        channelAiState={actions.channelAiState}
+        changeChannel={channelState.changeChannel}
+        setActiveStatus={channelState.setActiveStatus}
+        setSearchQuery={channelState.setSearchQuery}
+        onOpenNewCustomer={() => actions.setIsNewCustomerOpen(true)}
+        onRefresh={() => { void channelState.loadConversations(0); void channelState.loadCounts(); }}
+        onLoadNextPage={() => { if (channelState.hasMore && !channelState.isLoadingList) void channelState.loadConversations(channelState.page + 1); }}
+        loadingNode={<LoadingState label={t('customers.ui.chargement_des_conversations')} />}
+        emptyNode={<EmptyState channel={channelState.activeChannel} />}
+        renderRow={(conversation) => (
+          <ConversationRow
+            conversation={conversation}
+            isSelected={conversationIdKey(conversation.id) === conversationIdKey(channelState.selectedId)}
+            isChannelAiPaused={actions.isConversationChannelAiPaused(conversation)}
+            onSelect={actions.handleSelectCustomer}
+            onEditCustomer={actions.handleEditCustomer}
+            onDeleteCustomer={actions.handleDeleteCustomerPrompt}
+          />
+        )}
+      />
+
+      <ConversationThreadPane
+        selectedConversation={selected}
+        hasComposer={hasComposer}
+        isLoadingDetail={thread.isLoadingDetail}
+        isLoadingOlder={thread.isLoadingOlder}
+        messages={thread.messages}
+        messagesContainerRef={thread.messagesContainerRef}
+        onScroll={thread.handleMessageViewportScroll}
+        loadingNode={<LoadingState label={t('customers.ui.chargement_de_lhistorique')} />}
+        headerNode={selected && (
+          <CustomerHeader
+            conversation={selected}
+            onTakeover={actions.handleTakeover}
+            onRelease={actions.handleRelease}
+            onResolve={actions.handleResolve}
+            onBack={actions.showCustomerList}
+            onShowContext={actions.showContext}
+            onDeleteConversation={actions.handleDeleteSelectedCustomer}
+            isUpdating={actions.isConversationActionPending}
+            isChannelAiPaused={actions.isConversationChannelAiPaused(selected)}
+          />
+        )}
+        renderBubble={(message, index) => (
+          <ChatBubble
+            message={message}
+            conversationId={selected!.id}
+            {...getMessagePresentation(thread.messages, index)}
+          />
+        )}
+        footerNode={selected && (
+          <MessageComposer
+            selectedConversation={selected}
+            isInstagram={ctrl.isInstagram}
+            isChannelAiPaused={actions.isConversationChannelAiPaused(selected)}
+            canSend={ctrl.canSend}
+            isSending={actions.isSending}
+            isConversationActionPending={actions.isConversationActionPending}
+            draft={ctrl.draft}
+            composerInputRef={ctrl.composerInputRef}
+            instagramLoading={instagram.isLoading}
+            instagramError={instagram.isError}
+            instagramStatus={instagram.data?.status}
+            whatsappLoading={whatsapp.isLoading}
+            whatsappError={whatsapp.isError}
+            setDraft={ctrl.setDraft}
+            onDraftKeyDown={actions.handleDraftKeyDown}
+            onSend={actions.handleSend}
+            onTakeover={actions.handleTakeover}
+            ComposerSurface={ComposerGlass}
+          />
+        )}
+      />
+
+      <CustomerContextPanels
+        selected={selected}
+        isDesktopPanelVisible={actions.isDesktopPanelVisible}
+        isContextOpen={actions.isContextOpen}
+        isChannelAiPaused={actions.isConversationChannelAiPaused(selected)}
+        onCloseDesktop={() => actions.setIsDesktopPanelVisible(false)}
+        onHideContext={actions.hideContext}
+        onEditSelected={actions.handleEditSelectedCustomer}
+        onDeleteSelected={actions.handleDeleteSelectedCustomer}
+        CustomerContextDialog={CustomerContextDialog}
+      />
+    </div>
+  );
+}
+
+function CustomersWorkspace({ session }: { session: SessionSnapshot }) {
+  const { t } = useI18n();
+  const ctrl = useCustomersController(session);
+  const { channelState, whatsapp, instagram, actions } = ctrl;
+
+  return (
+    <div className={`commerce-conversations ${styles.workspace}`} data-view={actions.mobileView}>
+      <ConnectionNoticeBanner
+        ready={channelState.ready}
+        activeChannel={channelState.activeChannel}
+        instagramStatus={instagram.data?.status}
+        instagramLoading={instagram.isLoading}
+        instagramError={instagram.isError}
+        canSendWhatsApp={ctrl.canSendWhatsApp}
+        whatsappLoading={whatsapp.isLoading}
+        whatsappError={whatsapp.isError}
+      />
+
+      {channelState.error && (
+        <div className={styles.errorBanner} role="alert">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span className="flex-1">{t(channelState.error)}</span>
+          <button onClick={() => channelState.setError(null)} className="min-h-11 shrink-0 px-2 text-destructive">
+            {t('customers.ui.fermer')}
           </button>
         </div>
+      )}
 
-        {error && (
-            <div className={styles.errorBanner} role="alert">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="flex-1">{error}</span>
-              <button onClick={() => setError(null)} className="min-h-11 shrink-0 px-2 text-destructive">
-                Fermer
-              </button>
-            </div>
-        )}
+      <CustomerModals
+        isNewCustomerOpen={actions.isNewCustomerOpen}
+        isEditCustomerOpen={actions.isEditCustomerOpen}
+        isDeleteConfirmOpen={actions.isDeleteConfirmOpen}
+        activeCustomerContext={actions.activeCustomerContext}
+        onCloseNewCustomer={() => actions.setIsNewCustomerOpen(false)}
+        onCreateCustomer={actions.handleCreateCustomer}
+        onCloseEditCustomer={() => actions.setIsEditCustomerOpen(false)}
+        onUpdateCustomer={actions.handleUpdateCustomer}
+        onCloseDeleteConfirm={() => actions.setIsDeleteConfirmOpen(false)}
+        onDeleteCustomer={actions.handleDeleteCustomer}
+        NewCustomerDialog={NewCustomerDialog}
+        EditCustomerDialog={EditCustomerDialog}
+        ConfirmDeleteDialog={ConfirmDeleteDialog}
+      />
 
-        {isNewCustomerOpen && (
-            <NewCustomerDialog
-                onClose={() => setIsNewCustomerOpen(false)}
-                onSubmit={handleCreateCustomer}
-            />
-        )}
-
-        {isEditCustomerOpen && activeCustomerContext && (
-            <EditCustomerDialog
-                initialName={activeCustomerContext.customerName}
-                initialPhone={activeCustomerContext.customerPhone}
-                onClose={() => setIsEditCustomerOpen(false)}
-                onSubmit={handleUpdateCustomer}
-            />
-        )}
-
-        {isDeleteConfirmOpen && activeCustomerContext && (
-            <ConfirmDeleteDialog
-                customerName={activeCustomerContext.customerName}
-                customerPhone={activeCustomerContext.customerPhone}
-                onClose={() => setIsDeleteConfirmOpen(false)}
-                onConfirm={handleDeleteCustomer}
-            />
-        )}
-
-        <div className={`${styles.columns} min-h-0 flex-1`}>
-          <aside className={styles.listPane}>
-            <div className={styles.listToolbar}>
-              <div className={styles.searchControls}>
-                <label className={styles.search}>
-                  <span className="sr-only">Rechercher dans les conversations</span>
-                  <Search aria-hidden="true" className={styles.searchIcon} />
-                  <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(event) => setSearchQuery(event.target.value)}
-                      placeholder="Rechercher un client…"
-                  />
-                  {searchQuery && (
-                      <button type="button" onClick={() => setSearchQuery('')}
-                          aria-label="Effacer la recherche" className={styles.clearSearch}>
-                        <X className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                  )}
-                </label>
-                <div className={styles.filterControl}>
-                  <SlidersHorizontal aria-hidden="true" className={styles.filterIcon} />
-                  <Select
-                    id="conversation-filter"
-                    value={activeStatus}
-                    onValueChange={setActiveStatus}
-                    ariaLabel="Filtrer les conversations"
-                    options={TABS.map((tab) => ({
-                      value: tab.value,
-                      label: `${tab.label}${typeof counts?.[tab.countKey] === 'number' ? ` (${counts[tab.countKey]})` : ''}`,
-                    }))}
-                  />
-                </div>
-              </div>
-              <div className={styles.listMeta}>
-                <p>{TABS.find(tab => tab.value === activeStatus)?.label} <span aria-hidden="true">·</span> {counts?.[TABS.find(tab => tab.value === activeStatus)!.countKey] ?? conversations.length} conversations</p>
-                <button type="button" onClick={() => void loadConversations(0)} className={styles.refresh}
-                    aria-label="Actualiser les conversations">
-                  <RefreshCw className={`h-4 w-4 ${isLoadingList ? 'animate-spin' : ''}`} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            <div className="min-h-0 flex-1">
-              {isLoadingList && conversations.length === 0 ? (
-                  <LoadingState label="Chargement des conversations…" />
-              ) : filteredConversations.length === 0 ? (
-                  searchQuery ? (
-                      <div className="flex h-full items-center justify-center px-6 py-10 text-center text-sm font-semibold text-muted-foreground">
-                        Aucun résultat pour &ldquo;{searchQuery}&rdquo;.
-                      </div>
-                  ) : (
-                      <EmptyState />
-                  )
-              ) : (
-                  <Virtuoso
-                      data={filteredConversations}
-                      style={{ height: '100%' }}
-                      endReached={searchQuery ? undefined : loadNextPage}
-                      computeItemKey={(_, conversation) => conversationIdKey(conversation.id)}
-                      itemContent={(_, conversation) => (
-                          <ConversationRow
-                              conversation={conversation}
-                              isSelected={conversationIdKey(conversation.id) === conversationIdKey(selectedId)}
-                              onSelect={handleSelectCustomer}
-                              onEditCustomer={handleEditCustomer}
-                              onDeleteCustomer={handleDeleteCustomerPrompt}
-                          />
-                      )}
-                      components={{
-                        Footer: () => hasMore && !searchQuery ? (
-                            <div className="flex justify-center py-4">
-                              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                            </div>
-                        ) : null,
-                      }}
-                  />
-              )}
-            </div>
-          </aside>
-
-          <section aria-label="Conversation active" className={styles.chatPane}>
-            {!selectedConversation ? (
-                <div className="flex flex-1 items-center justify-center p-6">
-                  <div className="text-center">
-                    <MessageCircle className="mx-auto h-10 w-10 text-slate-300" />
-                    <p className="mt-3 text-sm font-semibold text-muted-foreground">Sélectionnez une conversation</p>
-                  </div>
-                </div>
-            ) : (
-                <>
-                  <CustomerHeader
-                      conversation={selectedConversation}
-                      onTakeover={handleTakeover}
-                      onRelease={handleRelease}
-                      onResolve={handleResolve}
-                      onBack={showCustomerList}
-                      onShowContext={showContext}
-                      isUpdating={isConversationActionPending}
-                  />
-
-                  <div
-                      ref={messagesContainerRef}
-                      onScroll={handleMessageViewportScroll}
-                      data-composer={selectedConversation.status === 'HUMAN_TAKEN'}
-                      className={`custom-scrollbar ${styles.messages}`}
-                  >
-                    {isLoadingDetail ? (
-                        <LoadingState label="Chargement de l’historique…" />
-                    ) : (
-                        <div className={styles.messageThread}>
-                          {isLoadingOlder && (
-                              <div className="flex justify-center py-2">
-                                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                              </div>
-                          )}
-                          {(messages ?? []).map((message, index) => {
-                            const prevMessage = index > 0 ? (messages ?? [])[index - 1] : null;
-                            const prevDateStr = prevMessage ? formatMessageDate(prevMessage.createdAt) : null;
-                            const currDateStr = formatMessageDate(message.createdAt);
-
-                            const showSeparator = prevDateStr !== currDateStr;
-
-                            return (
-                                <React.Fragment key={message.id ?? `bubble-${index}-${message.role}`}>
-                                  {showSeparator && (
-                                      <div className={styles.daySeparator} role="separator" aria-label={currDateStr}>
-                                        <span>{currDateStr}</span>
-                                      </div>
-                                  )}
-                                  <ChatBubble message={message} {...getMessagePresentation(messages, index)} />
-                                </React.Fragment>
-                            );
-                          })}
-                          {messages.length === 0 && (
-                              <div className="rounded-lg border border-border bg-white p-6 text-center text-sm font-semibold text-muted-foreground">
-                                Les messages de cette conversation apparaîtront ici.
-                              </div>
-                          )}
-                        </div>
-                    )}
-                  </div>
-
-                  {selectedConversation.status === 'HUMAN_TAKEN' ? (
-                      <form onSubmit={handleSend} className={styles.composer}>
-                        <ComposerGlass>
-                          <textarea
-                              ref={composerInputRef}
-                              dir="auto"
-                              value={draft}
-                              onChange={(event) => setDraft(event.target.value)}
-                              onKeyDown={handleDraftKeyDown}
-                              rows={1}
-                              aria-label="Votre message"
-                              className={styles.composerInput}
-                              placeholder="Écrire un message…"
-                          />
-                          <button
-                              type="submit"
-                              disabled={isSending || !draft.trim()}
-                              className={styles.sendButton}
-                              aria-label="Envoyer le message"
-                          >
-                            {isSending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
-                          </button>
-                        </ComposerGlass>
-                      </form>
-                  ) : selectedConversation.status === 'RESOLVED' ? (
-                      <div className={styles.bottomBar}>
-                        <div className={`${styles.desktopAiHint} text-success`}>
-                          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                          Conversation résolue.
-                        </div>
-                        <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
-                            className={styles.mobileTakeover}>
-                          {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
-                          Rouvrir la conversation
-                        </Button>
-                      </div>
-                  ) : (
-                      <div className={styles.bottomBar}>
-                        <div className={styles.desktopAiHint}>
-                          <Bot className="h-4 w-4 shrink-0 text-ai" aria-hidden="true" />
-                          L’IA gère actuellement cette conversation.
-                        </div>
-                        <Button variant="primary" type="button" onClick={handleTakeover} disabled={isConversationActionPending}
-                            className={styles.mobileTakeover}>
-                          {isConversationActionPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
-                          Prendre en charge
-                        </Button>
-                      </div>
-                  )}
-                </>
-            )}
-          </section>
-          {isContextOpen && selectedConversation && <CustomerContextDialog
-            key={selectedConversation.id}
-            conversation={selectedConversation}
-            onClose={hideContext}
-            onEditCustomer={() => { hideContext(); handleEditSelectedCustomer(); }}
-            onDeleteCustomer={() => { hideContext(); handleDeleteSelectedCustomer(); }}
-          />}
-
-        </div>
-      </div>
+      <CustomersWorkspaceColumns ctrl={ctrl} />
+    </div>
   );
 }

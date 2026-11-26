@@ -64,11 +64,13 @@ public interface SellerRepository extends JpaRepository<Seller, UUID> {
             UPDATE Seller s
             SET s.whatsappStatus = :disconnected
             WHERE s.id = :sellerId
-              AND (s.whatsappStatus IS NULL OR s.whatsappStatus <> :disconnected)
+              AND (s.whatsappStatus IS NULL OR (s.whatsappStatus <> :disconnected
+                   AND s.whatsappStatus <> :manual))
             """)
     int markWhatsAppDisconnectedIfNeeded(
             @Param("sellerId") UUID sellerId,
-            @Param("disconnected") WhatsAppProvisioningStatus disconnected
+            @Param("disconnected") WhatsAppProvisioningStatus disconnected,
+            @Param("manual") WhatsAppProvisioningStatus manual
     );
 
     /** Avoids materializing seller PII/password data on the rate-limit hot path. */
@@ -84,6 +86,7 @@ public interface SellerRepository extends JpaRepository<Seller, UUID> {
             SELECT s.id FROM Seller s
             WHERE s.whatsappStatus = :status
               AND s.createdAt < :createdBefore
+              AND s.whatsappSetupAt IS NULL
             """)
     List<UUID> findIdsByWhatsAppStatusAndCreatedAtBefore(
             @Param("status") WhatsAppProvisioningStatus status,

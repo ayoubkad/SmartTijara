@@ -1,6 +1,9 @@
 package com.smarttijara.webhook;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smarttijara.conversation.RealtimeDiagnostics;
+import java.time.Instant;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -11,6 +14,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -18,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(controllers = EvolutionWebhookController.class, properties = {
         "smarttijara.security.jwt.secret=test-secret-test-secret-test-secret-test-secret",
+        "smarttijara.security.internal-api.secret=test-internal-secret-test-internal-secret",
         "smarttijara.evolution.api-key=fc-local-change-me",
         "smarttijara.evolution.webhook-secret=MySecretWebhookKey123"
 })
@@ -95,6 +101,34 @@ class EvolutionWebhookControllerTest {
                         .content(malformedJson))
                 .andExpect(status().isOk());
 
-        verify(messageProcessingService).processIncomingMessage(any(), any(), any());
+        verify(messageProcessingService).processIncomingMessage(any(), any(), any(), any(Instant.class));
+    }
+
+    @Test
+    void passesTheTrustedHttpIngressTimeRatherThanAClientBodyTimestamp() throws Exception {
+        UUID sellerId = UUID.randomUUID();
+        long receivedAt = 1792749600123L;
+        when(webhookCredentialValidator.validate(any(), any())).thenReturn(true);
+        mockMvc.perform(post("/api/chat/webhook/" + sellerId)
+                        .requestAttr(RealtimeDiagnostics.RECEIVED_AT_ATTRIBUTE, receivedAt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"event\":\"connection.update\",\"receivedAt\":\"2099-01-01T00:00:00Z\"}"))
+                .andExpect(status().isOk());
+        verify(messageProcessingService).processIncomingMessage(eq(sellerId), any(), any(),
+                eq(Instant.ofEpochMilli(receivedAt)));
+    }
+
+    @Test
+    void absentIngressAttributeUsesServerTimeAndNotTheClientBodyField() throws Exception {
+        UUID sellerId = UUID.randomUUID();
+        when(webhookCredentialValidator.validate(any(), any())).thenReturn(true);
+        Instant before = Instant.now();
+        mockMvc.perform(post("/api/chat/webhook/" + sellerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"event\":\"connection.update\",\"receivedAt\":\"2099-01-01T00:00:00Z\"}"))
+                .andExpect(status().isOk());
+        var receivedAt = ArgumentCaptor.forClass(Instant.class);
+        verify(messageProcessingService).processIncomingMessage(eq(sellerId), any(), any(), receivedAt.capture());
+        assertThat(receivedAt.getValue()).isBetween(before.minusMillis(1), Instant.now());
     }
 }

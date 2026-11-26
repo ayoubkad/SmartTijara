@@ -9,11 +9,8 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # NEXT_PUBLIC_* values are inlined into the browser bundle at build time.
 ARG NEXT_PUBLIC_API_URL
-ARG NEXT_PUBLIC_AI_API_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
-ENV NEXT_PUBLIC_AI_API_URL=$NEXT_PUBLIC_AI_API_URL
 RUN test -n "$NEXT_PUBLIC_API_URL" || (echo "NEXT_PUBLIC_API_URL build arg is required" && exit 1)
-RUN test -n "$NEXT_PUBLIC_AI_API_URL" || (echo "NEXT_PUBLIC_AI_API_URL build arg is required" && exit 1)
 RUN node scripts/generate-hero-svg.mjs --check && npm run build
 
 FROM node:20-alpine AS runtime

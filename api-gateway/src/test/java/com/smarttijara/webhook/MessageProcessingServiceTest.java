@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -23,7 +24,9 @@ import com.smarttijara.notification.SmsNotificationService;
 import com.smarttijara.webhook.WhatsAppRedisStatePublisher;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
+import java.util.HashMap;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -70,6 +73,9 @@ class MessageProcessingServiceTest {
     private final String senderPhone = "212600000000";
     private final String messageId = "msg-id-123";
     private final String messageText = "Bonjour, je cherche un produit";
+    private final UUID conversationId = UUID.randomUUID();
+    private final com.smarttijara.conversation.ConversationHistoryService historyService =
+            org.mockito.Mockito.mock(com.smarttijara.conversation.ConversationHistoryService.class);
 
     @BeforeEach
     void setUp() {
@@ -77,6 +83,7 @@ class MessageProcessingServiceTest {
                 redisTemplate,
                 evolutionApiService,
                 conversationService,
+                historyService,
                 sellerRepository,
                 sellerPersistenceService,
                 smsNotificationService,
@@ -91,6 +98,9 @@ class MessageProcessingServiceTest {
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         lenient().when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
         lenient().when(sellerRepository.existsById(any(UUID.class))).thenReturn(true);
+        lenient().when(sellerPersistenceService.markSellerDisconnected(any(UUID.class))).thenReturn(true);
+        lenient().when(historyService.recordIncomingMessage(any(UUID.class), anyString(), any(), anyString(), anyString(), anyString()))
+                .thenReturn(new com.smarttijara.conversation.ConversationHistoryService.InboundRouting(conversationId, 0));
     }
 
     @Test
@@ -111,6 +121,44 @@ class MessageProcessingServiceTest {
         verify(redisTemplate, never()).opsForValue();
     }
 
+    @Test
+    void manualDisconnectIgnoresDelayedOpenWithoutActivationOrRetries() throws Exception {
+        when(sellerPersistenceService.isManuallyDisconnected(sellerId)).thenReturn(true);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("connection.update", instanceName, "apikey", null);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"state\":\"open\"}}");
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, raw);
+
+        verify(sellerPersistenceService, never()).activateSellerOnboarding(any(), any());
+        verify(whatsAppRedisStatePublisher, never()).markConnected(any());
+        verify(evolutionInstanceWebhookConfigurer, never()).synchronizeInstanceWebhookAsync(any(), any(), Mockito.anyBoolean());
+    }
+
+    @Test
+    void manualDisconnectIgnoresDelayedQrAndKeepsIntent() throws Exception {
+        when(sellerPersistenceService.isManuallyDisconnected(sellerId)).thenReturn(true);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("qrcode.updated", instanceName, "apikey", null);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"code\":\"fixture-qr\"}}");
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, raw);
+
+        verify(sellerPersistenceService, never()).markOnboardingQrReady(any(), any(), any());
+        verify(whatsAppRedisStatePublisher, never()).storeQrCodeUnlessReady(any(), any(), any());
+        verify(evolutionInstanceWebhookConfigurer, never()).synchronizeInstanceWebhookAsync(any(), any(), Mockito.anyBoolean());
+    }
+
+    @Test
+    void manualDisconnectIgnoresDelayedCloseWithoutUnexpectedClassification() throws Exception {
+        when(sellerPersistenceService.isManuallyDisconnected(sellerId)).thenReturn(true);
+        EvolutionWebhookPayload payload = new EvolutionWebhookPayload("connection.update", instanceName, "apikey", null);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"state\":\"close\"}}");
+
+        messageProcessingService.processIncomingMessage(sellerId, payload, raw);
+
+        verify(sellerPersistenceService, never()).markSellerDisconnected(any());
+        verify(evolutionInstanceWebhookConfigurer, never()).synchronizeInstanceWebhookAsync(any(), any(), Mockito.anyBoolean());
+    }
+
     private EvolutionWebhookPayload createPayload(String status, String conversationText) {
         EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(messageId, remoteJid, false);
         EvolutionWebhookPayload.MessageContent content = new EvolutionWebhookPayload.MessageContent();
@@ -118,6 +166,23 @@ class MessageProcessingServiceTest {
         EvolutionWebhookPayload.WebhookMessage message = new EvolutionWebhookPayload.WebhookMessage(key, "Test", content, status);
         EvolutionWebhookPayload.Data data = new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null);
         return new EvolutionWebhookPayload("messages.upsert", instanceName, "apikey", data);
+    }
+
+    @Test
+    void persistsTheHttpIngressReceiptTimeBeforePublishingTheWorkerEvent() throws Exception {
+        Instant ingress = Instant.parse("2026-10-23T10:00:00Z");
+        Instant occurred = Instant.ofEpochSecond(1792749600);
+        JsonNode raw = OBJECT_MAPPER.readTree("{\"data\":{\"key\":{\"id\":\"" + messageId
+                + "\"},\"messageTimestamp\":1792749600}}");
+        when(historyService.recordIncomingMessage(eq(sellerId), eq(senderPhone), anyString(), eq(messageText),
+                anyString(), eq(messageId), eq(occurred), eq(ingress)))
+                .thenReturn(new com.smarttijara.conversation.ConversationHistoryService.InboundRouting(conversationId, 0));
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+        messageProcessingService.processIncomingMessage(sellerId, createPayload(null, messageText), raw, ingress);
+        var ordered = org.mockito.Mockito.inOrder(historyService, streamOperations);
+        ordered.verify(historyService).recordIncomingMessage(eq(sellerId), eq(senderPhone), anyString(), eq(messageText),
+                anyString(), eq(messageId), eq(occurred), eq(ingress));
+        ordered.verify(streamOperations).add(eq("chat:events"), any(Map.class));
     }
 
     @Test
@@ -129,8 +194,8 @@ class MessageProcessingServiceTest {
         });
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageId)))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq(processingKey(sellerId, messageId)), anyString(), any(Duration.class)))
                 .thenReturn(true);
 
         EvolutionWebhookPayload.MessageKey key = new EvolutionWebhookPayload.MessageKey(messageId, remoteJid, true);
@@ -142,7 +207,7 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload);
 
         verify(conversationService).recordMerchantReply(sellerId, senderPhone, messageText);
-        verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
+        verify(valueOperations).set(eq(processedKey(sellerId, messageId)), eq("1"), any(Duration.class));
         verify(redisTemplate, never()).opsForStream();
     }
 
@@ -155,7 +220,7 @@ class MessageProcessingServiceTest {
 
     @Test
     void ignoresAlreadyProcessedMessage() {
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(true);
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageId)))).thenReturn(true);
         EvolutionWebhookPayload payload = createPayload(null, messageText);
         messageProcessingService.processIncomingMessage(sellerId, payload);
         verify(redisTemplate, never()).opsForStream();
@@ -172,8 +237,8 @@ class MessageProcessingServiceTest {
         });
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageId)))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq(processingKey(sellerId, messageId)), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -186,8 +251,14 @@ class MessageProcessingServiceTest {
         // Check stream publication
         ArgumentCaptor<Map<String, String>> streamDataCaptor = ArgumentCaptor.forClass((Class<Map<String, String>>) (Class<?>) Map.class);
         verify(streamOperations).add(eq("chat:events"), streamDataCaptor.capture());
+        var ordered = org.mockito.Mockito.inOrder(historyService, streamOperations);
+        ordered.verify(historyService).recordIncomingMessage(eq(sellerId), eq(senderPhone), anyString(),
+                eq(messageText), eq("HOT_LEAD"), eq(messageId));
+        ordered.verify(streamOperations).add(eq("chat:events"), any(Map.class));
         assertThat(streamDataCaptor.getValue()).containsEntry("remoteJid", remoteJid);
         assertThat(streamDataCaptor.getValue()).containsEntry("messageType", "text");
+        assertThat(streamDataCaptor.getValue()).containsEntry("conversationId", conversationId.toString());
+        assertThat(streamDataCaptor.getValue()).containsEntry("aiEpoch", "0");
         
         // Verify reopenIfResolved is called
         verify(conversationService).reopenIfResolved(
@@ -199,7 +270,7 @@ class MessageProcessingServiceTest {
         );
 
         // Verify idempotence key set
-        verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
+        verify(valueOperations).set(eq(processedKey(sellerId, messageId)), eq("1"), any(Duration.class));
         
     }
 
@@ -214,8 +285,8 @@ class MessageProcessingServiceTest {
         });
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageId)))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq(processingKey(sellerId, messageId)), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -230,7 +301,7 @@ class MessageProcessingServiceTest {
         // Verify
         // It should still publish to stream and release lock, and not throw
         verify(streamOperations).add(eq("chat:events"), anyMap());
-        verify(valueOperations).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any(Duration.class));
+        verify(valueOperations).set(eq(processedKey(sellerId, messageId)), eq("1"), any(Duration.class));
     }
 
     @Test
@@ -253,7 +324,7 @@ class MessageProcessingServiceTest {
         messageProcessingService.processIncomingMessage(sellerId, payload);
 
         // Idempotence key should NOT be set on failure
-        verify(valueOperations, never()).set(eq("smarttijara:webhook:processed:" + messageId), eq("1"), any());
+        verify(valueOperations, never()).set(eq(processedKey(sellerId, messageId)), eq("1"), any());
     }
 
     @Test
@@ -266,8 +337,8 @@ class MessageProcessingServiceTest {
         });
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageId)))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq(processingKey(sellerId, messageId)), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -330,8 +401,8 @@ class MessageProcessingServiceTest {
         });
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageId))).thenReturn(false);
-        when(valueOperations.setIfAbsent(eq("smarttijara:webhook:processing:" + messageId), anyString(), any(Duration.class)))
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageId)))).thenReturn(false);
+        when(valueOperations.setIfAbsent(eq(processingKey(sellerId, messageId)), anyString(), any(Duration.class)))
                 .thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -460,8 +531,8 @@ class MessageProcessingServiceTest {
         });
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageIdA))).thenReturn(false);
-        when(redisTemplate.hasKey(eq("smarttijara:webhook:processed:" + messageIdB))).thenReturn(false);
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageIdA)))).thenReturn(false);
+        when(redisTemplate.hasKey(eq(processedKey(sellerId, messageIdB)))).thenReturn(false);
         when(valueOperations.setIfAbsent(any(), anyString(), any(Duration.class))).thenReturn(true);
         when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
 
@@ -915,5 +986,118 @@ class MessageProcessingServiceTest {
                 eq(messageText),
                 eq(messageId)
         );
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sameProviderIdIsProcessedIndependentlyForTwoSellersAndIgnoresLegacyGlobalKeys() {
+        UUID otherSellerId = UUID.randomUUID();
+        Map<String, String> redisValues = new HashMap<>();
+        redisValues.put("smarttijara:webhook:processed:" + messageId, "1");
+        redisValues.put("smarttijara:webhook:processing:" + messageId, "legacy-lease");
+        emulateRedisValues(redisValues);
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+        EvolutionWebhookPayload first = createPayload(null, messageText);
+        EvolutionWebhookPayload second = new EvolutionWebhookPayload(first.event(),
+                "smarttijara-" + otherSellerId, first.apiKey(), first.data());
+
+        messageProcessingService.processIncomingMessage(sellerId, first);
+        messageProcessingService.processIncomingMessage(otherSellerId, second);
+
+        ArgumentCaptor<Map<String, String>> published = ArgumentCaptor.forClass((Class) Map.class);
+        verify(streamOperations, times(2)).add(eq("chat:events"), published.capture());
+        assertThat(published.getAllValues()).extracting(value -> value.get("sellerId"))
+                .containsExactly(sellerId.toString(), otherSellerId.toString());
+        assertThat(redisValues).containsEntry(processedKey(sellerId, messageId), "1")
+                .containsEntry(processedKey(otherSellerId, messageId), "1")
+                .containsEntry("smarttijara:webhook:processed:" + messageId, "1")
+                .containsEntry("smarttijara:webhook:processing:" + messageId, "legacy-lease");
+        verify(valueOperations).set(processedKey(sellerId, messageId), "1", Duration.ofHours(24));
+        verify(valueOperations).set(processedKey(otherSellerId, messageId), "1", Duration.ofHours(24));
+        verify(redisTemplate, never()).hasKey("smarttijara:webhook:processed:" + messageId);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sameSellerDuplicateIsDroppedEvenAfterTheShortDedupKeyExpires() {
+        Map<String, String> redisValues = new HashMap<>();
+        emulateRedisValues(redisValues);
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+        EvolutionWebhookPayload payload = createPayload(null, messageText);
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+        redisValues.remove("smarttijara:dedup:msg:" + sellerId + ":" + messageId);
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(streamOperations).add(eq("chat:events"), anyMap());
+        verify(valueOperations).set(processedKey(sellerId, messageId), "1", Duration.ofHours(24));
+        assertThat(redisValues).containsEntry(processedKey(sellerId, messageId), "1");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void activeProcessingLeaseOfAnotherSellerDoesNotBlockTheSameProviderId() {
+        UUID otherSellerId = UUID.randomUUID();
+        Map<String, String> redisValues = new HashMap<>();
+        redisValues.put(processingKey(otherSellerId, messageId), "other-seller-lease");
+        emulateRedisValues(redisValues);
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+
+        messageProcessingService.processIncomingMessage(sellerId, createPayload(null, messageText));
+
+        verify(streamOperations).add(eq("chat:events"), anyMap());
+        assertThat(redisValues).containsEntry(processedKey(sellerId, messageId), "1")
+                .containsEntry(processingKey(otherSellerId, messageId), "other-seller-lease");
+        verify(valueOperations).setIfAbsent(eq(processingKey(sellerId, messageId)), anyString(), eq(Duration.ofMinutes(5)));
+        verify(valueOperations, never()).setIfAbsent(eq(processingKey(otherSellerId, messageId)), anyString(), any(Duration.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void opaqueUtf8ProviderIdUsesTheSharedBoundedSha256KeyContract() {
+        String opaqueId = "opaque/é:id";
+        when(redisTemplate.opsForStream()).thenReturn((StreamOperations) streamOperations);
+        var content = new EvolutionWebhookPayload.MessageContent();
+        content.setConversation(messageText);
+        var message = new EvolutionWebhookPayload.WebhookMessage(
+                new EvolutionWebhookPayload.MessageKey(opaqueId, remoteJid, false), "Fixture", content, null);
+        var payload = new EvolutionWebhookPayload("messages.upsert", instanceName, "fixture",
+                new EvolutionWebhookPayload.Data(java.util.List.of(message), null, null, null));
+
+        messageProcessingService.processIncomingMessage(sellerId, payload);
+
+        verify(valueOperations).set("smarttijara:webhook:processed:" + sellerId + ":WHATSAPP:"
+                + "dfb2271aab0fc2b2c8a062d29e4c06242f892f4fffcf5a72bd32183013799b51",
+                "1", Duration.ofHours(24));
+        verify(valueOperations).setIfAbsent(eq(processingKey(sellerId, opaqueId)), anyString(), eq(Duration.ofMinutes(5)));
+    }
+
+    private void emulateRedisValues(Map<String, String> values) {
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenAnswer(invocation -> values.putIfAbsent(invocation.getArgument(0), invocation.getArgument(1)) == null);
+        when(redisTemplate.hasKey(anyString())).thenAnswer(invocation -> values.containsKey(invocation.getArgument(0)));
+        doAnswer(invocation -> {
+            values.put(invocation.getArgument(0), invocation.getArgument(1));
+            return null;
+        }).when(valueOperations).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    private static String processedKey(UUID owner, String providerId) {
+        return "smarttijara:webhook:processed:" + owner + ":WHATSAPP:" + fixtureDigest(providerId);
+    }
+
+    private static String processingKey(UUID owner, String providerId) {
+        return "smarttijara:webhook:processing:" + owner + ":WHATSAPP:" + fixtureDigest(providerId);
+    }
+
+    private static String fixtureDigest(String providerId) {
+        return switch (providerId) {
+            case "msg-id-123" -> "5a489ecc8ce89cdb59158db7ce80394123405611ef50328155246e24792c2b1d";
+            case "msg-id-a" -> "cf461967db1f12e7a376a817020b810b393aaff6a4e19db2b7efdf3f4625cef8";
+            case "msg-id-b" -> "9f1fcdbfd74c8cddd39cf0d60d7a425d670d91ce93da8a1536000190bb2863e9";
+            case "opaque/é:id" -> "dfb2271aab0fc2b2c8a062d29e4c06242f892f4fffcf5a72bd32183013799b51";
+            default -> throw new IllegalArgumentException("Unexpected digest fixture");
+        };
     }
 }

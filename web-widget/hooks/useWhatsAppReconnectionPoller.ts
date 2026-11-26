@@ -1,5 +1,6 @@
 'use client';
 
+
 import { useEffect, useRef } from 'react';
 import api, { type ProfileResponse } from '@/lib/api';
 import { isWhatsAppReady, PROFILE_REFRESH_EVENT } from '@/lib/sellerProfile';
@@ -70,7 +71,7 @@ export function useWhatsAppReconnectionPoller(
             window.dispatchEvent(new Event(PROFILE_REFRESH_EVENT));
           }
 
-          toastSuccess('Canal WhatsApp reconnecté avec succès !');
+          toastSuccess('integrations.whatsapp.reconnected');
         }
       } catch {
         // Silently ignore transient network errors — next tick will retry.

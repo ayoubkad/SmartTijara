@@ -10,8 +10,8 @@ Key Safety Features:
 1. Anti-Conversation Drift: Verifies the current conversation state in PostgreSQL before replaying.
    Skips messages if the conversation has progressed since the crash or if it is currently
    under human control (REQUIRES_ATTENTION, HUMAN_TAKEN, RESOLVED).
-2. Dual Dedup Key Purge: Cleanses both Worker keys (`chat:processed:{msg_id}`) and Gateway Ingress
-   keys (`smarttijara:dedup:msg:{seller_id}:{msg_id}`, `smarttijara:webhook:processed:{msg_id}`)
+2. Tenant-scoped Dedup Key Purge: Cleanses this seller's WhatsApp worker and gateway ingress
+   keys without changing another seller's keys or ambiguous legacy global keys.
    to prevent silent dropping of replayed messages.
 3. Batch-Controlled Execution: Defaults to batches of 5 to protect LLM quota budget.
 4. Dry-Run & Detailed Inspection: Comprehensive `--list` and `--dry-run` modes.
@@ -21,12 +21,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import os
 import sys
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
 
 import asyncpg
 import redis.asyncio as aioredis
@@ -40,10 +40,6 @@ log = logging.getLogger("replay_dlq")
 
 DEAD_LETTER_KEY = os.getenv("CHAT_DEAD_KEY", "chat:dead")
 STREAM_KEY = os.getenv("CHAT_STREAM_KEY", "chat:events")
-
-
-class ConfigurationError(ValueError):
-    """Configuration messages contain property names, never credential values."""
 
 
 def parse_args():
@@ -88,31 +84,20 @@ def parse_args():
 
 async def get_redis_client() -> aioredis.Redis:
     redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-    redis_password = os.getenv("REDIS_PASSWORD")
-    try:
-        url_password = urlsplit(redis_url).password
-    except ValueError:
-        raise ConfigurationError("REDIS_URL must be a valid authenticated Redis URL") from None
-    if not redis_password and not url_password:
-        raise ConfigurationError("REDIS_PASSWORD or an authenticated REDIS_URL must be configured")
-    try:
-        # Pass separate credentials without interpolating them into a URI.
-        return aioredis.from_url(redis_url, password=redis_password, decode_responses=True)
-    except ValueError:
-        raise ConfigurationError("REDIS_URL must be a valid authenticated Redis URL") from None
+    redis_password = os.getenv("REDIS_PASSWORD", "")
+    if redis_password and "@" not in redis_url and "://" in redis_url:
+        proto, rest = redis_url.split("://", 1)
+        redis_url = f"{proto}://:{redis_password}@{rest}"
+    return aioredis.from_url(redis_url, decode_responses=True)
 
 
 async def get_db_pool() -> Optional[asyncpg.Pool]:
-    password = os.getenv("POSTGRES_PASSWORD")
-    if not password:
-        # Keep this outside the connection fallback: missing credentials must fail.
-        raise ConfigurationError("POSTGRES_PASSWORD must be configured")
     try:
         pool = await asyncpg.create_pool(
             host=os.getenv("POSTGRES_HOST", "localhost"),
             port=int(os.getenv("POSTGRES_PORT", "5432")),
             user=os.getenv("POSTGRES_USER", "smarttijara_user"),
-            password=password,
+            password=os.getenv("POSTGRES_PASSWORD", ""),
             database=os.getenv("POSTGRES_DB", "smarttijara_db"),
             min_size=1,
             max_size=3,
@@ -121,7 +106,7 @@ async def get_db_pool() -> Optional[asyncpg.Pool]:
         )
         return pool
     except Exception as e:
-        log.warning("Could not connect to PostgreSQL (drift checks may be skipped): %s", type(e).__name__)
+        log.warning("Could not connect to PostgreSQL (drift checks may be skipped): %s", e)
         return None
 
 
@@ -180,16 +165,17 @@ async def check_conversation_drift(
 
 async def purge_dedup_keys(redis: aioredis.Redis, seller_id: str, message_id: str):
     """
-    Purges all deduplication keys associated with a message:
-    1. Worker deduplication: chat:processed:{message_id}
+    Purges this seller's WhatsApp deduplication keys associated with a message:
+    1. Worker deduplication: chat:processed:WHATSAPP:{seller_id}:{message_digest}
     2. Gateway Ingress deduplication: smarttijara:dedup:msg:{seller_id}:{message_id}
-    3. Gateway processed / processing flags
+    3. Seller/channel-scoped gateway processed / processing flags
     """
+    digest = hashlib.sha256(message_id.encode("utf-8")).hexdigest()
     keys_to_del = [
-        f"chat:processed:{message_id}",
+        f"chat:processed:WHATSAPP:{seller_id}:{digest}",
         f"smarttijara:dedup:msg:{seller_id}:{message_id}",
-        f"smarttijara:webhook:processed:{message_id}",
-        f"smarttijara:webhook:processing:{message_id}",
+        f"smarttijara:webhook:processed:{seller_id}:WHATSAPP:{digest}",
+        f"smarttijara:webhook:processing:{seller_id}:WHATSAPP:{digest}",
     ]
     await redis.delete(*keys_to_del)
 
@@ -265,6 +251,7 @@ async def run_replay(
         "replayed_count": 0,
         "skipped_drift_count": 0,
         "skipped_filter_count": 0,
+        "skipped_channel_count": 0,
         "details": [],
     }
 
@@ -273,12 +260,19 @@ async def run_replay(
         if entry_id and e_id != entry_id:
             continue
 
+        # This tool rebuilds WhatsApp batches. Instagram must retain its
+        # authoritative source/request binding and cannot use phone-based replay.
+        raw_msgs = parse_raw_messages(data.get("raw_messages"))
+        channel = data.get("channel") or "WHATSAPP"
+        if channel != "WHATSAPP" or any((m.get("channel") or "WHATSAPP") != "WHATSAPP" for m in raw_msgs):
+            results["skipped_channel_count"] += 1
+            results["details"].append({"entry_id": e_id, "status": "skipped_channel"})
+            continue
+
         err = data.get("final_error", "")
         corr = data.get("correlation_id", "")
         phone = data.get("sender_phone", "")
         seller = data.get("seller_id", "")
-        raw_msgs = parse_raw_messages(data.get("raw_messages"))
-
         first_msg = raw_msgs[0] if raw_msgs else {}
         content_snippet = (first_msg.get("content") or "")[:50].replace("\n", " ")
         msg_ts = first_msg.get("timestamp") or 0.0
@@ -399,12 +393,10 @@ async def run_replay(
 
 async def main_cli():
     args = parse_args()
-    redis = None
-    pool = None
+    redis = await get_redis_client()
+    pool = await get_db_pool()
 
     try:
-        redis = await get_redis_client()
-        pool = await get_db_pool()
         if args.list:
             await list_dlq(redis, pool, args.filter_term)
             return
@@ -428,18 +420,10 @@ async def main_cli():
         dlq_rem = await redis.xlen(DEAD_LETTER_KEY)
         print(f"  - Remaining DLQ messages: {dlq_rem}\n")
     finally:
-        if redis is not None:
-            await redis.aclose()
+        await redis.aclose()
         if pool:
             await pool.close()
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main_cli())
-    except ConfigurationError as error:
-        log.error("%s", error)
-        sys.exit(1)
-    except Exception as error:
-        log.error("Replay failed (%s); check configuration and connectivity.", type(error).__name__)
-        sys.exit(1)
+    asyncio.run(main_cli())

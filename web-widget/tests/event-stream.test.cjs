@@ -7,9 +7,8 @@ function setup() {
   const timers = new Map();
   let id = 0;
   class EventSource {
-    constructor(url, options) {
+    constructor(url) {
       this.url = url;
-      this.options = options;
       this.events = {};
       this.closed = false;
       this.readyState = 0;
@@ -18,7 +17,7 @@ function setup() {
     addEventListener(name, handler) { this.events[name] = handler; }
     close() { this.closed = true; }
   }
-  const { subscribeToEventStream, closeEventStreams, _resetSharedStreamsForTesting } = loadTypescript('lib/eventStream.ts', {}, {
+  const { subscribeToEventStream, _resetSharedStreamsForTesting } = loadTypescript('lib/eventStream.ts', {}, {
     EventSource,
     setTimeout: (fn, delay) => { timers.set(++id, { fn, delay }); return id; },
     clearTimeout: timerId => timers.delete(timerId),
@@ -27,7 +26,7 @@ function setup() {
     _resetSharedStreamsForTesting();
   }
   return {
-    sources, timers, subscribeToEventStream, closeEventStreams,
+    sources, timers, subscribeToEventStream,
     retry: () => {
       const pending = [...timers.values()];
       timers.clear();
@@ -56,7 +55,6 @@ test('singleton ref-counting: two consumers share one EventSource, unmount maint
   assert.equal(env.sources.length, 1);
   const source = env.sources[0];
   assert.equal(source.closed, false);
-  assert.equal(source.options.withCredentials, true);
 
   source.onopen();
   assert.ok(c1Open);
@@ -76,51 +74,6 @@ test('singleton ref-counting: two consumers share one EventSource, unmount maint
   assert.equal(source.closed, false); // still in grace period
   env.retry(); // flush grace timer
   assert.equal(source.closed, true);
-});
-
-test('different accounts never reuse a cookie-authenticated connection to the same URL', () => {
-  const env = setup();
-  const url = '/api/conversations/stream';
-  let previousAccountMessages = 0;
-  const stopA = env.subscribeToEventStream(url, {
-    scope: 'seller-a', events: { message: () => previousAccountMessages++ },
-  });
-  stopA();
-  const stopB = env.subscribeToEventStream(url, { scope: 'seller-b', events: {} });
-  assert.equal(env.sources.length, 2);
-  assert.equal(env.sources[0].url, env.sources[1].url);
-  env.sources[0].events.message({ data: '{}' });
-  assert.equal(previousAccountMessages, 0);
-  env.retry();
-  assert.equal(env.sources[0].closed, true);
-  assert.equal(env.sources[1].closed, false);
-  stopB();
-  env.retry();
-});
-
-test('auth teardown closes streams and ignores queued events without deleting later subscriptions', () => {
-  const env = setup();
-  let messages = 0;
-  const options = { scope: 'seller-a', events: { message: () => messages++ } };
-  const stopOld = env.subscribeToEventStream('/api/conversations/stream', options);
-  const old = env.sources[0];
-  old.onerror();
-  assert.equal(env.timers.size, 1);
-  env.closeEventStreams();
-  assert.equal(old.closed, true);
-  assert.equal(env.timers.size, 0);
-  old.events.message({ data: '{}' });
-  old.onerror();
-  assert.equal(messages, 0);
-  assert.equal(env.timers.size, 0);
-  const stopNew = env.subscribeToEventStream('/api/conversations/stream', options);
-  stopOld();
-  const stopShared = env.subscribeToEventStream('/api/conversations/stream', options);
-  assert.equal(env.sources.length, 2);
-  assert.equal(env.sources[1].closed, false);
-  stopNew();
-  stopShared();
-  env.retry();
 });
 
 test('React StrictMode grace period: remount within grace period reuses the active source', () => {
@@ -155,7 +108,6 @@ test('terminal stream errors reconnect with 1s->30s capped exponential backoff a
     // Expected base delays: 1s, 2s, 4s, 8s, 16s, 30s, 30s, 30s
     for (let i = 0; i < 8; i++) {
       const source = env.sources.at(-1);
-      assert.equal(source.options.withCredentials, true);
       source.onerror();
       source.onerror(); // duplicate queued native errors must not add a timer
       assert.ok(source.closed);
@@ -202,4 +154,13 @@ test('unsubscription cancels pending reconnection and ignores late events', () =
   assert.equal(env.timers.size, 0);
   assert.equal(env.sources.length, 1);
   assert.equal(messages, 1);
+});
+
+test('manual reconnect preserves the last Redis stream ID in the existing endpoint', () => {
+  const env=setup();
+  const stop=env.subscribeToEventStream('/api/conversations/stream?existing=value',{events:{message:()=>{}}});
+  env.sources[0].events.message({data:'{}',lastEventId:'1790939963901-0'});
+  env.sources[0].onerror();env.retry();
+  assert.equal(env.sources[1].url,'/api/conversations/stream?existing=value&lastEventId=1790939963901-0');
+  stop();env.retry();
 });

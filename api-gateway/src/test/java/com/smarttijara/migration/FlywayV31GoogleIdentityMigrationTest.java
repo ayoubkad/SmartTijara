@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
+import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -103,7 +104,7 @@ class FlywayV31GoogleIdentityMigrationTest {
     void flywayRecordsV31AndValidatesExistingMigrationChecksums() {
         Flyway flyway = flywayConfiguration().load();
         flyway.validate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("31");
+        assertThat(flyway.info().current().getVersion()).isGreaterThanOrEqualTo(MigrationVersion.fromVersion("31"));
         assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '31'", Boolean.class)).isTrue();
     }
 

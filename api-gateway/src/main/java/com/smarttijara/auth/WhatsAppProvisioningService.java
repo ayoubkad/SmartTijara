@@ -73,6 +73,10 @@ public class WhatsAppProvisioningService {
     }
 
     private void provisionSellerInstanceInternal(UUID sellerId, String defaultInstanceName) {
+        if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+            log.debug("Skipping WhatsApp provisioning for intentionally disconnected sellerId={}", sellerId);
+            return;
+        }
         if (whatsAppRedisStatePublisher.isReady(sellerId)) {
             log.info("Skipping WhatsApp provisioning because seller is already connected sellerId={}", sellerId);
             String instanceName = resolveInstanceName(sellerId, defaultInstanceName);
@@ -88,6 +92,9 @@ public class WhatsAppProvisioningService {
         }
 
         try {
+            if (sellerPersistenceService.isManuallyDisconnected(sellerId)) {
+                return;
+            }
             if (!whatsAppRedisStatePublisher.beginProvisioningUnlessReady(sellerId)) {
                 log.info("Skipping WhatsApp provisioning after lock because seller is already connected sellerId={}", sellerId);
                 return;
@@ -100,9 +107,9 @@ public class WhatsAppProvisioningService {
             }
         } catch (EvolutionInstanceAlreadyConnectedException exception) {
             markSellerConnected(sellerId, defaultInstanceName);
-            log.info("Marked WhatsApp connected from Evolution connect response sellerId={} errorType={}",
+            log.info("Marked WhatsApp connected from Evolution connect response sellerId={} error={}",
                     sellerId,
-                    exception.getClass().getSimpleName());
+                    exception.getMessage());
         } catch (RuntimeException exception) {
             try {
                 String existingInstanceName = redisTemplate.opsForValue().get(INSTANCE_KEY_PREFIX + sellerId);
@@ -113,17 +120,17 @@ public class WhatsAppProvisioningService {
                     return;
                 }
             } catch (Exception e) {
-                log.warn("Fallback connection check failed sellerId={} errorType={}", sellerId, e.getClass().getSimpleName());
+                log.warn("Fallback connection check failed sellerId={} error={}", sellerId, e.getMessage());
             }
 
             if (whatsAppRedisStatePublisher.isReady(sellerId)) {
-                log.info("Ignoring WhatsApp provisioning failure because seller is already connected sellerId={} errorType={}",
+                log.info("Ignoring WhatsApp provisioning failure because seller is already connected sellerId={} error={}",
                         sellerId,
-                        exception.getClass().getSimpleName());
+                        exception.getMessage());
                 return;
             }
 
-            log.error("WhatsApp provisioning failed sellerId={} errorType={}", sellerId, exception.getClass().getSimpleName());
+            log.error("WhatsApp provisioning failed sellerId={}", sellerId, exception);
             boolean failedRedis = whatsAppRedisStatePublisher.markFailedUnlessReady(sellerId, resolveErrorDetail(exception));
             if (failedRedis) {
                 sellerPersistenceService.markOnboardingFailed(sellerId);
@@ -223,8 +230,8 @@ public class WhatsAppProvisioningService {
         try {
             return evolutionOnboardingClient.doesInstanceExist(instanceName);
         } catch (Exception ex) {
-            log.warn("Instance existence check failed sellerId={} instance={} errorType={}",
-                    sellerId, instanceName, ex.getClass().getSimpleName());
+            log.warn("Instance existence check failed sellerId={} instance={} error={}",
+                    sellerId, instanceName, ex.getMessage());
             return false; // Fail-safe: create a new instance if existence check is inconclusive
         }
     }
@@ -251,7 +258,7 @@ public class WhatsAppProvisioningService {
                 return dbName;
             }
         } catch (Exception ex) {
-            log.warn("Failed to resolve instance name from DB sellerId={} errorType={}", sellerId, ex.getClass().getSimpleName());
+            log.warn("Failed to resolve instance name from DB sellerId={} error={}", sellerId, ex.getMessage());
         }
 
         // Tier 3: Default (new registration)
@@ -275,7 +282,7 @@ public class WhatsAppProvisioningService {
                 evolutionOnboardingClient.deleteInstanceSynchronous(dbInstanceName);
             }
         } catch (Exception ex) {
-            log.warn("Orphaned instance cleanup failed sellerId={} errorType={}", sellerId, ex.getClass().getSimpleName());
+            log.warn("Orphaned instance cleanup failed sellerId={} error={}", sellerId, ex.getMessage());
         }
     }
 
@@ -290,8 +297,8 @@ public class WhatsAppProvisioningService {
 
     private static String resolveErrorDetail(RuntimeException exception) {
         // Exception messages can include Evolution's URL, request path, or transport
-        // details. Keep them out of both logs and the onboarding response
-        // that is sent to a merchant.
+        // details. They remain in the server log above, but must never enter the
+        // onboarding response that is sent to a merchant.
         return PROVISIONING_FAILURE_MESSAGE;
     }
 }
