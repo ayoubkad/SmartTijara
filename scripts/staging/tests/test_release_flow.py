@@ -34,7 +34,7 @@ if 'config' in args:
     indices=[i for i,x in enumerate(args) if x=='--env-file']
     if len(indices)>1:
         images=dict(line.split('=',1) for line in Path(args[indices[-1]+1]).read_text().splitlines())
-        for name,key in [('api-gateway','STAGING_API_IMAGE'),('fastapi','STAGING_AI_IMAGE'),('fastapi-worker','STAGING_AI_IMAGE'),('web-widget','STAGING_WEB_IMAGE')]:config['services'][name]['image']=images[key]
+        for name,key in [('api-gateway','STAGING_API_IMAGE'),('fastapi','STAGING_AI_IMAGE'),('web-widget','STAGING_WEB_IMAGE')]:config['services'][name]['image']=images[key]
     print(json.dumps(config))
 elif 'up' in args and (folder/'fail-up').exists():
     sys.exit(1)
@@ -68,6 +68,9 @@ elif 'exec' in args:
             self.assertFalse((folder / "state/deploy.lock").exists())
             commands = [json.loads(line) for line in (folder / "commands.log").read_text().splitlines()]
             self.assertFalse(any("down" in command or "--volumes" in command or "prune" in command for command in commands))
+            ups = [command for command in commands if "up" in command]
+            self.assertTrue(ups)
+            self.assertTrue(all("--remove-orphans" in command for command in ups))
 
 
 if __name__ == "__main__":

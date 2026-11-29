@@ -29,13 +29,15 @@ case "$command_name" in
         validate
         compose pull --quiet
         # Start data services only; their persistent volumes are never recreated.
-        compose up -d --wait --wait-timeout 180 postgres redis
+        # --remove-orphans drops a container whose service left this file
+        # (the former fastapi-worker) before the single AI process starts.
+        compose up -d --remove-orphans --wait --wait-timeout 180 postgres redis
         STAGING_IMAGE_FILE="$STAGING_IMAGE_FILE" STAGING_STATE_DIR="$STAGING_STATE_DIR" STAGING_ENV_FILE="$STAGING_ENV_FILE" STAGING_BACKUP_DIR="$STAGING_BACKUP_DIR" "$STAGING_ROOT/scripts/staging/backup.sh"
         if [[ -f "$STAGING_STATE_DIR/current.images.env" ]]; then
             cp "$STAGING_STATE_DIR/current.images.env" "$STAGING_STATE_DIR/previous.images.env"
         fi
         # Failures require explicit operator recovery: no silent database/image rollback.
-        if ! compose up -d --wait --wait-timeout 300; then
+        if ! compose up -d --remove-orphans --wait --wait-timeout 300; then
             printf '%s\n' 'Staging rollout failed. Use status, inspect private host logs, and explicitly select a compatible rollback.' >&2
             exit 1
         fi
@@ -71,8 +73,8 @@ case "$command_name" in
             die 'Select three known-good image references or retain a previous deployment manifest.'
         fi
         validate
-        compose pull --quiet api-gateway fastapi fastapi-worker web-widget
-        compose up -d --no-deps --wait --wait-timeout 300 api-gateway fastapi fastapi-worker web-widget
+        compose pull --quiet api-gateway fastapi web-widget
+        compose up -d --remove-orphans --no-deps --wait --wait-timeout 300 api-gateway fastapi web-widget
         smoke
         cp "$STAGING_IMAGE_FILE" "$STAGING_STATE_DIR/current.images.env"
         printf '%s\n' 'Application images rolled back. Database schema and persistent data were not rolled back.'

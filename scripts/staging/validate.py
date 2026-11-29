@@ -16,7 +16,7 @@ import sys
 
 PROJECT = "smarttijara-staging"
 IMAGE_KEYS = ("STAGING_API_IMAGE", "STAGING_AI_IMAGE", "STAGING_WEB_IMAGE")
-APP_SERVICES = ("api-gateway", "fastapi", "fastapi-worker", "web-widget")
+APP_SERVICES = ("api-gateway", "fastapi", "web-widget")
 
 
 class ValidationError(Exception):
@@ -72,7 +72,7 @@ def audit_config(config: dict, guards: dict[str, str]) -> None:
     if config.get("name") != PROJECT:
         raise ValidationError("Compose project must be smarttijara-staging.")
     services = config.get("services", {})
-    required = {"postgres", "redis", "api-gateway", "fastapi", "fastapi-worker", "web-widget", "evolution", "vector-index", "caddy"}
+    required = {"postgres", "redis", "api-gateway", "fastapi", "web-widget", "evolution", "vector-index", "caddy"}
     if not required.issubset(services):
         raise ValidationError("A required staging service is missing.")
     if services["postgres"].get("environment", {}).get("POSTGRES_DB") != guards["POSTGRES_DB"]:
@@ -80,8 +80,6 @@ def audit_config(config: dict, guards: dict[str, str]) -> None:
     for service in APP_SERVICES:
         if not valid_image(services[service].get("image", "")):
             raise ValidationError("Application images must use full immutable SHA tags or digest references.")
-    if services["fastapi"]["image"] != services["fastapi-worker"]["image"]:
-        raise ValidationError("API and worker must run the same AI image.")
     gateway = services["api-gateway"].get("environment", {})
     postgres = services["postgres"].get("environment", {})
     redis = services["redis"].get("environment", {})
@@ -117,7 +115,7 @@ def audit_config(config: dict, guards: dict[str, str]) -> None:
         for port in service.get("ports", []):
             if name != "caddy" and port.get("host_ip") not in {"127.0.0.1", "::1"}:
                 raise ValidationError("Only Caddy may publish ports beyond loopback.")
-            if name in {"postgres", "redis", "fastapi", "fastapi-worker", "api-gateway", "evolution"}:
+            if name in {"postgres", "redis", "fastapi", "api-gateway", "evolution"}:
                 raise ValidationError("Internal application/data service host ports are refused.")
         for mount in service.get("volumes", []):
             if mount.get("type") == "bind" and Path(mount.get("source", "")).name == ".env":

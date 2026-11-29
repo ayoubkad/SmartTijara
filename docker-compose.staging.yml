@@ -25,6 +25,8 @@ x-ai-env: &ai-env
   SMARTTIJARA_INTERNAL_API_SECRET: ${SMARTTIJARA_INTERNAL_API_SECRET:?Set independent internal secret}
   SMARTTIJARA_INTERNAL_API_HEADER: X-SmartTijara-Internal-Secret
   GEMINI_API_KEY: ${GEMINI_API_KEY:?Set staging provider credential}
+  # Upcoming option: gemini-3.5-flash-lite (Google auto-routes 2.5-flash from 1 Dec 2026).
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
   EVOLUTION_API_URL: http://evolution:8080
   EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?Set independent Evolution key}
   FIRECRAWL_API_URL: ${FIRECRAWL_API_URL:-https://api.firecrawl.dev}
@@ -176,7 +178,7 @@ services:
     build: {context: ./ai-service, dockerfile: Dockerfile}
     environment:
       <<: *ai-env
-      AI_SERVICE_ROLE: api
+      AI_SERVICE_ROLE: all
       UVICORN_WORKERS: "1"
     command: [sh, -ec, 'exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1 --no-access-log']
     networks: [data, app]
@@ -184,26 +186,6 @@ services:
       api-gateway: {condition: service_healthy}
       redis: {condition: service_healthy}
       vector-index: {condition: service_completed_successfully}
-    healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/ready', timeout=5)"]
-      interval: 15s
-      timeout: 10s
-      start_period: 90s
-      retries: 12
-    mem_limit: 3g
-    cpus: 2
-
-  fastapi-worker:
-    <<: *runtime
-    image: ${STAGING_AI_IMAGE:?}
-    environment:
-      <<: *ai-env
-      AI_SERVICE_ROLE: workers
-      UVICORN_WORKERS: "1"
-    command: [sh, -ec, 'exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1 --no-access-log']
-    networks: [data, app]
-    depends_on:
-      fastapi: {condition: service_healthy}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/ready', timeout=5)"]
       interval: 15s

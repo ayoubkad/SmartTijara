@@ -11,7 +11,7 @@ scripts/staging/staging.sh deploy
 scripts/staging/staging.sh smoke
 ```
 
-`deploy` peut recevoir trois références complètes (`API_IMAGE AI_IMAGE WEB_IMAGE`) avec SHA complet ou digest. Sans arguments, celles du fichier env sont utilisées. Les images sont téléchargées avant changement, PostgreSQL/Redis démarrent, une archive pré-migration est créée, puis Compose attend la readiness et les smoke tests. Flyway s'exécute au démarrage du gateway. L'index vectoriel attend ce gateway sain, et Python attend l'index. Aucun `down`, `--volumes`, `prune` ou reset n'est utilisé lors d'un déploiement normal.
+`deploy` peut recevoir trois références complètes (`API_IMAGE AI_IMAGE WEB_IMAGE`) avec SHA complet ou digest. Sans arguments, celles du fichier env sont utilisées. Les images sont téléchargées avant changement, PostgreSQL/Redis démarrent, une archive pré-migration est créée, puis Compose attend la readiness et les smoke tests. Flyway s'exécute au démarrage du gateway. L'index vectoriel attend ce gateway sain, et Python attend l'index. Aucun `down`, `--volumes`, `prune` ou reset n'est utilisé lors d'un déploiement normal. `up --remove-orphans` retire seulement le conteneur d'un service absent du fichier Compose, dont l'ancien `fastapi-worker`, avant le démarrage du conteneur unique `fastapi`. Les volumes restent en place.
 
 Les manifestes `current.images.env` et `previous.images.env` enregistrent les versions déployées dans le dossier d'état protégé. Un lock bloque les déploiements concurrents ; si un processus est interrompu brutalement, vérifier son PID puis retirer seulement le lock devenu obsolète. Un échec de smoke reste un échec, sans rollback automatique de schéma. La première sauvegarde peut être une base sans migrations : elle ne restaure pas un environnement applicatif connu bon.
 
@@ -35,7 +35,7 @@ Pour reconstruire les images du Compose local sans redémarrer les containers :
 docker compose --progress plain build fastapi fastapi-worker
 ```
 
-Les jobs de build CI disposent maintenant de **90 minutes**. Le cache de couches d'un build réussi peut être exporté vers GitHub Actions ; les **cache mounts** contenant un téléchargement interrompu ne sont pas préservés par défaut entre runners GitHub distincts. La reprise locale ne constitue donc pas une garantie de reprise entre deux exécutions CI. [Limite documentée des cache mounts GitHub Actions](https://docs.docker.com/build/ci/github-actions/cache/#cache-mounts). Les builds AMD64/GitHub et la readiness des nouvelles images contre les dépendances staging restent **NOT TESTED**. Un build réussi sur le runner puis une readiness API/worker réelle restent obligatoires avant le déploiement.
+Les jobs de build CI disposent maintenant de **90 minutes**. Le cache de couches d'un build réussi peut être exporté vers GitHub Actions ; les **cache mounts** contenant un téléchargement interrompu ne sont pas préservés par défaut entre runners GitHub distincts. La reprise locale ne constitue donc pas une garantie de reprise entre deux exécutions CI. [Limite documentée des cache mounts GitHub Actions](https://docs.docker.com/build/ci/github-actions/cache/#cache-mounts). Le workflow de release staging construit désormais les images en linux/arm64 natif sur `ubuntu-24.04-arm`, sans QEMU. Leur exécution réelle sur GitHub et la readiness du conteneur unique `fastapi` (`AI_SERVICE_ROLE=all`) contre les dépendances staging restent **NOT TESTED**. Un build réussi sur ce runner, puis une readiness réelle de ce conteneur, restent obligatoires avant le déploiement.
 
 ## CI/CD
 
@@ -52,7 +52,7 @@ Le workflow extrait une archive de configuration dans `/opt/smarttijara-staging/
 Les sorties peuvent être sensibles même en accès privé ; ne pas publier de logs bruts dans le chat. Commandes à exécuter **sur le serveur staging**, en privé :
 
 ```bash
-docker compose --project-name smarttijara-staging --env-file "$STAGING_ENV_FILE" -f docker-compose.staging.yml logs --tail=100 api-gateway fastapi fastapi-worker caddy
+docker compose --project-name smarttijara-staging --env-file "$STAGING_ENV_FILE" -f docker-compose.staging.yml logs --tail=100 api-gateway fastapi caddy
 docker stats --no-stream
 ```
 
@@ -66,7 +66,7 @@ Relire les nouvelles migrations, vérifier la compatibilité des anciennes image
 scripts/staging/staging.sh rollback --schema-compatible
 ```
 
-Ou fournir explicitement les trois images connues bonnes après ce flag. Le rollback ne met à jour que gateway/API/worker/frontend et exécute les smoke tests ; base, Redis, fichiers Evolution et autres volumes sont conservés. Il n'annule pas les migrations Flyway. Ce flag matérialise la revue opérateur, ce n'est pas une preuve automatique de compatibilité. Si une migration a échoué, conserver l'archive et les logs privés, diagnostiquer le schéma, préférer une migration corrective compatible. Ne pas utiliser `flyway repair` aveuglément ni supprimer l'historique. Restaurer dans une nouvelle base et valider avant toute bascule de données ; ce dernier geste exige une revue explicite.
+Ou fournir explicitement les trois images connues bonnes après ce flag. Le rollback ne met à jour que le gateway, le conteneur unique `fastapi` (API et workers) et le frontend, puis exécute les smoke tests ; base, Redis, fichiers Evolution et autres volumes sont conservés. Il n'annule pas les migrations Flyway. Ce flag matérialise la revue opérateur, ce n'est pas une preuve automatique de compatibilité. Si une migration a échoué, conserver l'archive et les logs privés, diagnostiquer le schéma, préférer une migration corrective compatible. Ne pas utiliser `flyway repair` aveuglément ni supprimer l'historique. Restaurer dans une nouvelle base et valider avant toute bascule de données ; ce dernier geste exige une revue explicite.
 
 ## Sauvegardes et restauration
 
