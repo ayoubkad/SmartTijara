@@ -43,7 +43,8 @@ jobs:
 
   images:
     needs: release-check
-    runs-on: ubuntu-latest
+    # Native ARM for the Ampere staging VM. Do not add QEMU.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     permissions:
       contents: read
@@ -74,15 +75,15 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ./${{ matrix.context }}
-          platforms: linux/amd64
+          platforms: linux/arm64
           push: true
           provenance: mode=max
           sbom: true
           tags: ${{ needs.release-check.outputs.registry }}/${{ matrix.service }}:${{ needs.release-check.outputs.sha }}
           build-args: |
             NEXT_PUBLIC_API_URL=${{ vars.STAGING_PUBLIC_ORIGIN }}
-          cache-from: type=gha,scope=staging-${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=staging-${{ matrix.service }}
+          cache-from: type=gha,scope=staging-arm64-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=staging-arm64-${{ matrix.service }}
       - name: Record verified immutable image digest
         env:
           IMAGE_REGISTRY: ${{ needs.release-check.outputs.registry }}

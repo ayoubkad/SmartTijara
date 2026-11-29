@@ -80,10 +80,7 @@ rmdir_lock() {
 }
 smoke() {
     compose exec -T api-gateway curl -fsS --max-time 10 --output /dev/null http://localhost:8080/actuator/health/readiness
-    local service
-    for service in fastapi fastapi-worker; do
-        compose exec -T "$service" python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8001/ready", timeout=10).close()'
-    done
+    compose exec -T fastapi python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8001/ready", timeout=10).close()'
     compose exec -T web-widget node -e 'fetch("http://127.0.0.1:3000").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'
     compose exec -T evolution node -e 'fetch("http://127.0.0.1:8080").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))'
     compose exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping' | python3 -c 'import sys; raise SystemExit(0 if sys.stdin.read().strip()=="PONG" else 1)'

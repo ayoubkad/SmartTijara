@@ -71,8 +71,8 @@ case "$command_name" in
             die 'Select three known-good image references or retain a previous deployment manifest.'
         fi
         validate
-        compose pull --quiet api-gateway fastapi fastapi-worker web-widget
-        compose up -d --no-deps --wait --wait-timeout 300 api-gateway fastapi fastapi-worker web-widget
+        compose pull --quiet api-gateway fastapi web-widget
+        compose up -d --no-deps --wait --wait-timeout 300 api-gateway fastapi web-widget
         smoke
         cp "$STAGING_IMAGE_FILE" "$STAGING_STATE_DIR/current.images.env"
         printf '%s\n' 'Application images rolled back. Database schema and persistent data were not rolled back.'

@@ -25,7 +25,7 @@ from app.reply_guardrails import detects_escalation_request
 
 log = logging.getLogger("app.main")
 
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_DEFAULT_DEADLINE_SECONDS = float(os.getenv("GEMINI_DEFAULT_DEADLINE_SECONDS", "55"))
 GEMINI_SINGLE_CALL_TIMEOUT_SECONDS = float(os.getenv("GEMINI_SINGLE_CALL_TIMEOUT_SECONDS", "20"))
 MAX_CHAT_MODEL_CALLS = 3

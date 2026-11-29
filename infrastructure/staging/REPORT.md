@@ -171,7 +171,7 @@ python3 scripts/staging/public-smoke.py https://HOSTNAME-STAGING-CONFIRME --jwt-
 Consulter les logs uniquement sur le serveur en privé, sans partager leur contenu brut :
 
 ```bash
-docker compose --project-name smarttijara-staging --env-file "$STAGING_ENV_FILE" -f docker-compose.staging.yml logs --tail=100 api-gateway fastapi fastapi-worker caddy
+docker compose --project-name smarttijara-staging --env-file "$STAGING_ENV_FILE" -f docker-compose.staging.yml logs --tail=100 api-gateway fastapi caddy
 docker stats --no-stream
 ```
 

@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 from google.genai import types
 
 from app.ai_fallback import AiGenerationOutcome, SAFE_REPLIES, TRANSIENT_FAILURES, safe_fallback_reply
+from app.llm_clients import GEMINI_MODEL
 from app.checkout_context import canonical_checkout_context, order_outcome
 from app.customer_context import customer_context_prompt
 from app.pending_basket import PendingBasketStore, PendingBasketTurn
@@ -360,7 +361,7 @@ async def _execute_llm_turn(ctx: TurnExecutionContext) -> dict[str, Any]:
     in_context_catalog, categories_str, available_products, active_orders_ctx = await _load_turn_context_data(ctx)
     config = await _build_turn_generation_config(ctx, in_context_catalog, categories_str, active_orders_ctx)
 
-    gemini_model = _collab("GEMINI_MODEL", "gemini-2.5-flash")
+    gemini_model = _collab("GEMINI_MODEL", GEMINI_MODEL)
     log.info(f"Calling Gemini ({gemini_model}) initial {'batch ' if ctx.batch_mode else ''}call...")
     turn_contents = ctx.history + [ctx.user_content]
     response = await _collab("call_gemini_with_retry")(contents=turn_contents, config=config, deadline=ctx.deadline)

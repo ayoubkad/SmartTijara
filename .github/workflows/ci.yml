@@ -325,11 +325,9 @@ jobs:
       - name: Start private core and verify dependency readiness
         run: |
           set -euo pipefail
-          docker compose --env-file .env.staging -f docker-compose.staging.yml up -d --no-build --wait --wait-timeout 300 api-gateway fastapi fastapi-worker web-widget
+          docker compose --env-file .env.staging -f docker-compose.staging.yml up -d --no-build --wait --wait-timeout 300 api-gateway fastapi web-widget
           docker compose --env-file .env.staging -f docker-compose.staging.yml exec -T api-gateway curl -fsS --output /dev/null http://localhost:8080/actuator/health/readiness
-          for service in fastapi fastapi-worker; do
-            docker compose --env-file .env.staging -f docker-compose.staging.yml exec -T "$service" python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8001/ready", timeout=10).close()'
-          done
+          docker compose --env-file .env.staging -f docker-compose.staging.yml exec -T fastapi python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8001/ready", timeout=10).close()'
       - name: Cleanup disposable CI resources
         if: always()
         run: |
