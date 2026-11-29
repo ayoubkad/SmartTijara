@@ -320,6 +320,24 @@ jobs:
           path.chmod(0o600)
           PYCODE
           bash scripts/staging/staging.sh validate
+      - name: Free runner disk for the image build
+        run: |
+          set -euo pipefail
+          df -h /
+          # The hosted runner image leaves little free space for the AI image
+          # (CPU torch plus the pinned E5 snapshot). This only deletes
+          # preinstalled runner toolchains, never project or staging data.
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/.ghcup \
+            /usr/share/swift \
+            /usr/local/share/powershell
+          sudo apt-get clean
+          df -h /
       - name: Build current Dockerfiles
         run: docker compose --env-file .env.staging -f docker-compose.staging.yml build api-gateway fastapi web-widget
       - name: Start private core and verify dependency readiness
