@@ -68,6 +68,9 @@ elif 'exec' in args:
             self.assertFalse((folder / "state/deploy.lock").exists())
             commands = [json.loads(line) for line in (folder / "commands.log").read_text().splitlines()]
             self.assertFalse(any("down" in command or "--volumes" in command or "prune" in command for command in commands))
+            ups = [command for command in commands if "up" in command]
+            self.assertTrue(ups)
+            self.assertTrue(all("--remove-orphans" in command for command in ups))
 
 
 if __name__ == "__main__":
