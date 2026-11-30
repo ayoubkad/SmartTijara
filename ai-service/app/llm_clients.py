@@ -21,6 +21,7 @@ from pydantic import ValidationError
 import requests
 
 from app.ai_fallback import provider_retry_delay
+from app.gemini_request import prepare_gemini_request
 from app.reply_guardrails import detects_escalation_request
 
 log = logging.getLogger("app.main")
@@ -431,7 +432,13 @@ async def _invoke_gemini(contents: Any, config: Any, timeout: float, attempt: in
     trace_fn = _collab("_trace_pipeline", _trace_pipeline)
     trace_fn("AI_MODEL_SDK_CALL_STARTED", retry_attempt=attempt)
     try:
-        result = await asyncio.wait_for(_collab("gemini_client").aio.models.generate_content(model=model_name, contents=contents, config=config), timeout=timeout)
+        request_contents, request_config = prepare_gemini_request(model_name, contents, config)
+        result = await asyncio.wait_for(
+            _collab("gemini_client").aio.models.generate_content(
+                model=model_name, contents=request_contents, config=request_config,
+            ),
+            timeout=timeout,
+        )
         trace_fn("AI_MODEL_SDK_CALL_SUCCEEDED", retry_attempt=attempt, duration_ms=int((time.monotonic() - sdk_started) * 1000))
         if observation:
             _collab("update_langfuse_observation")(

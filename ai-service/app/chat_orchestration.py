@@ -14,6 +14,7 @@ from google.genai import types
 from app.ai_fallback import AiGenerationOutcome, SAFE_REPLIES, TRANSIENT_FAILURES, safe_fallback_reply
 from app.checkout_context import canonical_checkout_context, order_outcome
 from app.customer_context import customer_context_prompt
+from app.gemini_request import sampling_kwargs
 from app.pending_basket import PendingBasketStore, PendingBasketTurn
 from app.turn_finalization import (
     FinalReplyRequest,
@@ -350,9 +351,9 @@ async def _build_turn_generation_config(
     return types.GenerateContentConfig(
         system_instruction=system_instruction,
         tools=tools_list,
-        temperature=0.1,
         max_output_tokens=4096,
         tool_config=None,
+        **sampling_kwargs(temperature=0.1),
     )
 
 

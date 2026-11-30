@@ -10,6 +10,7 @@ import uuid
 
 from google.genai import types
 
+from app.gemini_request import sampling_kwargs, thinking_config_for_disabled_reasoning
 from app.model_response import inspect_model_response
 from app.trusted_basket import validate_gateway_quote
 
@@ -317,11 +318,11 @@ def _build_decision_review_config(instruction: str, allowed_decisions: list[str]
     )
     return types.GenerateContentConfig(
         system_instruction=instruction,
-        temperature=0,
         max_output_tokens=max_tokens,
         response_mime_type="application/json",
         response_schema=schema,
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
+        thinking_config=thinking_config_for_disabled_reasoning(),
+        **sampling_kwargs(temperature=0),
     )
 
 
