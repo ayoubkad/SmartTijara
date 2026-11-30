@@ -24,6 +24,7 @@ from app.channel_capabilities import OrderToolOutcome, filter_tools_for_channel,
 from app.checkout_context import order_outcome
 from app.checkout_orchestration import ORDER_TOOL_ALIASES
 from app.conversation_intent import ORDER_REF
+from app.gemini_request import model_turn_preserving_signatures
 from app.model_response import inspect_model_response, validate_reply_envelope
 
 _private_channel_turn: ContextVar[bool] = ContextVar("private_channel_turn", default=False)
@@ -97,13 +98,7 @@ def _parse_nonnegative_max_price(raw_price: Any) -> tuple[bool, Optional[float]]
 
 
 def _build_model_turn_content(inspected_content: Any) -> Any:
-    model_content = (
-        types.Content.model_validate(inspected_content)
-        if isinstance(inspected_content, dict)
-        else inspected_content
-    )
-    model_content.role = "model"
-    return model_content
+    return model_turn_preserving_signatures(inspected_content)
 
 
 class TurnToolRunner:

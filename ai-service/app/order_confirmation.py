@@ -13,6 +13,7 @@ from typing import Any, Optional
 from google.genai import types
 
 from app.channel_capabilities import order_reply_language
+from app.gemini_request import sampling_kwargs, thinking_config_for_disabled_reasoning
 
 CONFIRMATION_INTENTS = frozenset({"CONFIRM_ORDER", "MODIFY_ORDER", "REJECT_ORDER", "UNCLEAR"})
 DECISION_KEYS = frozenset({"intent", "explicit_approval", "requested_changes", "ambiguous"})
@@ -161,10 +162,11 @@ def confirmation_review_config(summary):
     serialized = json.dumps(summary if isinstance(summary, str) else None, ensure_ascii=False).replace("<", "\\u003c")
     return types.GenerateContentConfig(
         system_instruction=CONFIRMATION_INSTRUCTION + "\nCURRENT_CHECKOUT_SUMMARY_DATA=" + serialized,
-        tools=[review_checkout_tool], temperature=0.1, max_output_tokens=512,
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
+        tools=[review_checkout_tool], max_output_tokens=512,
+        thinking_config=thinking_config_for_disabled_reasoning(),
         tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
             mode="ANY", allowed_function_names=["review_checkout"])),
+        **sampling_kwargs(temperature=0.1),
     )
 
 

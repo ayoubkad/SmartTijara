@@ -6,7 +6,7 @@ sentence-transformers==3.0.1
 httpx==0.28.1
 pydantic==2.9.2
 redis==5.0.8
-google-genai==1.47.0
+google-genai==1.75.0
 asyncpg==0.29.0
 pgvector==0.3.6
 numpy==1.26.4

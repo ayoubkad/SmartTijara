@@ -18,6 +18,7 @@ from google.genai import types
 
 from app.channel_capabilities import order_reply_language
 from app.customer_messages import sanitize_customer_message
+from app.gemini_request import sampling_kwargs, thinking_config_for_disabled_reasoning
 
 _CLASSIFICATIONS = {"INFORMATIONAL", "REQUIRES_CANONICAL_CHECKOUT", "UNCERTAIN"}
 _CART_CLASSIFICATIONS = {"CART_COMPLETE", "INCOMPLETE", "UNCERTAIN"}
@@ -193,7 +194,6 @@ def _product_id(value):
 
 
 def _build_json_review_config(instruction: str, allowed_labels: set[str]) -> types.GenerateContentConfig:
-    thinking = types.ThinkingConfig(thinking_budget=0) if "thinking_budget" in types.ThinkingConfig.model_fields else None
     schema = types.Schema(
         type="OBJECT",
         properties={"classification": types.Schema(type="STRING", enum=sorted(allowed_labels))},
@@ -201,11 +201,11 @@ def _build_json_review_config(instruction: str, allowed_labels: set[str]) -> typ
     )
     return types.GenerateContentConfig(
         system_instruction=instruction,
-        temperature=0,
         max_output_tokens=128,
         response_mime_type="application/json",
         response_schema=schema,
-        thinking_config=thinking,
+        thinking_config=thinking_config_for_disabled_reasoning(),
+        **sampling_kwargs(temperature=0),
     )
 
 
