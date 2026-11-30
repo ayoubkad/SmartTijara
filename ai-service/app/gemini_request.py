@@ -167,16 +167,37 @@ def _is_accepted_final_turn(content: Any) -> bool:
     return _content_role(content) in {None, "user"}
 
 
+def _eligible_gemini3_contents(model_name: Optional[str], contents: Any) -> bool:
+    if not isinstance(contents, list):
+        return False
+    if not contents:
+        return False
+    return uses_gemini3_request_shape(model_name)
+
+
+def _index_after_trailing_prefills(contents: list[Any]) -> int:
+    end = len(contents)
+    while end > 0:
+        if not _is_model_prefill(contents[end - 1]):
+            return end
+        end -= 1
+    return end
+
+
+def _prefix_can_end_the_request(contents: list[Any], end: int) -> bool:
+    if end == 0:
+        return False
+    return any(_is_accepted_final_turn(item) for item in contents[:end])
+
+
 def prepare_gemini_contents(model_name: Optional[str], contents: Any) -> Any:
     """Drop a trailing model prefill when an earlier user or function response remains."""
-    if not isinstance(contents, list) or not contents or not uses_gemini3_request_shape(model_name):
+    if not _eligible_gemini3_contents(model_name, contents):
         return contents
-    end = len(contents)
-    while end > 0 and _is_model_prefill(contents[end - 1]):
-        end -= 1
-    if end == 0 or end == len(contents):
+    end = _index_after_trailing_prefills(contents)
+    if end == len(contents):
         return contents
-    if not any(_is_accepted_final_turn(item) for item in contents[:end]):
+    if not _prefix_can_end_the_request(contents, end):
         return contents
     return contents[:end]
 
