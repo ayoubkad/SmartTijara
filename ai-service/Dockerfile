@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ---------- Étape 1 : Build ----------
-FROM python:3.11-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /build
 
@@ -33,7 +33,7 @@ RUN --mount=type=cache,id=smarttijara-e5-cache,target=/root/.cache/huggingface,s
     timeout --kill-after=30s 300 python -u -c "from sentence_transformers import SentenceTransformer; model=SentenceTransformer('intfloat/multilingual-e5-base', revision='$EMBEDDING_MODEL_REVISION', device='cpu', local_files_only=True); assert model.encode(['query: build verification']).shape == (1, 768); print('Pinned embedding model verified offline.')"
 
 # ---------- Étape 2 : Runtime ----------
-FROM python:3.11-slim
+FROM python:3.15-slim
 ARG EMBEDDING_MODEL_REVISION=d128750597153bb5987e10b1c3493a34e5a4502a
 
 WORKDIR /app
