@@ -6,7 +6,7 @@ COPY src ./src
 
 RUN mvn -B -ntp clean package -DskipTests
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:24-jre
 
 WORKDIR /app
 
