@@ -1,23 +1,22 @@
 'use client';
 
 import { useI18n } from '@/lib/i18n';
-import LanguageSelector from '@/components/LanguageSelector';
+import { useTheme } from '@/lib/theme';
 
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Menu, X } from 'lucide-react';
+import { ArrowLeft, Menu, Moon, Sun, X } from 'lucide-react';
 
 export default function LandingNavigation({ brand }: { brand: ReactNode }) {
-  const { t } = useI18n();
+  const { t, locale, setLocale } = useI18n();
+  const { toggleTheme } = useTheme();
   const links = [
-    { href: '#product', label: t('landing.labels.product') },
-    { href: '#features', label: t('landing.labels.features') },
     { href: '#how-it-works', label: t('landing.how.eyebrow') },
+    { href: '#features', label: t('landing.labels.features') },
     { href: '#pricing', label: t('landing.labels.pricing') },
-    { href: '#start', label: t('landing.actions.now') },
+    { href: '#faq', label: t('landing.labels.questions') },
   ];
-  const desktopLinks = links.filter((link) => link.href !== '#start');
 
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -36,7 +35,7 @@ export default function LandingNavigation({ brand }: { brand: ReactNode }) {
         event.preventDefault();
         setOpen(false);
         window.requestAnimationFrame(() => {
-          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          target.scrollIntoView({ behavior: 'auto', block: 'start' });
           window.history.replaceState(null, '', href);
         });
         return;
@@ -53,6 +52,12 @@ export default function LandingNavigation({ brand }: { brand: ReactNode }) {
     handleScroll();
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
+
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 1161px)');
+    desktop.addEventListener('change', closeMenu);
+    return () => desktop.removeEventListener('change', closeMenu);
+  }, [closeMenu]);
 
   useEffect(() => {
     if (open) {
@@ -108,7 +113,7 @@ export default function LandingNavigation({ brand }: { brand: ReactNode }) {
       <div className="landing-container landing-nav">
         {brand}
         <nav className="landing-nav-links" aria-label={t('landing.navigation.aria')}>
-          {desktopLinks.map((link) => (
+          {links.map((link) => (
             <a
               href={link.href}
               key={link.href}
@@ -128,8 +133,19 @@ export default function LandingNavigation({ brand }: { brand: ReactNode }) {
               <ArrowLeft className="ltr:rotate-180" size={16} aria-hidden="true" />
             </Link>
           </div>
+          <button type="button" className="landing-theme" aria-label={t('navigation.themeToggle')} onClick={toggleTheme}>
+            <Sun className="hidden dark:block" size={18} aria-hidden="true" />
+            <Moon className="dark:hidden" size={18} aria-hidden="true" />
+          </button>
           <div className="landing-language">
-            <LanguageSelector />
+            <select
+              aria-label={t('common.language')}
+              value={locale}
+              onChange={event => setLocale(event.target.value === 'fr' ? 'fr' : 'ar')}
+            >
+              <option value="ar" lang="ar">{t('landing.language.ar')}</option>
+              <option value="fr" lang="fr">{t('landing.language.fr')}</option>
+            </select>
           </div>
           <button
             ref={toggleRef}

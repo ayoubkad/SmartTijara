@@ -175,7 +175,7 @@ export function PricingSection() {
                   plan.popular ? 'landing-button--primary' : 'landing-button--secondary'
                 } landing-pricing-cta`}
               >
-                <span>{t('landing.pricing.ctaFree')}</span>
+                <span>{t(PRICES.isBetaFree ? 'landing.pricing.ctaFree' : 'landing.actions.start')}</span>
                 <ArrowLeft className="ltr:rotate-180" size={17} aria-hidden="true" />
               </Link>
             </StaggerItem>

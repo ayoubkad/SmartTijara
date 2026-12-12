@@ -29,7 +29,7 @@ export function ScrollReveal({
   children,
   className = '',
   delay = 0,
-  duration = 0.55,
+  duration = 0.32,
   variant = 'fade-up',
   id,
   'aria-labelledby': ariaLabelledby,
@@ -39,15 +39,15 @@ export function ScrollReveal({
 
   const variants = {
     'fade-up': {
-      hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 20 },
+      hidden: { opacity: 0.95, y: shouldReduceMotion ? 0 : 8 },
       visible: { opacity: 1, y: 0 },
     },
     'scale-up': {
-      hidden: { opacity: 0, scale: shouldReduceMotion ? 1 : 0.97, y: shouldReduceMotion ? 0 : 14 },
+      hidden: { opacity: 0.95, scale: shouldReduceMotion ? 1 : 0.97, y: shouldReduceMotion ? 0 : 14 },
       visible: { opacity: 1, scale: 1, y: 0 },
     },
     'fade-in': {
-      hidden: { opacity: 0 },
+      hidden: { opacity: 0.95 },
       visible: { opacity: 1 },
     },
   };
@@ -132,12 +132,12 @@ export function StaggerItem({
       className={`landing-reveal ${className}`}
       id={id}
       variants={{
-        hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 18 },
+        hidden: { opacity: 0.95, y: shouldReduceMotion ? 0 : 8 },
         visible: {
           opacity: 1,
           y: 0,
           transition: {
-            duration: shouldReduceMotion ? 0 : 0.45,
+            duration: shouldReduceMotion ? 0 : 0.3,
             ease: [0.16, 1, 0.3, 1],
           },
         },
@@ -145,91 +145,5 @@ export function StaggerItem({
     >
       {children}
     </Component>
-  );
-}
-
-export function HeroEntrance({
-  children,
-  className = '',
-  delay = 0,
-  duration,
-  variant = 'fade-up',
-}: {
-  children: ReactNode;
-  className?: string;
-  delay?: number;
-  duration?: number;
-  variant?: 'fade-up' | 'scale-up' | 'fade-in' | 'eyebrow' | 'headline' | 'description' | 'cta' | 'note' | 'product';
-}) {
-  const shouldReduceMotion = useHydratedReducedMotion();
-
-  const variantConfigs = {
-    'fade-up': {
-      hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 22 },
-      visible: { opacity: 1, y: 0 },
-      defaultDuration: 0.6,
-    },
-    'scale-up': {
-      hidden: { opacity: 0, scale: shouldReduceMotion ? 1 : 0.96, y: shouldReduceMotion ? 0 : 18 },
-      visible: { opacity: 1, scale: 1, y: 0 },
-      defaultDuration: 0.65,
-    },
-    'fade-in': {
-      hidden: { opacity: 0 },
-      visible: { opacity: 1 },
-      defaultDuration: 0.45,
-    },
-    'eyebrow': {
-      hidden: { opacity: 0, y: shouldReduceMotion ? 0 : -6 },
-      visible: { opacity: 1, y: 0 },
-      defaultDuration: 0.45,
-    },
-    'headline': {
-      hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 30 },
-      visible: { opacity: 1, y: 0 },
-      defaultDuration: 0.55,
-    },
-    'description': {
-      hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 18 },
-      visible: { opacity: 1, y: 0 },
-      defaultDuration: 0.5,
-    },
-    'cta': {
-      hidden: { opacity: 0, scale: shouldReduceMotion ? 1 : 0.96, y: shouldReduceMotion ? 0 : 10 },
-      visible: { opacity: 1, scale: 1, y: 0 },
-      defaultDuration: 0.45,
-    },
-    'note': {
-      hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 10 },
-      visible: { opacity: 1, y: 0 },
-      defaultDuration: 0.45,
-    },
-    'product': {
-      hidden: { opacity: 0, scale: shouldReduceMotion ? 1 : 0.965, y: shouldReduceMotion ? 0 : 40 },
-      visible: { opacity: 1, scale: 1, y: 0 },
-      defaultDuration: 0.9,
-    },
-  };
-
-  const selected = variantConfigs[variant] || variantConfigs['fade-up'];
-  const animDuration = shouldReduceMotion ? 0 : (duration ?? selected.defaultDuration);
-
-  return (
-    <motion.div
-      className={`hero-entrance ${className}`}
-      initial={shouldReduceMotion ? false : "hidden"}
-      animate="visible"
-      transition={{
-        duration: animDuration,
-        delay: shouldReduceMotion ? 0 : delay,
-        ease: [0.16, 1, 0.3, 1],
-      }}
-      variants={{
-        hidden: selected.hidden,
-        visible: selected.visible,
-      }}
-    >
-      {children}
-    </motion.div>
   );
 }

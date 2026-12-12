@@ -3,22 +3,16 @@
 import { useI18n } from '@/lib/i18n';
 
 import { useId, useState } from 'react';
-import { ArrowLeft, Clock, DollarSign, Sparkles, TrendingUp, Zap } from 'lucide-react';
-import Link from 'next/link';
+import { Clock, Sparkles, TrendingUp, Zap } from 'lucide-react';
 
 export function SmartRoiCalculator() {
   const { t, formatNumber } = useI18n();
   const [messagesPerDay, setMessagesPerDay] = useState(60);
   const sliderId = useId();
 
-  // Calculations
-  // Average merchant spends ~3 minutes per customer inquiry thread
-  // With 75% automation, hours saved per month (26 workdays):
   const monthlyHoursSaved = Math.round((messagesPerDay * 3.2 * 26 * 0.72) / 60);
   // Illustrative ceiling only: about 3% of daily messages, not a sales forecast.
   const recoveredSalesEst = Math.round(messagesPerDay * 0.03 * 26);
-  // Estimated extra revenue (assuming conservative average basket of 300 DH)
-  const extraRevenueEst = formatNumber(recoveredSalesEst * 280);
 
   return (
     <section className="landing-roi landing-section" aria-labelledby="roi-title">
@@ -29,8 +23,7 @@ export function SmartRoiCalculator() {
               <Sparkles size={13} className="landing-eyebrow-icon" />
               {t('landing.roi.eyebrow')}</span>
             <h2 id="roi-title">
-              {t('landing.roi.title')}<br />
-              {t('landing.roi.titleEnd')}</h2>
+              {t('landing.roi.title')}</h2>
           </div>
           <p>
             {t('landing.roi.description')}</p>
@@ -41,7 +34,7 @@ export function SmartRoiCalculator() {
           <div className="landing-roi-slider-wrap">
             <div className="landing-roi-slider-header">
               <label htmlFor={sliderId} className="landing-roi-label">
-                {t('landing.roi.questionPrefix')}{' '}<bdi dir="ltr">WhatsApp</bdi>{t('landing.roi.questionEnd')}</label>
+                {t('landing.roi.questionPrefix')}</label>
               <div className="landing-roi-value-badge">
                 <strong>{formatNumber(messagesPerDay)}</strong>
                 <span>{t('landing.roi.messagesPerDay')}</span>
@@ -58,19 +51,16 @@ export function SmartRoiCalculator() {
                 value={messagesPerDay}
                 onChange={(e) => setMessagesPerDay(Number(e.target.value))}
                 className="landing-roi-slider"
-                aria-label={t('landing.roi.sliderAria')}
               />
               <div className="landing-roi-slider-markers" aria-hidden="true">
                 <span>{t('landing.roi.marker15')}</span>
-                <span>{t('landing.roi.marker60')}</span>
-                <span>{t('landing.roi.marker120')}</span>
                 <span>{t('landing.roi.marker250')}</span>
               </div>
             </div>
           </div>
 
           {/* Metric KPI Results Grid */}
-          <div className="landing-roi-kpis">
+          <div className="landing-roi-kpis" aria-live="polite">
             {/* KPI 1: Hours Saved */}
             <div className="landing-roi-kpi-item">
               <div className="landing-roi-kpi-icon-wrap landing-roi-kpi-icon--emerald">
@@ -107,17 +97,7 @@ export function SmartRoiCalculator() {
               </div>
             </div>
           </div>
-
-          {/* CTA Banner inside ROI */}
-          <div className="landing-roi-footer">
-            <div className="landing-roi-footer-text">
-              <strong>{t('landing.roi.ctaTitle')}</strong>
-              <span>{t('landing.roi.ctaHint')}</span>
-            </div>
-            <Link className="landing-button landing-button--primary" href="/auth/register">
-              {t('landing.actions.startFree')}<ArrowLeft className="ltr:rotate-180" size={17} aria-hidden="true" />
-            </Link>
-          </div>
+          <p className="mt-5 text-sm leading-relaxed">{t('landing.roi.assumptions')}</p>
         </div>
       </div>
     </section>

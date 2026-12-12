@@ -5,14 +5,10 @@ import { useI18n } from '@/lib/i18n';
 import { useState } from 'react';
 import {
   BarChart3,
-  CheckCircle2,
-  Clock,
   MessageSquare,
   Package,
   Sparkles,
   TrendingUp,
-  UserCheck,
-  Users,
 } from 'lucide-react';
 
 type Tab = 'overview' | 'conversations' | 'orders' | 'products';
@@ -22,19 +18,18 @@ export function DashboardInteractivePreview() {
   const [activeTab, setActiveTab] = useState<Tab>('overview');
 
   return (
-    <div className="landing-dashboard-interactive" aria-label={t('landing.dashboard.aria')}>
+    <div className="landing-dashboard-interactive" role="group" aria-label={t('landing.dashboard.aria')}>
       {/* Side Navigation Rail */}
       <nav className="landing-dashboard-rail" aria-label={t('landing.dashboard.sections')}>
         <div className="landing-dashboard-rail-brand">
-          <span className="landing-brand-mark">ST</span>
-          <strong>SmartTijara</strong>
+          <span className="landing-brand-mark">{t('landing.monogram')}</span>
+          <strong>{t('landing.brand')}</strong>
         </div>
 
-        <div className="landing-dashboard-rail-tabs" role="tablist">
+        <div className="landing-dashboard-rail-tabs" role="group">
           <button
             type="button"
-            role="tab"
-            aria-selected={activeTab === 'overview'}
+            aria-pressed={activeTab === 'overview'}
             className={`landing-rail-btn ${activeTab === 'overview' ? 'is-selected' : ''}`}
             onClick={() => setActiveTab('overview')}
           >
@@ -44,8 +39,7 @@ export function DashboardInteractivePreview() {
 
           <button
             type="button"
-            role="tab"
-            aria-selected={activeTab === 'conversations'}
+            aria-pressed={activeTab === 'conversations'}
             className={`landing-rail-btn ${activeTab === 'conversations' ? 'is-selected' : ''}`}
             onClick={() => setActiveTab('conversations')}
           >
@@ -56,8 +50,7 @@ export function DashboardInteractivePreview() {
 
           <button
             type="button"
-            role="tab"
-            aria-selected={activeTab === 'orders'}
+            aria-pressed={activeTab === 'orders'}
             className={`landing-rail-btn ${activeTab === 'orders' ? 'is-selected' : ''}`}
             onClick={() => setActiveTab('orders')}
           >
@@ -67,8 +60,7 @@ export function DashboardInteractivePreview() {
 
           <button
             type="button"
-            role="tab"
-            aria-selected={activeTab === 'products'}
+            aria-pressed={activeTab === 'products'}
             className={`landing-rail-btn ${activeTab === 'products' ? 'is-selected' : ''}`}
             onClick={() => setActiveTab('products')}
           >
@@ -106,7 +98,7 @@ export function DashboardInteractivePreview() {
               <div className="landing-stat-card">
                 <div className="landing-stat-header">
                   <span>{t('landing.dashboard.todayConversations')}</span>
-                  <MessageSquare size={15} color="#81DBAF" />
+                  <MessageSquare size={15} aria-hidden="true" />
                 </div>
                 <strong>{t('landing.dashboard.conversationCount')}</strong>
                 <small className="landing-stat-growth">
@@ -116,7 +108,7 @@ export function DashboardInteractivePreview() {
               <div className="landing-stat-card">
                 <div className="landing-stat-header">
                   <span>{t('landing.dashboard.confirmedOrders')}</span>
-                  <Package size={15} color="#81DBAF" />
+                  <Package size={15} aria-hidden="true" />
                 </div>
                 <strong>{t('landing.dashboard.orderCount')}</strong>
                 <small className="landing-stat-sub">{t('landing.dashboard.aiOrders')}</small>
@@ -125,7 +117,7 @@ export function DashboardInteractivePreview() {
               <div className="landing-stat-card">
                 <div className="landing-stat-header">
                   <span>{t('landing.dashboard.sales')}</span>
-                  <Sparkles size={15} color="#E7B94B" />
+                  <Sparkles size={15} aria-hidden="true" />
                 </div>
                 <strong>{t('landing.dashboard.revenue')}</strong>
                 <small className="landing-stat-growth">
@@ -215,7 +207,7 @@ export function DashboardInteractivePreview() {
         {/* Tab 3: Orders */}
         {activeTab === 'orders' && (
           <div className="landing-dashboard-tab-content">
-            <div className="landing-orders-table-wrap">
+            <div className="landing-orders-table-wrap" tabIndex={0} role="region" aria-label={t('landing.dashboard.ordersTitle')}>
               <table className="landing-orders-table">
                 <thead>
                   <tr>
@@ -228,21 +220,21 @@ export function DashboardInteractivePreview() {
                 </thead>
                 <tbody>
                   <tr>
-                    <td><strong>#ST-1082</strong></td>
+                    <td><strong>{t('landing.demo.order1082')}</strong></td>
                     <td>{t('landing.demo.soufiane')}</td>
                     <td>{t('landing.demo.casablanca')}</td>
                     <td><strong>{t('landing.demo.price480')}</strong></td>
                     <td><span className="landing-badge-green">{t('landing.labels.preparing')}</span></td>
                   </tr>
                   <tr>
-                    <td><strong>#ST-1081</strong></td>
+                    <td><strong>{t('landing.demo.order1081')}</strong></td>
                     <td>{t('landing.demo.yasmine')}</td>
                     <td>{t('landing.demo.rabat')}</td>
                     <td><strong>{t('landing.demo.price750')}</strong></td>
                     <td><span className="landing-badge-blue">{t('landing.labels.shipping')}</span></td>
                   </tr>
                   <tr>
-                    <td><strong>#ST-1080</strong></td>
+                    <td><strong>{t('landing.demo.order1080')}</strong></td>
                     <td>{t('landing.demo.omar')}</td>
                     <td>{t('landing.demo.tangier')}</td>
                     <td><strong>{t('landing.demo.price350')}</strong></td>
