@@ -3,7 +3,7 @@
 import { useI18n } from '@/lib/i18n';
 
 import { useState } from 'react';
-import { Bot, CheckCircle2, MapPin, MessageCircle, PackageCheck, Phone, Sparkles, Truck, User, Zap } from 'lucide-react';
+import { Bot, CheckCircle2, PackageCheck, Sparkles, User, Zap } from 'lucide-react';
 
 interface Scenario {
   id: string;
@@ -24,71 +24,69 @@ interface Scenario {
 
 export function InteractiveAiDemo() {
   const { t } = useI18n();
-const scenarios: Scenario[] = [
-  {
-    id: 'product_discovery',
-    tabLabel: t('landing.scenario.discovery.tab'),
-    customerMessage: t('landing.scenario.discovery.customer'),
-    customerTime: '16:04',
-    aiResponse: t('landing.scenario.discovery.reply'),
-    aiTime: t('landing.scenario.discovery.time'),
-    chips: [
-      { label: t('landing.labels.intent'), value: t('landing.scenario.discovery.intent') },
-      { label: t('landing.labels.size'), value: t('landing.scenario.discovery.size') },
-      { label: t('landing.labels.color'), value: t('landing.demo.emerald') },
-      { label: t('landing.labels.stock'), value: t('landing.demo.stock3') },
-    ],
-  },
-  {
-    id: 'shipping_cod',
-    tabLabel: t('landing.scenario.delivery.tab'),
-    customerMessage: t('landing.scenario.delivery.customer'),
-    customerTime: '17:15',
-    aiResponse: t('landing.scenario.delivery.reply'),
-    aiTime: t('landing.scenario.delivery.time'),
-    chips: [
-      { label: t('landing.labels.city'), value: t('landing.scenario.delivery.city') },
-      { label: t('landing.labels.paymentMethod'), value: t('landing.demo.codTechnical') },
-      { label: t('landing.labels.customerStatus'), value: t('landing.demo.readyToBuy') },
-    ],
-  },
-  {
-    id: 'order_extraction',
-    tabLabel: t('landing.scenario.order.tab'),
-    customerMessage: t('landing.scenario.order.customer'),
-    customerTime: '19:40',
-    aiResponse: t('landing.scenario.order.reply'),
-    aiTime: t('landing.scenario.order.time'),
-    chips: [
-      { label: t('landing.labels.name'), value: t('landing.demo.amine') },
-      { label: t('landing.labels.city'), value: t('landing.demo.agdal') },
-      { label: t('landing.labels.phone'), value: '0661223344' },
-      { label: t('landing.labels.action'), value: t('landing.labels.registerOrder') },
-    ],
-    orderPreview: {
-      id: '#ST-1094',
-      item: t('landing.demo.caftanL'),
-      total: t('landing.demo.price480'),
-      city: t('landing.demo.agdal'),
-      payment: t('landing.labels.cod'),
+  const scenarios: Scenario[] = [
+    {
+      id: 'product_discovery',
+      tabLabel: t('landing.scenario.discovery.tab'),
+      customerMessage: t('landing.scenario.discovery.customer'),
+      customerTime: t('landing.demo.time1604'),
+      aiResponse: t('landing.scenario.discovery.reply'),
+      aiTime: t('landing.scenario.discovery.time'),
+      chips: [
+        { label: t('landing.labels.intent'), value: t('landing.scenario.discovery.intent') },
+        { label: t('landing.labels.size'), value: t('landing.scenario.discovery.size') },
+        { label: t('landing.labels.color'), value: t('landing.demo.emerald') },
+        { label: t('landing.labels.stock'), value: t('landing.demo.stock3') },
+      ],
     },
-  },
-];
-
+    {
+      id: 'shipping_cod',
+      tabLabel: t('landing.scenario.delivery.tab'),
+      customerMessage: t('landing.scenario.delivery.customer'),
+      customerTime: t('landing.demo.time1715'),
+      aiResponse: t('landing.scenario.delivery.reply'),
+      aiTime: t('landing.scenario.delivery.time'),
+      chips: [
+        { label: t('landing.labels.city'), value: t('landing.scenario.delivery.city') },
+        { label: t('landing.labels.paymentMethod'), value: t('landing.demo.codTechnical') },
+        { label: t('landing.labels.customerStatus'), value: t('landing.demo.readyToBuy') },
+      ],
+    },
+    {
+      id: 'order_extraction',
+      tabLabel: t('landing.scenario.order.tab'),
+      customerMessage: t('landing.scenario.order.customer'),
+      customerTime: t('landing.demo.time1940'),
+      aiResponse: t('landing.scenario.order.reply'),
+      aiTime: t('landing.scenario.order.time'),
+      chips: [
+        { label: t('landing.labels.name'), value: t('landing.demo.amine') },
+        { label: t('landing.labels.city'), value: t('landing.demo.agdal') },
+        { label: t('landing.labels.phone'), value: t('landing.demo.phone') },
+        { label: t('landing.labels.action'), value: t('landing.labels.registerOrder') },
+      ],
+      orderPreview: {
+        id: t('landing.scenario.order.id'),
+        item: t('landing.demo.caftanL'),
+        total: t('landing.demo.price480'),
+        city: t('landing.demo.agdal'),
+        payment: t('landing.labels.cod'),
+      },
+    },
+  ];
 
   const [activeTab, setActiveTab] = useState(scenarios[0].id);
-  const currentScenario = scenarios.find((s) => s.id === activeTab) || scenarios[0];
+  const currentScenario = scenarios.find((scenario) => scenario.id === activeTab) || scenarios[0];
 
   return (
-    <div className="landing-ai-interactive-card" aria-label={t('landing.ai.aria')}>
+    <div className="landing-ai-interactive-card" role="group" aria-label={t('landing.ai.aria')}>
       {/* Interactive Scenario Tabs */}
-      <div className="landing-ai-scenario-tabs" role="tablist" aria-label={t('landing.scenario.aria')}>
+      <div className="landing-ai-scenario-tabs" role="group" aria-label={t('landing.scenario.aria')}>
         {scenarios.map((sc) => (
           <button
             key={sc.id}
             type="button"
-            role="tab"
-            aria-selected={activeTab === sc.id}
+            aria-pressed={activeTab === sc.id}
             className={`landing-ai-tab-btn ${activeTab === sc.id ? 'is-active' : ''}`}
             onClick={() => setActiveTab(sc.id)}
           >
@@ -149,7 +147,7 @@ const scenarios: Scenario[] = [
         {currentScenario.orderPreview && (
           <div className="landing-ai-order-ticket">
             <div className="landing-ai-ticket-head">
-              <PackageCheck size={16} color="#6EE7B7" />
+              <PackageCheck size={16} aria-hidden="true" />
               <strong>{t('landing.scenario.draftCreated')}</strong>
               <span className="landing-ai-ticket-id">{currentScenario.orderPreview.id}</span>
             </div>

@@ -89,7 +89,7 @@ async function assertSurface(page, locale) {
     }
 
     }
-    for (const width of [320, 390, 1440]) {
+    for (const width of [320, 390, 768, 1440]) {
       const state = await fixture(browser, { locale: 'ar', width });
       const { page } = state;
       await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 120000 });
@@ -100,8 +100,27 @@ async function assertSurface(page, locale) {
       assert.equal(await selector.isVisible(), true);
       await selector.selectOption('fr');
       await assertSurface(page, 'fr');
-      await page.locator('#hero-title').getByText('Transformez vos conversations', { exact: false }).waitFor();
-      if (width < 768) {
+      assert.match(await page.locator('#hero-title').textContent(), /24\/7.*WhatsApp.*Instagram/);
+      assert.match(await page.locator('.landing-hero-copy > p').textContent(), /MAD/);
+      const theme = page.locator('.landing-theme');
+      const initialTheme = await page.locator('html').getAttribute('data-theme');
+      await theme.click();
+      assert.notEqual(await page.locator('html').getAttribute('data-theme'), initialTheme);
+      await page.locator('#product button').last().click();
+      assert.equal(await page.locator('#product button').last().getAttribute('aria-pressed'), 'true');
+      for (const group of ['.landing-ai-scenario-tabs', '.landing-dashboard-rail-tabs']) {
+        const buttons = page.locator(group).getByRole('button');
+        for (const button of await buttons.all()) {
+          await button.click();
+          assert.equal(await button.getAttribute('aria-pressed'), 'true');
+          await assertSurface(page, 'fr');
+        }
+      }
+      await page.locator('.landing-pricing-toggle button').last().click();
+      assert.match(await page.locator('.landing-pricing-price-unit').first().textContent(), /annuellement/);
+      await assertSurface(page, 'fr');
+      await theme.click();
+      if (width <= 768) {
         await page.getByRole('button', { name: 'Ouvrir le menu' }).click();
         await page.getByRole('navigation', { name: 'Navigation mobile' }).getByRole('link', { name: 'Fonctionnalités', exact: true }).waitFor();
         await page.keyboard.press('Escape');
@@ -113,6 +132,9 @@ async function assertSurface(page, locale) {
       await page.locator('.landing-faq-answer').first().waitFor();
       await selector.selectOption('ar');
       assert.equal(await page.locator('.landing-roi-slider').inputValue(), '120');
+      assert.equal(await page.locator('#product button').last().getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('.landing-pricing-toggle button').last().getAttribute('aria-pressed'), 'true');
+      assert.match(await page.locator('#hero-title').textContent(), /واتساب.*إنستغرام/);
       assert.equal(await page.locator('.landing-faq-trigger').first().getAttribute('aria-expanded'), 'true');
       await assertSurface(page, 'ar');
       await selector.selectOption('fr');
@@ -123,7 +145,11 @@ async function assertSurface(page, locale) {
       assert.deepEqual(state.errors, []);
       await state.context.close();
     }
-    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ captures, checks: ['auth ar/fr 320/390/768/1440', 'login drafts preserved across switch', 'visible error switches language', 'all auth route headings', 'landing selector on mobile and desktop', 'mobile menu keyboard Escape', 'calculator/FAQ state preserved across switch', 'document language/direction', 'labels/heading fit/no document overflow'], api: 'synthetic fixtures only' }, null, 2));
+    const checks = ['landing ar/fr 320/390/768/1440', 'light/dark toggle', 'channel and billing selection', 'scenario and dashboard controls', 'mobile menu keyboard Escape', 'calculator/FAQ state preserved across switch', 'document language/direction', 'no document overflow'];
+    if (process.env.SCOPE !== 'landing') {
+      checks.push('auth ar/fr 320/390/768/1440', 'login drafts preserved across switch', 'visible error switches language', 'all auth route headings');
+    }
+    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ captures, checks, api: 'synthetic fixtures only' }, null, 2));
     console.log(JSON.stringify({ captures: captures.length, output }));
   } finally { await browser.close(); }
 })();
